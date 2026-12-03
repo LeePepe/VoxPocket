@@ -469,6 +469,7 @@ public struct MacOSCleanSlateWorkspaceView: View {
                 stop: { await viewModel.completeCapture() },
                 cancel: { viewModel.cancelCapture() }
             )
+            .voxSiriBorderBeam(status: viewModel.recorderStatus, cornerRadius: 26, lineWidth: 2.2, glowRadius: 12)
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 8)
@@ -480,6 +481,7 @@ public struct MacOSCleanSlateWorkspaceView: View {
             Capsule()
                 .strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.8)
         }
+        .voxSiriBorderBeam(status: viewModel.recorderStatus, cornerRadius: 30, lineWidth: 2.0, glowRadius: 16)
     }
 
     // MARK: - Section 2: `☑️ 待办清单` (100% iOS-Parity Todo Cards + Split Detail Inspector)
@@ -790,7 +792,7 @@ public struct MacOSCleanSlateWorkspaceView: View {
 
                     if consoleLogLines.isEmpty {
                         Text("等待 iCloud AIOrders 状态流更新…")
-                            .font(.system(size: 11.5, design: .monospaced))
+                            .font(.caption.monospacedDigit())
                             .foregroundStyle(.secondary)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .padding(12)

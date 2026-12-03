@@ -950,29 +950,31 @@ public struct TodoUnfoldVariantPhoneViewport: View {
     }
 
     private var v02BottomCenterHorizontalLensDock: some View {
-        HStack(spacing: 4) {
-            ForEach(filterOptionsWithCounts, id: \.title) { item in
-                let isSelected = store.selectedFilter == item.title
-                Button(action: { store.selectFilterOption(item.title) }) {
-                    HStack(spacing: 3) {
-                        Text(item.shortTitle)
-                            .font(.caption.weight(isSelected ? .bold : .semibold))
-                        Text("\(item.count)")
-                            .font(.caption2.weight(.bold).monospacedDigit())
-                            .opacity(isSelected ? 0.95 : 0.72)
-                    }
-                    .foregroundStyle(isSelected ? .white : .primary)
-                    .padding(.horizontal, 9)
-                    .frame(height: 36)
-                    .background {
-                        if isSelected {
-                            Capsule()
-                                .fill(item.tint)
-                                .matchedGeometryEffect(id: "v02BottomLens", in: glass)
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 4) {
+                ForEach(filterOptionsWithCounts, id: \.title) { item in
+                    let isSelected = store.selectedFilter == item.title
+                    Button(action: { store.selectFilterOption(item.title) }) {
+                        HStack(spacing: 3) {
+                            Text(item.shortTitle)
+                                .font(.caption.weight(isSelected ? .bold : .semibold))
+                            Text("\(item.count)")
+                                .font(.caption2.weight(.bold).monospacedDigit())
+                                .opacity(isSelected ? 0.95 : 0.72)
+                        }
+                        .foregroundStyle(isSelected ? .white : .primary)
+                        .padding(.horizontal, 9)
+                        .frame(height: 36)
+                        .background {
+                            if isSelected {
+                                Capsule()
+                                    .fill(item.tint)
+                                    .matchedGeometryEffect(id: "v02BottomLens", in: glass)
+                            }
                         }
                     }
+                    .buttonStyle(AppPressableButtonStyle())
                 }
-                .buttonStyle(AppPressableButtonStyle())
             }
         }
         .padding(.horizontal, 5)
@@ -2770,52 +2772,56 @@ public struct TodoUnfoldFourUpPreviewBoard: View {
     // MARK: - Tab 2: Recorder Page 5-Stage Continuous Atmosphere Preview Board
 
     private var recorderFiveStageComparisonGrid: some View {
-        HStack(alignment: .top, spacing: 20) {
-            ForEach(0..<4, id: \.self) { bezelIndex in
-                let stage = controller.recorderStagesByBezel[bezelIndex] ?? .idle
-                VStack(alignment: .leading, spacing: 10) {
-                    HStack(spacing: 8) {
-                        Text("REC-0\(bezelIndex + 1)")
-                            .font(.caption.weight(.black).monospaced())
-                            .foregroundStyle(Color.accentColor)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 4)
-                            .background(Color.accentColor.opacity(0.14), in: Capsule())
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(alignment: .top, spacing: 20) {
+                ForEach(0..<4, id: \.self) { bezelIndex in
+                    let stage = controller.recorderStagesByBezel[bezelIndex] ?? .idle
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack(spacing: 8) {
+                            Text("REC-0\(bezelIndex + 1)")
+                                .font(.caption.weight(.black).monospaced())
+                                .foregroundStyle(Color.accentColor)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 4)
+                                .background(Color.accentColor.opacity(0.14), in: Capsule())
 
-                        Text("录音页阶段：\(stage.label)")
-                            .font(.subheadline.bold())
+                            Text("录音页阶段：\(stage.label)")
+                                .font(.subheadline.bold())
 
-                        Spacer()
+                            Spacer()
 
-                        HStack(spacing: 3) {
-                            ForEach(PreviewAtmosphereStageOption.allCases) { opt in
-                                Button(action: {
-                                    let scale = max(0.2, 1.0 / max(0.2, controller.speedMultiplier))
-                                    withAnimation(.easeInOut(duration: AtmosphereGlass.transitionDuration * scale)) {
-                                        controller.recorderStagesByBezel[bezelIndex] = opt
+                            ScrollView(.horizontal, showsIndicators: false) {
+                                HStack(spacing: 3) {
+                                    ForEach(PreviewAtmosphereStageOption.allCases) { opt in
+                                        Button(action: {
+                                            let scale = max(0.2, 1.0 / max(0.2, controller.speedMultiplier))
+                                            withAnimation(.easeInOut(duration: AtmosphereGlass.transitionDuration * scale)) {
+                                                controller.recorderStagesByBezel[bezelIndex] = opt
+                                            }
+                                        }) {
+                                            Text(opt.label)
+                                                .font(.system(size: 11, weight: stage == opt ? .bold : .regular))
+                                                .foregroundStyle(stage == opt ? .white : .secondary)
+                                                .padding(.horizontal, 6)
+                                                .padding(.vertical, 3)
+                                                .background(stage == opt ? Color.accentColor : Color.primary.opacity(0.07), in: Capsule())
+                                        }
+                                        .buttonStyle(.plain)
                                     }
-                                }) {
-                                    Text(opt.label)
-                                        .font(.system(size: 11, weight: stage == opt ? .bold : .regular))
-                                        .foregroundStyle(stage == opt ? .white : .secondary)
-                                        .padding(.horizontal, 6)
-                                        .padding(.vertical, 3)
-                                        .background(stage == opt ? Color.accentColor : Color.primary.opacity(0.07), in: Capsule())
                                 }
-                                .buttonStyle(.plain)
                             }
                         }
+
+                        Text("移除 .id(status)，5 个 RadialGradient 光团常驻并经 AnimatableRGBVector 连续插值，点击任意阶段零闪断零跳变。")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .frame(width: 390, alignment: .leading)
+
+                        recorderPhoneViewport(stage: stage)
+                            .environment(\.colorScheme, controller.colorScheme)
                     }
-
-                    Text("移除 .id(status)，5 个 RadialGradient 光团常驻并经 AnimatableRGBVector 连续插值，点击任意阶段零闪断零跳变。")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .frame(width: 390, alignment: .leading)
-
-                    recorderPhoneViewport(stage: stage)
-                        .environment(\.colorScheme, controller.colorScheme)
+                    .frame(width: 390)
                 }
-                .frame(width: 390)
             }
         }
     }
@@ -2898,32 +2904,34 @@ public struct TodoUnfoldFourUpPreviewBoard: View {
     // MARK: - Tab 3: Dynamic Island & Live Activity 4-Variant 120Hz Interactive Preview Board (DI-v01..v04)
 
     private var dynamicIslandFourUpComparisonGrid: some View {
-        HStack(alignment: .top, spacing: 20) {
-            ForEach(DynamicIslandPreviewVariantKind.allCases) { kind in
-                VStack(alignment: .leading, spacing: 10) {
-                    HStack(spacing: 8) {
-                        Text(kind.badgeCode)
-                            .font(.caption.weight(.black).monospaced())
-                            .foregroundStyle(Color.accentColor)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 4)
-                            .background(Color.accentColor.opacity(0.14), in: Capsule())
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(alignment: .top, spacing: 20) {
+                ForEach(DynamicIslandPreviewVariantKind.allCases) { kind in
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack(spacing: 8) {
+                            Text(kind.badgeCode)
+                                .font(.caption.weight(.black).monospaced())
+                                .foregroundStyle(Color.accentColor)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 4)
+                                .background(Color.accentColor.opacity(0.14), in: Capsule())
 
-                        Text(kind.title)
-                            .font(.subheadline.bold())
-                            .lineLimit(1)
+                            Text(kind.title)
+                                .font(.subheadline.bold())
+                                .lineLimit(1)
+                        }
+
+                        Text(kind.summary)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .frame(width: 390, alignment: .leading)
+
+                        dynamicIslandPhoneViewport(for: kind)
+                            .environment(\.colorScheme, controller.colorScheme)
                     }
-
-                    Text(kind.summary)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .frame(width: 390, alignment: .leading)
-
-                    dynamicIslandPhoneViewport(for: kind)
-                        .environment(\.colorScheme, controller.colorScheme)
+                    .frame(width: 390)
                 }
-                .frame(width: 390)
             }
         }
     }
