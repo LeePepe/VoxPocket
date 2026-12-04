@@ -171,12 +171,77 @@ public struct VoxSiriBorderBeamModifier: ViewModifier {
         totalLength: CGFloat
     ) -> CGPoint {
         guard totalLength > 0.001, let first = segments.first else { return .zero }
-        var distance = sRaw - totalLength * floor(sRaw / totalLength)
+        let distance = sRaw - totalLength * floor(sRaw / totalLength)
+        var remainingDistance = distance
         for segment in segments {
-            if distance < segment.length { return segment.point(at: distance) }
-            distance -= segment.length
+            if remainingDistance < segment.length { return segment.point(at: remainingDistance) }
+            remainingDistance -= segment.length
         }
         return first.start
+    }
+
+    nonisolated static func boundarySubpathPoints(
+        from startDistance: CGFloat,
+        to endDistance: CGFloat,
+        size: CGSize,
+        cornerRadius: CGFloat,
+        topCornerRadius: CGFloat? = nil,
+        cameraSize: CGSize? = nil,
+        subdivisions: Int = 3
+    ) -> [CGPoint] {
+        let segments = boundarySegments(
+            size: size,
+            cornerRadius: cornerRadius,
+            topCornerRadius: topCornerRadius ?? cornerRadius,
+            cameraSize: cameraSize
+        )
+        let totalLength = segments.reduce(0) { $0 + $1.length }
+        return boundarySubpathPoints(
+            from: startDistance,
+            to: endDistance,
+            segments: segments,
+            totalLength: totalLength,
+            subdivisions: subdivisions
+        )
+    }
+
+    nonisolated private static func boundarySubpathPoints(
+        from startDistance: CGFloat,
+        to endDistance: CGFloat,
+        segments: [BeamBoundarySegment],
+        totalLength: CGFloat,
+        subdivisions: Int
+    ) -> [CGPoint] {
+        guard totalLength > 0.001, !segments.isEmpty else { return [] }
+        let steps = max(1, subdivisions)
+        return (0...steps).map { step in
+            let progress = CGFloat(step) / CGFloat(steps)
+            let distance = startDistance + (endDistance - startDistance) * progress
+            return boundaryPoint(distance: distance, segments: segments, totalLength: totalLength)
+        }
+    }
+
+    nonisolated private static func boundarySubpath(
+        from startDistance: CGFloat,
+        to endDistance: CGFloat,
+        segments: [BeamBoundarySegment],
+        totalLength: CGFloat,
+        subdivisions: Int
+    ) -> Path {
+        let points = boundarySubpathPoints(
+            from: startDistance,
+            to: endDistance,
+            segments: segments,
+            totalLength: totalLength,
+            subdivisions: subdivisions
+        )
+        var path = Path()
+        guard let first = points.first else { return path }
+        path.move(to: first)
+        for point in points.dropFirst() {
+            path.addLine(to: point)
+        }
+        return path
     }
 
     nonisolated private static func boundaryPath(segments: [BeamBoundarySegment]) -> Path {
@@ -324,42 +389,43 @@ public struct VoxSiriBorderBeamModifier: ViewModifier {
                         var clipped = context
                         clipped.clip(to: outline)
 
-                        var glowCtx = clipped
-                        glowCtx.blendMode = .screen
-                        let blobCount = 28
-                        let blobAlpha = colorScheme == .dark ? 0.22 : 0.14
-                        for k in 0..<blobCount {
-                            let t = Double(k) / Double(blobCount)
-                            let distance = CGFloat((t + phase).truncatingRemainder(dividingBy: 1.0)) * totalLength
-                            let pt = Self.boundaryPoint(
-                                distance: distance, segments: segments, totalLength: totalLength
-                            )
-                            let color = Self.sampleColor(palette: palette, t: t, opacity: blobAlpha)
-                            let rect = CGRect(x: pt.x - glowRadius, y: pt.y - glowRadius,
-                                              width: glowRadius * 2, height: glowRadius * 2)
-                            glowCtx.fill(Path(ellipseIn: rect), with: .radialGradient(
-                                Gradient(colors: [color, color.opacity(0)]), center: pt,
-                                startRadius: 0, endRadius: glowRadius
-                            ))
+                        let segmentCount = 128
+                        let subdivisions = 3
+                        let glowOpacity = colorScheme == .dark ? 0.22 : 0.16
+                        clipped.drawLayer { glow in
+                            glow.addFilter(.blur(radius: glowRadius * 0.55))
+                            for index in 0..<segmentCount {
+                                let t0 = Double(index) / Double(segmentCount)
+                                let t1 = Double(index + 1) / Double(segmentCount)
+                                let path = Self.boundarySubpath(
+                                    from: CGFloat(t0 + phase) * totalLength,
+                                    to: CGFloat(t1 + phase) * totalLength,
+                                    segments: segments,
+                                    totalLength: totalLength,
+                                    subdivisions: subdivisions
+                                )
+                                glow.stroke(path, with: .color(Self.sampleColor(
+                                    palette: palette, t: (t0 + t1) * 0.5, opacity: glowOpacity
+                                )), style: StrokeStyle(lineWidth: glowRadius * 1.4, lineCap: .round))
+                            }
                         }
 
-                        let segmentCount = 128
                         for index in 0..<segmentCount {
                             let t0 = Double(index) / Double(segmentCount)
                             let t1 = Double(index + 1) / Double(segmentCount)
-                            let distance0 = CGFloat((t0 + phase).truncatingRemainder(dividingBy: 1.0)) * totalLength
-                            let distance1 = CGFloat((t1 + phase).truncatingRemainder(dividingBy: 1.0)) * totalLength
-                            let point0 = Self.boundaryPoint(
-                                distance: distance0, segments: segments, totalLength: totalLength
+                            let path = Self.boundarySubpath(
+                                from: CGFloat(t0 + phase) * totalLength,
+                                to: CGFloat(t1 + phase) * totalLength,
+                                segments: segments,
+                                totalLength: totalLength,
+                                subdivisions: subdivisions
                             )
-                            let point1 = Self.boundaryPoint(
-                                distance: distance1, segments: segments, totalLength: totalLength
-                            )
-                            var path = Path()
-                            path.move(to: point0)
-                            path.addLine(to: point1)
+                            let midpoint = (t0 + t1) * 0.5
                             clipped.stroke(path, with: .color(Self.sampleColor(
-                                palette: palette, t: (t0 + t1) * 0.5, opacity: 0.95
+                                palette: palette, t: midpoint, opacity: 0.38
+                            )), style: StrokeStyle(lineWidth: lineWidth * 2.2, lineCap: .round))
+                            clipped.stroke(path, with: .color(Self.sampleColor(
+                                palette: palette, t: midpoint, opacity: 0.96
                             )), style: StrokeStyle(lineWidth: lineWidth, lineCap: .round))
                         }
                     }

@@ -82,6 +82,24 @@ final class VoxSiriBorderBeamTests: XCTestCase {
         XCTAssertLessThan(exteriorRightBottom.x, size.width)
     }
 
+    func testBoundarySubpathCrossingPhaseWrapHasNoInteriorChordJump() {
+        let size = CGSize(width: 336, height: 148)
+        let radius: CGFloat = 24
+        let perimeter = VoxSiriBorderBeamModifier.boundaryLength(size: size, cornerRadius: radius)
+        let points = VoxSiriBorderBeamModifier.boundarySubpathPoints(
+            from: perimeter * 0.995,
+            to: perimeter * 1.003,
+            size: size,
+            cornerRadius: radius
+        )
+
+        XCTAssertEqual(points.count, 4)
+        for (start, end) in zip(points, points.dropFirst()) {
+            let chord = hypot(end.x - start.x, end.y - start.y)
+            XCTAssertLessThanOrEqual(chord, perimeter / 256, "A phase-wrap sample must follow the perimeter, not cross its interior")
+        }
+    }
+
     func testBoundaryPointWrapsAtPerimeterLength() {
         let size = CGSize(width: 320, height: 64)
         let radius: CGFloat = 24
