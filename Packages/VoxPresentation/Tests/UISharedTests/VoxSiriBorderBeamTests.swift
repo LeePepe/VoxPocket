@@ -82,6 +82,28 @@ final class VoxSiriBorderBeamTests: XCTestCase {
         XCTAssertLessThan(exteriorRightBottom.x, size.width)
     }
 
+    func testBoundaryPointWrapsAtPerimeterLength() {
+        let size = CGSize(width: 320, height: 64)
+        let radius: CGFloat = 24
+        let perimeter = VoxSiriBorderBeamModifier.boundaryLength(size: size, cornerRadius: radius)
+
+        let origin = VoxSiriBorderBeamModifier.boundaryPoint(distance: 0, size: size, cornerRadius: radius)
+        let wrapped = VoxSiriBorderBeamModifier.boundaryPoint(distance: perimeter, size: size, cornerRadius: radius)
+        XCTAssertEqual(wrapped.x, origin.x, accuracy: 0.001)
+        XCTAssertEqual(wrapped.y, origin.y, accuracy: 0.001)
+
+        let negativeDistance: CGFloat = -12.5
+        let equivalentPositiveDistance = perimeter - 12.5
+        let negativePoint = VoxSiriBorderBeamModifier.boundaryPoint(
+            distance: negativeDistance, size: size, cornerRadius: radius
+        )
+        let equivalentPositivePoint = VoxSiriBorderBeamModifier.boundaryPoint(
+            distance: equivalentPositiveDistance, size: size, cornerRadius: radius
+        )
+        XCTAssertEqual(negativePoint.x, equivalentPositivePoint.x, accuracy: 0.001)
+        XCTAssertEqual(negativePoint.y, equivalentPositivePoint.y, accuracy: 0.001)
+    }
+
     func testConstantArcLengthBoundaryPointStaysOnRoundedBoxPerimeter() {
         let size = CGSize(width: 320, height: 64)
         let radius: CGFloat = 24

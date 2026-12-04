@@ -311,16 +311,16 @@ public struct VoxSiriBorderBeamModifier: ViewModifier {
                     Canvas { context, size in
                         let radius = min(cornerRadius, min(size.width, size.height) * 0.5)
                         let topRadius = topCornerRadius ?? radius
-                        let totalLength = Self.boundaryLength(size: size, cornerRadius: radius,
-                                                              topCornerRadius: topRadius, cameraSize: cameraSize)
-                        guard totalLength > 4 else { return }
-
-                        let outline = Self.boundaryPath(segments: Self.boundarySegments(
+                        let segments = Self.boundarySegments(
                             size: size,
                             cornerRadius: radius,
                             topCornerRadius: topRadius,
                             cameraSize: cameraSize
-                        ))
+                        )
+                        let totalLength = segments.reduce(0) { $0 + $1.length }
+                        guard totalLength > 4 else { return }
+
+                        let outline = Self.boundaryPath(segments: segments)
                         var clipped = context
                         clipped.clip(to: outline)
 
@@ -331,8 +331,9 @@ public struct VoxSiriBorderBeamModifier: ViewModifier {
                         for k in 0..<blobCount {
                             let t = Double(k) / Double(blobCount)
                             let distance = CGFloat((t + phase).truncatingRemainder(dividingBy: 1.0)) * totalLength
-                            let pt = Self.boundaryPoint(distance: distance, size: size, cornerRadius: radius,
-                                                        topCornerRadius: topRadius, cameraSize: cameraSize)
+                            let pt = Self.boundaryPoint(
+                                distance: distance, segments: segments, totalLength: totalLength
+                            )
                             let color = Self.sampleColor(palette: palette, t: t, opacity: blobAlpha)
                             let rect = CGRect(x: pt.x - glowRadius, y: pt.y - glowRadius,
                                               width: glowRadius * 2, height: glowRadius * 2)
@@ -348,10 +349,12 @@ public struct VoxSiriBorderBeamModifier: ViewModifier {
                             let t1 = Double(index + 1) / Double(segmentCount)
                             let distance0 = CGFloat((t0 + phase).truncatingRemainder(dividingBy: 1.0)) * totalLength
                             let distance1 = CGFloat((t1 + phase).truncatingRemainder(dividingBy: 1.0)) * totalLength
-                            let point0 = Self.boundaryPoint(distance: distance0, size: size, cornerRadius: radius,
-                                                            topCornerRadius: topRadius, cameraSize: cameraSize)
-                            let point1 = Self.boundaryPoint(distance: distance1, size: size, cornerRadius: radius,
-                                                            topCornerRadius: topRadius, cameraSize: cameraSize)
+                            let point0 = Self.boundaryPoint(
+                                distance: distance0, segments: segments, totalLength: totalLength
+                            )
+                            let point1 = Self.boundaryPoint(
+                                distance: distance1, segments: segments, totalLength: totalLength
+                            )
                             var path = Path()
                             path.move(to: point0)
                             path.addLine(to: point1)
