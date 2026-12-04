@@ -14,6 +14,59 @@ import XCTest
 @MainActor
 final class EditorViewModelSilentRecordingTests: XCTestCase {
 
+    func testStreamingStopPreservesLiveTextWhenEditorRemainsBlank() async {
+        for initialText in ["", " \n\t"] {
+            let recording = FakeRecordingUseCase()
+            let transcription = FakeTranscriptionUseCase()
+            let editing = FakeEditingUseCase(initialText: initialText)
+            let editor = EditorViewModel(
+                recording: recording, transcription: transcription, editing: editing,
+                history: FakeHistoryUseCase(), refinement: FakeConfiguredRefinementUseCase(),
+                streamingCoordinator: SilentRecordingStreamingCoordinator()
+            )
+            await editor.startRecording()
+            let received = expectation(description: "Live transcription received")
+            let subscription = editor.$liveTranscription.first(where: { $0 == "保留完整录音内容" })
+                .sink { _ in received.fulfill() }
+            transcription.sendLiveText("保留完整录音内容")
+            await fulfillment(of: [received], timeout: 1)
+
+            await editor.stopRecording()
+
+            XCTAssertEqual(editing.currentText, "保留完整录音内容")
+            XCTAssertEqual(editor.text, "保留完整录音内容")
+            XCTAssertEqual(editor.rawTranscription, "保留完整录音内容")
+            XCTAssertEqual(editor.autoCopiedText, "保留完整录音内容")
+            XCTAssertFalse(editor.isVoiceZoneEditing)
+            subscription.cancel()
+        }
+    }
+
+    func testStreamingStopSynchronizesRefinedTextWithoutReplacingItWithLiveText() async {
+        let transcription = FakeTranscriptionUseCase()
+        let editing = FakeEditingUseCase()
+        let editor = EditorViewModel(
+            recording: FakeRecordingUseCase(), transcription: transcription, editing: editing,
+            history: FakeHistoryUseCase(), refinement: FakeConfiguredRefinementUseCase(),
+            streamingCoordinator: SilentRecordingStreamingCoordinator {
+                try? editing.replaceVoiceZone(with: "已有内容：完整精炼结果。")
+            }
+        )
+        await editor.startRecording()
+        let received = expectation(description: "Live transcription received")
+        let subscription = editor.$liveTranscription.first(where: { $0 == "实时草稿" })
+            .sink { _ in received.fulfill() }
+        defer { subscription.cancel() }
+        transcription.sendLiveText("实时草稿")
+        await fulfillment(of: [received], timeout: 1)
+
+        await editor.stopRecording()
+
+        XCTAssertEqual(editing.currentText, "已有内容：完整精炼结果。")
+        XCTAssertEqual(editor.text, "已有内容：完整精炼结果。")
+        XCTAssertEqual(editor.rawTranscription, "实时草稿")
+    }
+
     func testAwaitedPausedStartRefreshesRealStateBeforeImmediateStop() async {
         let gate = RecorderTestGate()
         let recording = ControlledRecordingUseCase(gate: gate)
@@ -44,6 +97,11 @@ final class EditorViewModelSilentRecordingTests: XCTestCase {
         await start.value
         XCTAssertFalse(editor.isRecording)
         XCTAssertNotNil(editor.errorMessage)
+        editor.clearError()
+        let retry = EditorViewModel(recording: ControlledRecordingUseCase(gate: RecorderTestGate()),
+                                    transcription: FakeTranscriptionUseCase(), editing: FakeEditingUseCase(),
+                                    history: FakeHistoryUseCase(), refinement: FakeConfiguredRefinementUseCase())
+        _ = retry
         await editor.stopRecording()
         XCTAssertEqual(recording.events, ["start-requested"])
     }
@@ -143,6 +201,19 @@ final class EditorViewModelSilentRecordingTests: XCTestCase {
 }
 
 // MARK: - Fakes
+
+private final class SilentRecordingStreamingCoordinator: StreamingInputCoordinator {
+    private let onStop: @Sendable () -> Void
+
+    init(onStop: @escaping @Sendable () -> Void = {}) {
+        self.onStop = onStop
+    }
+
+    var refinedVoiceTextPublisher: AnyPublisher<String, Never> { Empty().eraseToAnyPublisher() }
+    func startStreaming() async {}
+    func stopStreaming() async { onStop() }
+    func cancel() {}
+}
 
 private final class FakeRecordingUseCase: RecordingUseCase, @unchecked Sendable {
     private let stateSubject = CurrentValueSubject<RecordingState, Never>(.idle)

@@ -13,6 +13,9 @@ import LokiKit
 /// 3. 每次 scheduleRefinement 先调用 refinementUseCase.cancel()（无幽灵 LLM 流）
 /// 4. Generation ID + Task.isCancelled 双重保护每次写入（防止过期写入）
 /// 5. simulatePaste 仅在 stopStreaming() 完成后由调用方触发
+/// 6. 停止时仅使用最新快照的完整精炼结果；超时或失败保留全量原文
+// Sendable: Combine 桥接；可变协调状态由 Mutex 保护，输出在 MainActor 发布。
+// SAFETY: Combine subject 自身线程安全，依赖均为 Sendable，任务句柄只在 state 锁内访问。
 public final class DefaultStreamingInputCoordinator: @unchecked Sendable {
 
     // MARK: - 依赖
@@ -21,15 +24,20 @@ public final class DefaultStreamingInputCoordinator: @unchecked Sendable {
     private let transcriptionUseCase: TranscriptionUseCase
     private let refinementUseCase: RefinementUseCase
     private let logger: Logger
+    private let stopTimeout: Duration
 
     // MARK: - 状态
 
+    // Sendable: AnyCancellable 仅在所属 state 的 Mutex 锁内访问。
+    // SAFETY: Combine 订阅与所有可变字段由同一个 Mutex 串行化。
     private struct CoordinatorState: @unchecked Sendable {
         var currentSnapshotText: String = ""
         var currentGeneration: UInt64 = 0
         var isStreaming: Bool = false
         var currentTask: Task<Void, Never>? = nil
+        var currentTaskCompletion: AsyncStream<Void>? = nil
         var lastRefinedText: String = ""
+        var lastRefinedSnapshotText: String = ""
         var chunkCancellable: AnyCancellable? = nil
     }
 
@@ -49,12 +57,14 @@ public final class DefaultStreamingInputCoordinator: @unchecked Sendable {
         editing: EditingUseCase,
         transcription: TranscriptionUseCase,
         refinement: RefinementUseCase,
-        logger: Logger? = nil
+        logger: Logger? = nil,
+        stopTimeout: Duration = .seconds(5)
     ) {
         self.editingUseCase = editing
         self.transcriptionUseCase = transcription
         self.refinementUseCase = refinement
         self.logger = logger ?? PrintLogger(subsystem: "StreamingInputCoordinator")
+        self.stopTimeout = stopTimeout
     }
 }
 
@@ -70,6 +80,7 @@ extension DefaultStreamingInputCoordinator: StreamingInputCoordinator {
             s.currentSnapshotText = ""
             s.currentGeneration = 0
             s.lastRefinedText = ""
+            s.lastRefinedSnapshotText = ""
             return true
         }
         guard shouldStart else {
@@ -77,10 +88,11 @@ extension DefaultStreamingInputCoordinator: StreamingInputCoordinator {
             return
         }
 
-        // 设置语音锚点并锁定语音区域
-        editingUseCase.setVoiceAnchor(editingUseCase.currentText.count)
+        // 设置语音锚点并锁定语音区域（使用 UTF-16 长度与 NSString 切片保持一致）
+        let anchorUTF16Length = (editingUseCase.currentText as NSString).length
+        editingUseCase.setVoiceAnchor(anchorUTF16Length)
         editingUseCase.setVoiceZoneLocked(true)
-        logger.debug("startStreaming: voice anchor set at \(editingUseCase.currentText.count), zone locked")
+        logger.debug("startStreaming: voice anchor set at \(anchorUTF16Length), zone locked")
 
         // 先订阅（PassthroughSubject：订阅后才能收到事件）
         let cancellable = transcriptionUseCase.snapshotPublisher
@@ -97,49 +109,46 @@ extension DefaultStreamingInputCoordinator: StreamingInputCoordinator {
     }
 
     public func stopStreaming() async {
-        // 1. 关闭门控（先于取消订阅，让晚到的最终结果路由到旧路径并记录错误）
         transcriptionUseCase.snapshotGateActive = false
-        logger.debug("stopStreaming: snapshot gate closed")
-
-        // 2. 原子性：取消订阅 + 使当前精炼失效
-        let taskToAwait: Task<Void, Never>? = state.withLock { s in
-            s.chunkCancellable?.cancel()
-            s.chunkCancellable = nil
-            s.currentGeneration &+= 1  // 使所有进行中的精炼失效
-            let t = s.currentTask
-            s.currentTask = nil
-            return t
-        }
-        taskToAwait?.cancel()
-        refinementUseCase.cancel()
-        logger.debug("stopStreaming: subscription cancelled, in-flight refinement invalidated")
-
-        // 3. 等待最后一次精炼完成，最多 5 秒
-        if let task = taskToAwait {
-            await withTaskGroup(of: Void.self) { group in
-                group.addTask { await task.value }
-                group.addTask {
-                    try? await Task.sleep(for: .seconds(5))
-                    task.cancel()
-                }
-                _ = await group.next()
-                group.cancelAll()
-            }
-        }
-
-        // 4. 解锁语音区域（defer 保证始终执行）
         defer {
             editingUseCase.setVoiceZoneLocked(false)
             editingUseCase.clearVoiceAnchor()
             state.withLock { $0.isStreaming = false }
-            logger.debug("stopStreaming: voice zone unlocked, isStreaming = false")
         }
 
-        // 5. 发布最终文本
-        let finalText = state.withLock { s in
-            s.lastRefinedText.isEmpty ? s.currentSnapshotText : s.lastRefinedText
+        let finalSnapshot = state.withLock { s -> String? in
+            s.chunkCancellable?.cancel()
+            s.chunkCancellable = nil
+            guard !s.currentSnapshotText.isEmpty, s.currentTask == nil,
+                  s.lastRefinedSnapshotText != s.currentSnapshotText else { return nil }
+            return s.currentSnapshotText
         }
+        if let finalSnapshot {
+            scheduleRefinement(snapshot: finalSnapshot)
+        }
+
+        var finished = true
+        if let completion = state.withLock({ $0.currentTaskCompletion }) {
+            finished = await waitForRefinement(completion)
+        }
+
+        let (finalText, shouldCancel) = state.withLock { s in
+            let hasLatestRefinement = finished && !s.lastRefinedText.isEmpty
+                && s.lastRefinedSnapshotText == s.currentSnapshotText
+            if !hasLatestRefinement {
+                s.currentGeneration &+= 1
+                s.currentTask?.cancel()
+            }
+            s.currentTask = nil
+            s.currentTaskCompletion = nil
+            return (hasLatestRefinement ? s.lastRefinedText : s.currentSnapshotText,
+                    !hasLatestRefinement && !s.currentSnapshotText.isEmpty)
+        }
+        if shouldCancel { refinementUseCase.cancel() }
         if !finalText.isEmpty {
+            if !voiceZoneReflects(finalText) {
+                try? editingUseCase.replaceVoiceZone(with: finalText)
+            }
             await MainActor.run { self.refinedVoiceTextSubject.send(finalText) }
         }
         logger.debug("stopStreaming: final text emitted, length=\(finalText.count)")
@@ -153,8 +162,10 @@ extension DefaultStreamingInputCoordinator: StreamingInputCoordinator {
             s.currentGeneration &+= 1
             s.currentTask?.cancel()
             s.currentTask = nil
+            s.currentTaskCompletion = nil
             s.currentSnapshotText = ""
             s.lastRefinedText = ""
+            s.lastRefinedSnapshotText = ""
             s.isStreaming = false
         }
         refinementUseCase.cancel()
@@ -179,29 +190,73 @@ private extension DefaultStreamingInputCoordinator {
         refinementUseCase.cancel()  // 终止上一次 LLM 流
         logger.debug("scheduleRefinement: gen=\(gen), snapshot length=\(snapshot.count)")
 
-        let task = Task { [weak self, gen] in
-            guard let self else { return }
-            do {
-                for try await event in self.refinementUseCase.refineText(snapshot, customPrompt: nil) {
-                    guard self.state.withLock({ $0.currentGeneration }) == gen,
-                          !Task.isCancelled else { return }
-                    if case .chunk(let text) = event {
-                        do {
-                            try self.editingUseCase.replaceVoiceZone(with: text)
-                        } catch {
-                            self.logger.error("replaceVoiceZone failed: \(error.localizedDescription)")
-                            return
-                        }
-                        self.state.withLock { $0.lastRefinedText = text }
-                        await MainActor.run { self.refinedVoiceTextSubject.send(text) }
-                    }
-                }
-            } catch {
-                if !Task.isCancelled {
-                    self.logger.error("refineText stream error (gen=\(gen)): \(error.localizedDescription)")
-                }
+        let (completion, continuation) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        state.withLock { s in
+            guard s.currentGeneration == gen else { continuation.finish(); return }
+            s.currentTaskCompletion = completion
+            s.currentTask = Task { [weak self] in
+                defer { continuation.finish() }
+                await self?.refine(snapshot: snapshot, generation: gen)
             }
         }
-        state.withLock { $0.currentTask = task }
+    }
+
+    func refine(snapshot: String, generation: UInt64) async {
+        defer {
+            state.withLock { s in
+                if s.currentGeneration == generation { s.currentTask = nil }
+            }
+        }
+        guard state.withLock({ $0.currentGeneration }) == generation,
+              !Task.isCancelled else { return }
+        var refinedText = ""
+        do {
+            for try await event in refinementUseCase.refineText(snapshot, customPrompt: nil) {
+                guard state.withLock({ $0.currentGeneration }) == generation,
+                      !Task.isCancelled else { return }
+                if case .chunk(let text) = event {
+                    try editingUseCase.replaceVoiceZone(with: text)
+                    refinedText = text
+                    await MainActor.run {
+                        guard self.state.withLock({ $0.currentGeneration }) == generation,
+                              !Task.isCancelled else { return }
+                        self.refinedVoiceTextSubject.send(text)
+                    }
+                }
+            }
+            state.withLock { s in
+                guard s.currentGeneration == generation, !Task.isCancelled else { return }
+                s.lastRefinedText = refinedText
+                s.lastRefinedSnapshotText = snapshot
+            }
+        } catch {
+            if !Task.isCancelled {
+                logger.error("refineText stream error (gen=\(generation)): \(error.localizedDescription)")
+            }
+        }
+    }
+
+    func waitForRefinement(_ completion: AsyncStream<Void>) async -> Bool {
+        // 等待可取消的完成信号，而非 task.value；超时不会卡在 TaskGroup 的退出等待中。
+        await withTaskGroup(of: Bool.self) { group in
+            group.addTask {
+                var iterator = completion.makeAsyncIterator()
+                _ = await iterator.next()
+                return !Task.isCancelled
+            }
+            group.addTask { [stopTimeout] in
+                try? await Task.sleep(for: stopTimeout)
+                return false
+            }
+            let finished = await group.next() ?? false
+            group.cancelAll()
+            return finished
+        }
+    }
+
+    func voiceZoneReflects(_ text: String) -> Bool {
+        guard let anchor = editingUseCase.voiceAnchorLocation else { return false }
+        let currentText = editingUseCase.currentText as NSString
+        return currentText.substring(from: min(anchor, currentText.length)) == text
     }
 }

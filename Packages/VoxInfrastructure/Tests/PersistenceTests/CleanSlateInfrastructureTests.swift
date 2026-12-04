@@ -246,6 +246,148 @@ final class CleanSlateInfrastructureTests: XCTestCase {
         XCTAssertTrue(finalCloudTodos.isEmpty)
     }
 
+    func testPartialCorruptionRecoversValidItemsAndWritesCorruptedBackupWithoutWipingStore() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("cleanslate-partial-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let encoder = JSONEncoder()
+        let c1 = VoiceCapture(rawTranscript: "capture-1", refinedText: "refined-1", updatedAt: Date(timeIntervalSince1970: 1000))
+        let c2 = VoiceCapture(rawTranscript: "capture-2", refinedText: "refined-2", updatedAt: Date(timeIntervalSince1970: 2000))
+        let c1JSON = try XCTUnwrap(String(data: encoder.encode(c1), encoding: .utf8))
+        let c2JSON = try XCTUnwrap(String(data: encoder.encode(c2), encoding: .utf8))
+        let corruptedCaptureJSON = """
+        [\(c1JSON), {"id": "NOT-A-VALID-UUID", "mode": "text"}, \(c2JSON)]
+        """
+        let capturesFile = dir.appendingPathComponent("voice-captures.json")
+        try corruptedCaptureJSON.write(to: capturesFile, atomically: true, encoding: .utf8)
+
+        let captureRepo = DefaultVoiceCaptureRepository(directoryURL: dir)
+        XCTAssertFalse(captureRepo.isCorruptedUnreadable)
+        let captureBackupURL = try XCTUnwrap(captureRepo.corruptedBackupURL)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: captureBackupURL.path))
+        XCTAssertTrue(captureBackupURL.lastPathComponent.hasPrefix("voice-captures.json.corrupted-"))
+        let recoveredCaptures = try await captureRepo.fetchAll()
+        XCTAssertEqual(recoveredCaptures.map(\.id), [c2.id, c1.id])
+
+        let c3 = VoiceCapture(rawTranscript: "capture-3", refinedText: "refined-3", updatedAt: Date(timeIntervalSince1970: 3000))
+        try await captureRepo.save(c3)
+        let reloadedCaptureRepo = DefaultVoiceCaptureRepository(directoryURL: dir)
+        let finalCaptures = try await reloadedCaptureRepo.fetchAll()
+        XCTAssertEqual(finalCaptures.map(\.id), [c3.id, c2.id, c1.id])
+
+        let t1 = VoiceTodo(title: "todo-1", updatedAt: Date(timeIntervalSince1970: 1000))
+        let t2 = VoiceTodo(title: "todo-2", updatedAt: Date(timeIntervalSince1970: 2000))
+        let t1JSON = try XCTUnwrap(String(data: encoder.encode(t1), encoding: .utf8))
+        let t2JSON = try XCTUnwrap(String(data: encoder.encode(t2), encoding: .utf8))
+        let corruptedTodoJSON = """
+        [\(t1JSON), {"id": "INVALID-UUID", "title": 12345}, \(t2JSON)]
+        """
+        let todosFile = dir.appendingPathComponent("voice-todos.json")
+        try corruptedTodoJSON.write(to: todosFile, atomically: true, encoding: .utf8)
+
+        let todoRepo = DefaultVoiceTodoRepository(directoryURL: dir)
+        XCTAssertFalse(todoRepo.isCorruptedUnreadable)
+        let todoBackupURL = try XCTUnwrap(todoRepo.corruptedBackupURL)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: todoBackupURL.path))
+        XCTAssertTrue(todoBackupURL.lastPathComponent.hasPrefix("voice-todos.json.corrupted-"))
+        let recoveredTodos = try await todoRepo.fetchAll()
+        XCTAssertEqual(recoveredTodos.map(\.id), [t2.id, t1.id])
+
+        let t3 = VoiceTodo(title: "todo-3", updatedAt: Date(timeIntervalSince1970: 3000))
+        try await todoRepo.save(t3)
+        let reloadedTodoRepo = DefaultVoiceTodoRepository(directoryURL: dir)
+        let finalTodos = try await reloadedTodoRepo.fetchAll()
+        XCTAssertEqual(finalTodos.map(\.id), [t3.id, t2.id, t1.id])
+    }
+
+    func testTotalCorruptionBacksUpAndProtectsStoreFromBeingOverwritten() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("cleanslate-total-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let truncatedBytes = Data("{\"corrupted_truncated_payload\": [1, 2, ".utf8)
+        let capturesFile = dir.appendingPathComponent("voice-captures.json")
+        let todosFile = dir.appendingPathComponent("voice-todos.json")
+        try truncatedBytes.write(to: capturesFile)
+        try truncatedBytes.write(to: todosFile)
+
+        let captureRepo = DefaultVoiceCaptureRepository(directoryURL: dir)
+        XCTAssertTrue(captureRepo.isCorruptedUnreadable)
+        let captureBackupURL = try XCTUnwrap(captureRepo.corruptedBackupURL)
+        XCTAssertEqual(try Data(contentsOf: captureBackupURL), truncatedBytes)
+
+        do {
+            try await captureRepo.save(VoiceCapture(rawTranscript: "new", refinedText: "new"))
+            XCTFail("Expected corruptedStoreProtected error when saving to unrecoverably corrupted capture store")
+        } catch let error as CleanSlatePersistenceError {
+            XCTAssertEqual(error, .corruptedStoreProtected(backupURL: captureBackupURL))
+        }
+        XCTAssertEqual(try Data(contentsOf: capturesFile), truncatedBytes)
+
+        let todoRepo = DefaultVoiceTodoRepository(directoryURL: dir)
+        XCTAssertTrue(todoRepo.isCorruptedUnreadable)
+        let todoBackupURL = try XCTUnwrap(todoRepo.corruptedBackupURL)
+        XCTAssertEqual(try Data(contentsOf: todoBackupURL), truncatedBytes)
+
+        do {
+            try await todoRepo.save(VoiceTodo(title: "new todo"))
+            XCTFail("Expected corruptedStoreProtected error when saving to unrecoverably corrupted todo store")
+        } catch let error as CleanSlatePersistenceError {
+            XCTAssertEqual(error, .corruptedStoreProtected(backupURL: todoBackupURL))
+        }
+        XCTAssertEqual(try Data(contentsOf: todosFile), truncatedBytes)
+    }
+
+    func testCaptureRepositoryConcurrentSaveAndDeleteSerializesCloudMetadata() async throws {
+        actor DelayedCaptureCloudSyncTransport: CloudSyncTransport {
+            private var captureData: Data?
+            private var todoData: Data?
+            private var writeCount = 0
+
+            func saveCaptureMetadata(_ data: Data) async throws {
+                writeCount += 1
+                if writeCount == 1 {
+                    try? await Task.sleep(for: .milliseconds(40))
+                }
+                captureData = data
+            }
+
+            func saveTodoMetadata(_ data: Data) async throws {
+                todoData = data
+            }
+
+            func captureMetadata() async throws -> Data? { captureData }
+            func todoMetadata() async throws -> Data? { todoData }
+        }
+
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("cleanslate-capture-race-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let cloud = DelayedCaptureCloudSyncTransport()
+        let repo = DefaultVoiceCaptureRepository(directoryURL: dir, cloudSync: cloud)
+        let ephemeral = VoiceCapture(rawTranscript: "ephemeral", refinedText: "ephemeral")
+        let survivor = VoiceCapture(rawTranscript: "survivor", refinedText: "survivor")
+
+        async let slowSave: Void = repo.save(ephemeral)
+        try await Task.sleep(for: .milliseconds(5))
+        async let fastDelete: Void = repo.delete(by: ephemeral.id)
+        async let survivorSave: Void = repo.save(survivor)
+        _ = try await (slowSave, fastDelete, survivorSave)
+
+        let inMemory = try await repo.fetchAll()
+        XCTAssertEqual(inMemory.map(\.id), [survivor.id])
+
+        let reloaded = DefaultVoiceCaptureRepository(directoryURL: dir)
+        let onDisk = try await reloaded.fetchAll()
+        XCTAssertEqual(onDisk.map(\.id), [survivor.id])
+
+        let fetchedCloudData = try await cloud.captureMetadata()
+        let cloudData = try XCTUnwrap(fetchedCloudData)
+        let cloudCaptures = try JSONDecoder().decode([VoiceCapture].self, from: cloudData)
+        XCTAssertEqual(cloudCaptures.map(\.id), [survivor.id])
+    }
+
     #if os(macOS)
     @MainActor
     func testMacOSGlobalHotkeyServiceRegistersAndUnregistersCarbonLongPressHotkeys() async throws {

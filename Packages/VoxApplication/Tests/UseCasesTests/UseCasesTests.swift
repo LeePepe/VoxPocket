@@ -9,6 +9,122 @@ import LokiKit
 import Synchronization
 
 final class UseCasesTests: XCTestCase {
+    @MainActor
+    func testStopStreamingWaitsForInFlightFinalRefinement() async {
+        let source = LiveResultTranscriptionCoordinator()
+        let editing = DefaultEditingUseCase(initialText: "已有内容\n")
+        let transcription = DefaultTranscriptionUseCase(coordinator: source, editing: editing)
+        let started = expectation(description: "Final refinement started")
+        let refinement = ControlledStreamingRefinement { _ in started.fulfill() }
+        let coordinator = DefaultStreamingInputCoordinator(
+            editing: editing, transcription: transcription, refinement: refinement
+        )
+        var outputs: [String] = []
+        let subscription = coordinator.refinedVoiceTextPublisher.sink { outputs.append($0) }
+        defer { subscription.cancel() }
+        await coordinator.startStreaming()
+        source.sendFinalText("前半句，还有后半句")
+        await fulfillment(of: [started], timeout: 1)
+        let cancellationsBeforeStop = refinement.cancelCount
+
+        let completion = Task {
+            try? await Task.sleep(for: .milliseconds(150))
+            refinement.complete("前半句，还有后半句", with: "前半句，还有后半句。")
+        }
+        await coordinator.stopStreaming()
+        await completion.value
+
+        XCTAssertEqual(editing.currentText, "已有内容\n前半句，还有后半句。")
+        XCTAssertEqual(outputs.last, "前半句，还有后半句。")
+        XCTAssertEqual(refinement.cancelCount, cancellationsBeforeStop)
+        XCTAssertFalse(transcription.snapshotGateActive)
+        XCTAssertFalse(editing.isVoiceZoneLocked)
+        XCTAssertNil(editing.voiceAnchorLocation)
+    }
+
+    @MainActor
+    func testStopStreamingTimeoutPreservesLatestSnapshotInsteadOfEarlierRefinement() async {
+        let source = LiveResultTranscriptionCoordinator()
+        let editing = DefaultEditingUseCase(initialText: "已有内容\n")
+        let transcription = DefaultTranscriptionUseCase(coordinator: source, editing: editing)
+        let firstStarted = expectation(description: "Earlier snapshot started")
+        let finalStarted = expectation(description: "Final snapshot started")
+        let refinement = ControlledStreamingRefinement { snapshot in
+            if snapshot == "前半句" { firstStarted.fulfill() } else { finalStarted.fulfill() }
+        }
+        let coordinator = DefaultStreamingInputCoordinator(
+            editing: editing, transcription: transcription, refinement: refinement,
+            stopTimeout: .milliseconds(100)
+        )
+        let earlierOutput = expectation(description: "Earlier refinement published")
+        var outputs: [String] = []
+        let subscription = coordinator.refinedVoiceTextPublisher.sink {
+            outputs.append($0)
+            if $0 == "前半句。" { earlierOutput.fulfill() }
+        }
+        defer { subscription.cancel() }
+        await coordinator.startStreaming()
+        source.sendFinalText("前半句")
+        await fulfillment(of: [firstStarted], timeout: 1)
+        refinement.complete("前半句", with: "前半句。")
+        await fulfillment(of: [earlierOutput], timeout: 1)
+        source.sendFinalText("前半句，还有后半句")
+        await fulfillment(of: [finalStarted], timeout: 1)
+        let cancellationsBeforeStop = refinement.cancelCount
+
+        let start = ContinuousClock.now
+        await coordinator.stopStreaming()
+
+        XCTAssertLessThan(start.duration(to: .now), .seconds(2))
+        XCTAssertEqual(editing.currentText, "已有内容\n前半句，还有后半句")
+        XCTAssertEqual(outputs.last, "前半句，还有后半句")
+        XCTAssertEqual(refinement.cancelCount, cancellationsBeforeStop + 1)
+        XCTAssertTrue(refinement.cancelledSnapshots.contains("前半句，还有后半句"))
+        XCTAssertFalse(editing.isVoiceZoneLocked)
+        XCTAssertNil(editing.voiceAnchorLocation)
+        let countAfterStop = outputs.count
+        refinement.complete("前半句，还有后半句", with: "迟到的结果")
+        await Task.yield()
+        XCTAssertEqual(editing.currentText, "已有内容\n前半句，还有后半句")
+        XCTAssertEqual(outputs.count, countAfterStop)
+    }
+
+    @MainActor
+    func testStopStreamingFallsBackWhenLatestRefinementFailsAfterPartialOutput() async {
+        let source = LiveResultTranscriptionCoordinator()
+        let editing = DefaultEditingUseCase()
+        let transcription = DefaultTranscriptionUseCase(coordinator: source, editing: editing)
+        let started = expectation(description: "Refinement started")
+        let refinement = ControlledStreamingRefinement { _ in started.fulfill() }
+        let coordinator = DefaultStreamingInputCoordinator(
+            editing: editing, transcription: transcription, refinement: refinement
+        )
+        let partialOutput = expectation(description: "Partial refinement published")
+        var outputs: [String] = []
+        let subscription = coordinator.refinedVoiceTextPublisher.sink {
+            outputs.append($0)
+            if $0 == "前半句。" { partialOutput.fulfill() }
+        }
+        defer { subscription.cancel() }
+        await coordinator.startStreaming()
+        source.sendFinalText("前半句，还有后半句")
+        await fulfillment(of: [started], timeout: 1)
+        refinement.send("前半句。", for: "前半句，还有后半句")
+        await fulfillment(of: [partialOutput], timeout: 1)
+        let completion = Task {
+            try? await Task.sleep(for: .milliseconds(150))
+            refinement.fail("前半句，还有后半句")
+        }
+
+        await coordinator.stopStreaming()
+        await completion.value
+
+        XCTAssertEqual(editing.currentText, "前半句，还有后半句")
+        XCTAssertEqual(outputs.last, "前半句，还有后半句")
+        XCTAssertFalse(editing.isVoiceZoneLocked)
+        XCTAssertNil(editing.voiceAnchorLocation)
+    }
+
     func testLiveTranscriptionIsNotLoggedOrPublishedAsFinal() {
         let coordinator = LiveResultTranscriptionCoordinator()
         let logger = FakeTranscriptionLogger()
@@ -108,6 +224,131 @@ final class UseCasesTests: XCTestCase {
         } catch let error as VoxError {
             XCTAssertEqual(error.localizedDescription, "转录失败：本地模型正在初始化，请稍候再试")
         }
+    }
+
+    func testEmojiPrefixUTF16VoiceAnchorPreservesMultiScalarPrefixAndAlignsSurrogates() async throws {
+        let prefix = "🤖 AI 助手 👍🏽 👩‍💻："
+        XCTAssertNotEqual(prefix.count, (prefix as NSString).length)
+        let editing = DefaultEditingUseCase(initialText: prefix)
+        let coordinator = LiveResultTranscriptionCoordinator()
+        let transcription = DefaultTranscriptionUseCase(coordinator: coordinator, editing: editing)
+        let refinement = PassthroughStreamingRefinementUseCase()
+        let streaming = DefaultStreamingInputCoordinator(
+            editing: editing,
+            transcription: transcription,
+            refinement: refinement
+        )
+
+        await streaming.startStreaming()
+        XCTAssertEqual(editing.voiceAnchorLocation, (prefix as NSString).length)
+
+        coordinator.sendFinalText("第一段语音")
+        try await Task.sleep(for: .milliseconds(30))
+        XCTAssertEqual(editing.currentText, prefix + "第一段语音。")
+
+        coordinator.sendFinalText("第一段语音，加上第二段")
+        try await Task.sleep(for: .milliseconds(30))
+        await streaming.stopStreaming()
+        XCTAssertEqual(editing.currentText, prefix + "第一段语音，加上第二段。")
+
+        // Verify mid-surrogate / mid-composed-sequence anchor alignment in replaceVoiceZone
+        let surrogateText = "A🤖B"
+        let surrogateEditing = DefaultEditingUseCase(initialText: surrogateText)
+        // UTF-16 offset 2 is inside "🤖" (which spans UTF-16 [1, 3))
+        surrogateEditing.setVoiceAnchor(2)
+        try surrogateEditing.replaceVoiceZone(with: "尾")
+        XCTAssertEqual(surrogateEditing.currentText, "A尾")
+
+        // Verify mid-composed-character-sequence (skin-tone + ZWJ emoji) alignment
+        let composedText = "Hi👍🏽👩‍💻End"
+        let composedEditing = DefaultEditingUseCase(initialText: composedText)
+        // "Hi" = 2 UTF-16 units; "👍🏽" spans UTF-16 [2, 6); offset 4 is between thumbs-up and skin-tone modifier
+        composedEditing.setVoiceAnchor(4)
+        try composedEditing.replaceVoiceZone(with: "OK")
+        XCTAssertEqual(composedEditing.currentText, "HiOK")
+
+        // "👩‍💻" spans UTF-16 [6, 11); offset 8 is inside the ZWJ sequence
+        let zwjEditing = DefaultEditingUseCase(initialText: composedText)
+        zwjEditing.setVoiceAnchor(8)
+        try zwjEditing.replaceVoiceZone(with: "OK")
+        XCTAssertEqual(zwjEditing.currentText, "Hi👍🏽OK")
+    }
+}
+
+private final class PassthroughStreamingRefinementUseCase: RefinementUseCase, @unchecked Sendable {
+    var state: RefinementState { .idle }
+    var statePublisher: AnyPublisher<RefinementState, Never> { Just(.idle).eraseToAnyPublisher() }
+    var isConfigured: Bool { true }
+    func refine(customPrompt: String?) async throws {}
+    func refineSelection(range: NSRange, customPrompt: String?) async throws {}
+    func refineStreaming(customPrompt: String?) -> AsyncThrowingStream<RefinementEvent, Error> {
+        AsyncThrowingStream { $0.finish() }
+    }
+    func refineText(_ text: String, customPrompt: String?) -> AsyncThrowingStream<RefinementEvent, Error> {
+        AsyncThrowingStream { continuation in
+            continuation.yield(.chunk(text + "。"))
+            continuation.finish()
+        }
+    }
+    func cancel() {}
+}
+
+// Sendable: Combine 测试桥接，流 continuation 与计数均由 Mutex 保护。
+private final class ControlledStreamingRefinement: RefinementUseCase, @unchecked Sendable {
+    private struct State {
+        var continuations: [String: AsyncThrowingStream<RefinementEvent, Error>.Continuation] = [:]
+        var cancelCount = 0
+        var cancelledSnapshots: Set<String> = []
+    }
+    private let storage = Mutex(State())
+    private let onRequest: @Sendable (String) -> Void
+
+    init(onRequest: @escaping @Sendable (String) -> Void) {
+        self.onRequest = onRequest
+    }
+
+    var cancelCount: Int { storage.withLock { $0.cancelCount } }
+    var cancelledSnapshots: Set<String> { storage.withLock { $0.cancelledSnapshots } }
+    var state: RefinementState { .idle }
+    var statePublisher: AnyPublisher<RefinementState, Never> { Just(.idle).eraseToAnyPublisher() }
+    var isConfigured: Bool { true }
+    func refine(customPrompt: String?) async throws {}
+    func refineSelection(range: NSRange, customPrompt: String?) async throws {}
+    func refineStreaming(customPrompt: String?) -> AsyncThrowingStream<RefinementEvent, Error> {
+        AsyncThrowingStream { $0.finish() }
+    }
+    func refineText(_ text: String, customPrompt: String?) -> AsyncThrowingStream<RefinementEvent, Error> {
+        let (stream, continuation) = AsyncThrowingStream<RefinementEvent, Error>.makeStream(
+            bufferingPolicy: .bufferingNewest(16)
+        )
+        continuation.onTermination = { [weak self] termination in
+            if case .cancelled = termination {
+                self?.storage.withLock { $0.cancelledSnapshots.insert(text) }
+            }
+        }
+        storage.withLock { $0.continuations[text] = continuation }
+        onRequest(text)
+        return stream
+    }
+    func send(_ text: String, for snapshot: String) {
+        let continuation = storage.withLock { $0.continuations[snapshot] }
+        continuation?.yield(.chunk(text))
+    }
+    func complete(_ snapshot: String, with text: String) {
+        let continuation = storage.withLock { $0.continuations[snapshot] }
+        continuation?.yield(.chunk(text))
+        continuation?.finish()
+    }
+    func fail(_ snapshot: String) {
+        let continuation = storage.withLock { $0.continuations[snapshot] }
+        continuation?.finish(throwing: URLError(.cannotDecodeContentData))
+    }
+    func cancel() {
+        let continuations = storage.withLock { s in
+            s.cancelCount += 1
+            return Array(s.continuations.values)
+        }
+        for continuation in continuations { continuation.finish() }
     }
 }
 

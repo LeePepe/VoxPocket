@@ -7,6 +7,7 @@ import VoxSpeechWhisperKit
 //
 
 import Foundation
+import struct os.OSAllocatedUnfairLock
 import SwiftUI
 import SwiftData
 import Combine
@@ -1219,51 +1220,120 @@ public enum RecordingSource: String {
 
 // MARK: - 会话用例代理
 
+private struct ProxySessionState: @unchecked Sendable {
+    var backing: any SessionUseCase
+    var onCompletedSession: @Sendable (String, String) async -> Void
+    var sessionsSubscription: AnyCancellable?
+    var currentSessionSubscription: AnyCancellable?
+}
+
 /// 可热切换底层实现的 SessionUseCase 代理
 ///
 /// 启动时使用 InMemorySessionUseCase，UI 就绪后切换到 SwiftData 实现。
 /// 所有 ViewModel 持有此代理的引用，切换时自动生效。
+// SAFETY: Sendable: Combine subjects/cancellables and backing SessionUseCase reference are guarded by OSAllocatedUnfairLock<ProxySessionState>.
 public final class ProxySessionUseCase: SessionUseCase, @unchecked Sendable {
 
-    private var backing: SessionUseCase
-    var onCompletedSession: @Sendable (String, String) async -> Void
-    private var sessionsSubscription: AnyCancellable?
-    private var currentSessionSubscription: AnyCancellable?
+    private let state: OSAllocatedUnfairLock<ProxySessionState>
     private let sessionsRelay = CurrentValueSubject<[Session], Error>([])
     private let currentSessionRelay = CurrentValueSubject<Session?, Never>(nil)
+
+    var onCompletedSession: @Sendable (String, String) async -> Void {
+        get { state.withLock { $0.onCompletedSession } }
+        set { state.withLock { $0.onCompletedSession = newValue } }
+    }
 
     init(
         backing: SessionUseCase,
         onCompletedSession: @escaping @Sendable (String, String) async -> Void = { _, _ in }
     ) {
-        self.backing = backing
-        self.onCompletedSession = onCompletedSession
+        self.state = OSAllocatedUnfairLock(
+            initialState: ProxySessionState(
+                backing: backing,
+                onCompletedSession: onCompletedSession
+            )
+        )
         rebindPublisher()
     }
 
-    /// 切换底层实现并重新加载数据
+    /// 切换底层实现并迁移已暂存的会话数据
     func switchBacking(to newBacking: SessionUseCase) async {
-        backing = newBacking
+        let oldBacking = state.withLock { $0.backing }
+        let pendingSessions = (try? await oldBacking.fetchAllSessions()) ?? []
+        let activeSession = oldBacking.currentSession
+
+        if !pendingSessions.isEmpty || activeSession != nil {
+            let existingSessions = (try? await newBacking.fetchAllSessions()) ?? []
+            var existingKeys = Set(
+                existingSessions.map { "\($0.title)\u{0}\($0.rawText)\u{0}\($0.refinedText)" }
+            )
+            var existingIDs = Set(existingSessions.map(\.id))
+
+            // 按时间升序迁移，使最新会话在 newBacking 中保持排在最前
+            for session in pendingSessions.reversed() {
+                let key = "\(session.title)\u{0}\(session.rawText)\u{0}\(session.refinedText)"
+                guard !existingIDs.contains(session.id), !existingKeys.contains(key) else { continue }
+                if !session.rawText.isEmpty || !session.refinedText.isEmpty {
+                    let migrated = try? await newBacking.saveCompletedSession(
+                        title: session.title.isEmpty ? nil : session.title,
+                        rawText: session.rawText,
+                        refinedText: session.refinedText
+                    )
+                    if let migrated {
+                        existingIDs.insert(migrated.id)
+                    }
+                } else {
+                    let migrated = try? await newBacking.createSession(
+                        title: session.title.isEmpty ? nil : session.title
+                    )
+                    if let migrated {
+                        existingIDs.insert(migrated.id)
+                    }
+                }
+                existingKeys.insert(key)
+            }
+
+            if let activeSession {
+                let activeKey = "\(activeSession.title)\u{0}\(activeSession.rawText)\u{0}\(activeSession.refinedText)"
+                if !existingIDs.contains(activeSession.id), !existingKeys.contains(activeKey) {
+                    if !activeSession.rawText.isEmpty || !activeSession.refinedText.isEmpty {
+                        _ = try? await newBacking.saveCompletedSession(
+                            title: activeSession.title.isEmpty ? nil : activeSession.title,
+                            rawText: activeSession.rawText,
+                            refinedText: activeSession.refinedText
+                        )
+                    } else {
+                        _ = try? await newBacking.createSession(
+                            title: activeSession.title.isEmpty ? nil : activeSession.title
+                        )
+                    }
+                }
+            }
+        }
+
+        state.withLock { $0.backing = newBacking }
         rebindPublisher()
         // 等待数据加载完成，确保 UI 及时刷新
         _ = try? await fetchAllSessions()
     }
 
     private func rebindPublisher() {
-        sessionsSubscription = backing.sessionsPublisher
-            .sink(
-                receiveCompletion: { [weak self] completion in
-                    self?.sessionsRelay.send(completion: completion)
-                },
-                receiveValue: { [weak self] sessions in
-                    self?.sessionsRelay.send(sessions)
-                }
-            )
+        state.withLock { state in
+            state.sessionsSubscription = state.backing.sessionsPublisher
+                .sink(
+                    receiveCompletion: { [weak self] completion in
+                        self?.sessionsRelay.send(completion: completion)
+                    },
+                    receiveValue: { [weak self] sessions in
+                        self?.sessionsRelay.send(sessions)
+                    }
+                )
 
-        currentSessionSubscription = backing.currentSessionPublisher
-            .sink { [weak self] session in
-                self?.currentSessionRelay.send(session)
-            }
+            state.currentSessionSubscription = state.backing.currentSessionPublisher
+                .sink { [weak self] session in
+                    self?.currentSessionRelay.send(session)
+                }
+        }
     }
 
     // MARK: - SessionUseCase 转发
@@ -1279,41 +1349,50 @@ public final class ProxySessionUseCase: SessionUseCase, @unchecked Sendable {
     }
 
     public func createSession(title: String?) async throws -> Session {
-        try await backing.createSession(title: title)
+        let currentBacking = state.withLock { $0.backing }
+        return try await currentBacking.createSession(title: title)
     }
 
     public func loadSession(_ id: UUID) async throws {
-        try await backing.loadSession(id)
+        let currentBacking = state.withLock { $0.backing }
+        try await currentBacking.loadSession(id)
     }
 
     public func saveCurrentSession() async throws {
-        try await backing.saveCurrentSession()
+        let currentBacking = state.withLock { $0.backing }
+        try await currentBacking.saveCurrentSession()
     }
 
     public func fetchAllSessions() async throws -> [Session] {
-        try await backing.fetchAllSessions()
+        let currentBacking = state.withLock { $0.backing }
+        return try await currentBacking.fetchAllSessions()
     }
 
     public func deleteSession(_ id: UUID) async throws {
-        try await backing.deleteSession(id)
+        let currentBacking = state.withLock { $0.backing }
+        try await currentBacking.deleteSession(id)
     }
 
     public func updateSessionTitle(_ id: UUID, title: String) async throws {
-        try await backing.updateSessionTitle(id, title: title)
+        let currentBacking = state.withLock { $0.backing }
+        try await currentBacking.updateSessionTitle(id, title: title)
     }
 
     public func closeCurrentSession() async throws {
-        try await backing.closeCurrentSession()
+        let currentBacking = state.withLock { $0.backing }
+        try await currentBacking.closeCurrentSession()
     }
 
     @discardableResult
     public func saveCompletedSession(title: String?, rawText: String, refinedText: String) async throws -> Session {
-        let session = try await backing.saveCompletedSession(
+        let currentBacking = state.withLock { $0.backing }
+        let session = try await currentBacking.saveCompletedSession(
             title: title,
             rawText: rawText,
             refinedText: refinedText
         )
-        await onCompletedSession(rawText, refinedText)
+        let callback = state.withLock { $0.onCompletedSession }
+        await callback(rawText, refinedText)
         return session
     }
 }

@@ -73,6 +73,7 @@ public class CombineTranscriptionCoordinator: TranscriptionCoordinator, QuickRec
     }
     public var audioCaptureService: any AudioCaptureService { audio }
     public var speechRecognitionService: any SpeechRecognitionService { speech }
+    public var hasSpeechPermission: Bool { core.hasSpeechPermission }
     public var finalResultPublisher: AnyPublisher<TranscriptionResult, Error> { final.eraseToAnyPublisher() }
     public var liveResultPublisher: AnyPublisher<TranscriptionResult, Error> { live.eraseToAnyPublisher() }
     public var audioLevelPublisher: AnyPublisher<Float, Never> { levels.eraseToAnyPublisher() }
