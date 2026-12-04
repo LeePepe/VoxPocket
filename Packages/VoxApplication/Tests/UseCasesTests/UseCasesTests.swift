@@ -225,6 +225,58 @@ final class UseCasesTests: XCTestCase {
             XCTAssertEqual(error.localizedDescription, "转录失败：本地模型正在初始化，请稍候再试")
         }
     }
+
+    func testEmojiPrefixUTF16VoiceAnchorPreservesMultiScalarPrefixAndAlignsSurrogates() async throws {
+        let prefix = "🤖 AI 助手 👍🏽 👩‍💻："
+        XCTAssertNotEqual(prefix.count, (prefix as NSString).length)
+        let editing = DefaultEditingUseCase(initialText: prefix)
+        let coordinator = LiveResultTranscriptionCoordinator()
+        let transcription = DefaultTranscriptionUseCase(coordinator: coordinator, editing: editing)
+        let refinement = PassthroughStreamingRefinementUseCase()
+        let streaming = DefaultStreamingInputCoordinator(
+            editing: editing,
+            transcription: transcription,
+            refinement: refinement
+        )
+
+        await streaming.startStreaming()
+        XCTAssertEqual(editing.voiceAnchorLocation, (prefix as NSString).length)
+
+        coordinator.sendFinalText("第一段语音")
+        try await Task.sleep(for: .milliseconds(30))
+        XCTAssertEqual(editing.currentText, prefix + "第一段语音。")
+
+        coordinator.sendFinalText("第一段语音，加上第二段")
+        try await Task.sleep(for: .milliseconds(30))
+        await streaming.stopStreaming()
+        XCTAssertEqual(editing.currentText, prefix + "第一段语音，加上第二段。")
+
+        // Verify mid-surrogate / mid-composed-sequence anchor alignment in replaceVoiceZone
+        let surrogateText = "A🤖B"
+        let surrogateEditing = DefaultEditingUseCase(initialText: surrogateText)
+        // UTF-16 offset 2 is inside "🤖" (which spans UTF-16 [1, 3))
+        surrogateEditing.setVoiceAnchor(2)
+        try surrogateEditing.replaceVoiceZone(with: "尾")
+        XCTAssertEqual(surrogateEditing.currentText, "A尾")
+    }
+}
+
+private final class PassthroughStreamingRefinementUseCase: RefinementUseCase, @unchecked Sendable {
+    var state: RefinementState { .idle }
+    var statePublisher: AnyPublisher<RefinementState, Never> { Just(.idle).eraseToAnyPublisher() }
+    var isConfigured: Bool { true }
+    func refine(customPrompt: String?) async throws {}
+    func refineSelection(range: NSRange, customPrompt: String?) async throws {}
+    func refineStreaming(customPrompt: String?) -> AsyncThrowingStream<RefinementEvent, Error> {
+        AsyncThrowingStream { $0.finish() }
+    }
+    func refineText(_ text: String, customPrompt: String?) -> AsyncThrowingStream<RefinementEvent, Error> {
+        AsyncThrowingStream { continuation in
+            continuation.yield(.chunk(text + "。"))
+            continuation.finish()
+        }
+    }
+    func cancel() {}
 }
 
 // Sendable: Combine 测试桥接，流 continuation 与计数均由 Mutex 保护。

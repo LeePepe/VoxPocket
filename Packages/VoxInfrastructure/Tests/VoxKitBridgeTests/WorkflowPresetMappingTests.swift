@@ -9,6 +9,15 @@ import Preferences
 @testable import VoxKitBridge
 
 final class WorkflowPresetMappingTests: XCTestCase {
+    func testWorkflowCoordinatorForwardsSpeechPermissionFromSource() {
+        let source = QuickReleaseProbeSource()
+        let coordinator: any TranscriptionCoordinator = WorkflowTranscriptionCoordinator(source: source, preset: .default)
+        source.speechPermissionGranted.withLock { $0 = false }
+        XCTAssertFalse(coordinator.hasSpeechPermission)
+        source.speechPermissionGranted.withLock { $0 = true }
+        XCTAssertTrue(coordinator.hasSpeechPermission)
+    }
+
     func testWorkflowCoordinatorPreservesQuickRecordingReleaseCapability() async throws {
         let source = QuickReleaseProbeSource()
         let coordinator: any TranscriptionCoordinator = WorkflowTranscriptionCoordinator(source: source, preset: .default)
@@ -255,11 +264,12 @@ private final class QuickReleaseProbeSource: SpeechSessionSource, QuickRecording
     let snapshot = QuickRecordingReleaseSnapshot(sessionID: UUID(), hasRecognizedSpeech: true)
     let calls = Mutex<[String]>([])
     let completed = Mutex<QuickRecordingReleaseSnapshot?>(nil)
+    let speechPermissionGranted = Mutex<Bool>(true)
     var supportedLanguages: [Locale] { [] }
     var providerKind: ASRProviderType { .custom }
     var isActive: Bool { false }
     var hasMicrophonePermission: Bool { true }
-    var hasSpeechPermission: Bool { true }
+    var hasSpeechPermission: Bool { speechPermissionGranted.withLock { $0 } }
     func requestMicrophonePermission() async -> Bool { true }
     func requestSpeechPermission() async -> Bool { true }
     func captureStates() -> AsyncStream<AudioCaptureState> { AsyncStream { $0.finish() } }

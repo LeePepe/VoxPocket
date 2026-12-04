@@ -305,6 +305,7 @@ public final class WorkflowTranscriptionCoordinator: TranscriptionCoordinator, M
 
     public var audioCaptureService: any AudioCaptureService { coordinator.audioCaptureService }
     public var speechRecognitionService: any SpeechRecognitionService { coordinator.speechRecognitionService }
+    public var hasSpeechPermission: Bool { coordinator.hasSpeechPermission }
     public var finalResultPublisher: AnyPublisher<TranscriptionResult, Error> { coordinator.finalResultPublisher }
     public var liveResultPublisher: AnyPublisher<TranscriptionResult, Error> { coordinator.liveResultPublisher }
     public var audioLevelPublisher: AnyPublisher<Float, Never> { coordinator.audioLevelPublisher }

@@ -88,10 +88,11 @@ extension DefaultStreamingInputCoordinator: StreamingInputCoordinator {
             return
         }
 
-        // 设置语音锚点并锁定语音区域
-        editingUseCase.setVoiceAnchor(editingUseCase.currentText.count)
+        // 设置语音锚点并锁定语音区域（使用 UTF-16 长度与 NSString 切片保持一致）
+        let anchorUTF16Length = (editingUseCase.currentText as NSString).length
+        editingUseCase.setVoiceAnchor(anchorUTF16Length)
         editingUseCase.setVoiceZoneLocked(true)
-        logger.debug("startStreaming: voice anchor set at \(editingUseCase.currentText.count), zone locked")
+        logger.debug("startStreaming: voice anchor set at \(anchorUTF16Length), zone locked")
 
         // 先订阅（PassthroughSubject：订阅后才能收到事件）
         let cancellable = transcriptionUseCase.snapshotPublisher

@@ -328,8 +328,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         if !hasCustomPermissionHooks, quickRecordTryStart != nil { return true }
         #endif
         let hasMic = quickRecordHasMicPermission?() ?? serviceContainer.quickTranscriber.audioCaptureService.hasPermission
-        let hasSpeech = quickRecordHasSpeechPermission?()
-            ?? ((serviceContainer.quickTranscriber as? CombineTranscriptionCoordinator)?.core.hasSpeechPermission ?? true)
+        let hasSpeech = quickRecordHasSpeechPermission?() ?? serviceContainer.quickTranscriber.hasSpeechPermission
         guard !hasMic || !hasSpeech else { return true }
 
         if !hasMic {

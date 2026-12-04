@@ -63,7 +63,7 @@ public protocol EditingUseCase: AnyObject, Sendable {
     var isVoiceZoneLocked: Bool { get }
 
     /// 设置语音锚点
-    /// - Parameter location: 锚点字符索引（语音区域从此位置开始，到文本末尾）
+    /// - Parameter location: 锚点 UTF-16 偏移（语音区域从此位置开始，到文本末尾）
     func setVoiceAnchor(_ location: Int)
 
     /// 清除语音锚点
