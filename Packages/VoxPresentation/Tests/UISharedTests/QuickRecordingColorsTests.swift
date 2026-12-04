@@ -72,8 +72,21 @@ final class QuickRecordingColorsTests: XCTestCase {
             XCTAssertEqual(QuickRecordingColors.background(for: scheme), AtmosphereGlass.baseColor(for: scheme))
         }
         XCTAssertEqual(QuickRecordingColors.transitionDuration, AtmosphereGlass.transitionDuration)
-        XCTAssertEqual(AtmosphereGlass.washOpacity(for: .light, energy: .nan), 0.72)
-        XCTAssertEqual(AtmosphereGlass.washOpacity(for: .dark, energy: 10), 0.28, accuracy: 0.001)
+        XCTAssertEqual(AtmosphereGlass.washOpacity(for: .light, energy: .nan), 0.12)
+        XCTAssertEqual(AtmosphereGlass.washOpacity(for: .light, energy: 1), 0.20, accuracy: 0.001)
+        XCTAssertEqual(AtmosphereGlass.washOpacity(for: .dark, energy: 10), 0.22, accuracy: 0.001)
+        let lightBackground = components(QuickRecordingColors.background(for: .light))
+        let darkBackground = components(QuickRecordingColors.background(for: .dark))
+        let expectedLight = [Double(0xF7) / 255, Double(0xF8) / 255, Double(0xFA) / 255]
+        let expectedDark = [Double(0x09) / 255, Double(0x0A) / 255, Double(0x0D) / 255]
+        XCTAssertEqual(lightBackground.count, expectedLight.count)
+        XCTAssertEqual(darkBackground.count, expectedDark.count)
+        for (actual, expected) in zip(lightBackground, expectedLight) {
+            XCTAssertEqual(actual, expected, accuracy: 0.001)
+        }
+        for (actual, expected) in zip(darkBackground, expectedDark) {
+            XCTAssertEqual(actual, expected, accuracy: 0.001)
+        }
     }
     func testTranscriptAndErrorLabelMeetSmallTextContrast() {
         for scheme in [ColorScheme.light, .dark] {

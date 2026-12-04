@@ -1,5 +1,38 @@
 import SwiftUI
 
+private struct BeamBoundarySegment {
+    let start: CGPoint
+    let end: CGPoint
+    let center: CGPoint?
+    let radius: CGFloat
+    let startAngle: CGFloat
+    let angleDelta: CGFloat
+
+    nonisolated init(start: CGPoint, end: CGPoint, center: CGPoint?, radius: CGFloat, startAngle: CGFloat, angleDelta: CGFloat) {
+        self.start = start
+        self.end = end
+        self.center = center
+        self.radius = radius
+        self.startAngle = startAngle
+        self.angleDelta = angleDelta
+    }
+
+    nonisolated var length: CGFloat {
+        if center != nil { return abs(angleDelta) * radius }
+        return hypot(end.x - start.x, end.y - start.y)
+    }
+
+    nonisolated func point(at distance: CGFloat) -> CGPoint {
+        let progress = min(1, max(0, distance / max(length, 0.001)))
+        if let center {
+            let angle = startAngle + angleDelta * progress
+            return CGPoint(x: center.x + radius * cos(angle), y: center.y + radius * sin(angle))
+        }
+        return CGPoint(x: start.x + (end.x - start.x) * progress,
+                       y: start.y + (end.y - start.y) * progress)
+    }
+}
+
 /// 360° 满环顺时针恒定弧长 Siri 多彩流光边框（源自 `ismnoiet/border-beam-ios` 的 `perimeterParam` 与 `boundaryPoint(s, hs, r)` 弧长积分原理）。
 ///
 /// - 严格按圆角矩形真实周长 $L = 4(w-2r) + 4(h-2r) + 2\pi r$ 匀速推进，彻底消除中心角速度 $d\theta/dt$ 在长边/胶囊上的忽快忽慢畸变。
@@ -9,6 +42,8 @@ import SwiftUI
 public struct VoxSiriBorderBeamModifier: ViewModifier {
     let status: RecorderStatus
     let cornerRadius: CGFloat
+    let topCornerRadius: CGFloat?
+    let cameraSize: CGSize?
     let lineWidth: CGFloat
     let glowRadius: CGFloat
 
@@ -19,20 +54,24 @@ public struct VoxSiriBorderBeamModifier: ViewModifier {
     public init(
         status: RecorderStatus,
         cornerRadius: CGFloat = 22,
+        topCornerRadius: CGFloat? = nil,
+        cameraSize: CGSize? = nil,
         lineWidth: CGFloat = 2.2,
         glowRadius: CGFloat = 14
     ) {
         self.status = status
         self.cornerRadius = cornerRadius
+        self.topCornerRadius = topCornerRadius
+        self.cameraSize = cameraSize
         self.lineWidth = lineWidth
         self.glowRadius = glowRadius
     }
 
     public static func isActive(for status: RecorderStatus) -> Bool {
         switch status {
-        case .listening, .transcribing, .refining, .error:
+        case .listening, .transcribing, .refining:
             return true
-        case .idle, .done:
+        case .idle, .done, .error:
             return false
         }
     }
@@ -42,8 +81,7 @@ public struct VoxSiriBorderBeamModifier: ViewModifier {
         case .listening: return 2.3
         case .transcribing: return 1.4
         case .refining: return 2.5
-        case .error: return 3.6
-        case .idle, .done: return 2.8
+        case .error, .idle, .done: return 2.8
         }
     }
 
@@ -102,48 +140,137 @@ public struct VoxSiriBorderBeamModifier: ViewModifier {
 
     /// 按圆角矩形真实周长 $L$ 计算弧长参数 $s \in [0, L)$ 对应的边界点坐标（与 `BorderBeam.metal` 的 `boundaryPoint` 完全一致）
     nonisolated public static func boundaryPoint(distance sRaw: CGFloat, size: CGSize, cornerRadius: CGFloat) -> CGPoint {
-        let hx = size.width * 0.5
-        let hy = size.height * 0.5
-        let r = min(cornerRadius, min(hx, hy))
-        let ihx = max(hx - r, 0)
-        let ihy = max(hy - r, 0)
-        let q = CGFloat.pi * r * 0.5
-        let totalL = 4 * ihx + 4 * ihy + 4 * q
-        guard totalL > 0.001 else { return CGPoint(x: hx, y: hy) }
+        boundaryPoint(
+            distance: sRaw,
+            size: size,
+            cornerRadius: cornerRadius,
+            topCornerRadius: nil,
+            cameraSize: nil
+        )
+    }
 
-        var s = sRaw - totalL * floor(sRaw / totalL)
-        let cx = hx
-        let cy = hy
+    nonisolated public static func boundaryPoint(
+        distance sRaw: CGFloat,
+        size: CGSize,
+        cornerRadius: CGFloat,
+        topCornerRadius: CGFloat?,
+        cameraSize: CGSize?
+    ) -> CGPoint {
+        let radius = max(0, min(cornerRadius, min(size.width, size.height) * 0.5))
+        let topRadius = max(0, min(topCornerRadius ?? radius, min(size.width, size.height) * 0.5))
+        let segments = boundarySegments(size: size, cornerRadius: radius, topCornerRadius: topRadius, cameraSize: cameraSize)
+        let totalLength = segments.reduce(0) { $0 + $1.length }
+        guard totalLength > 0.001 else { return CGPoint(x: size.width * 0.5, y: size.height * 0.5) }
 
-        if s < ihy { return CGPoint(x: cx + hx, y: cy + s) }
-        s -= ihy
-        if s < q {
-            let a = s / max(r, 0.001)
-            return CGPoint(x: cx + ihx + r * cos(a), y: cy + ihy + r * sin(a))
+        return boundaryPoint(distance: sRaw, segments: segments, totalLength: totalLength)
+    }
+
+    nonisolated private static func boundaryPoint(
+        distance sRaw: CGFloat,
+        segments: [BeamBoundarySegment],
+        totalLength: CGFloat
+    ) -> CGPoint {
+        guard totalLength > 0.001, let first = segments.first else { return .zero }
+        var distance = sRaw - totalLength * floor(sRaw / totalLength)
+        for segment in segments {
+            if distance < segment.length { return segment.point(at: distance) }
+            distance -= segment.length
         }
-        s -= q
-        if s < 2 * ihx { return CGPoint(x: cx + ihx - s, y: cy + hy) }
-        s -= 2 * ihx
-        if s < q {
-            let a = CGFloat.pi * 0.5 + s / max(r, 0.001)
-            return CGPoint(x: cx - ihx + r * cos(a), y: cy + ihy + r * sin(a))
+        return first.start
+    }
+
+    nonisolated private static func boundaryPath(segments: [BeamBoundarySegment]) -> Path {
+        var path = Path()
+        guard let first = segments.first else { return path }
+        path.move(to: first.start)
+        for segment in segments {
+            let steps = segment.center == nil ? 1 : max(1, Int(ceil(abs(segment.angleDelta) / (.pi / 64))))
+            for step in 1...steps {
+                path.addLine(to: segment.point(at: segment.length * CGFloat(step) / CGFloat(steps)))
+            }
         }
-        s -= q
-        if s < 2 * ihy { return CGPoint(x: cx - hx, y: cy + ihy - s) }
-        s -= 2 * ihy
-        if s < q {
-            let a = CGFloat.pi + s / max(r, 0.001)
-            return CGPoint(x: cx - ihx + r * cos(a), y: cy - ihy + r * sin(a))
+        path.closeSubpath()
+        return path
+    }
+
+    nonisolated public static func boundaryLength(
+        size: CGSize,
+        cornerRadius: CGFloat,
+        topCornerRadius: CGFloat? = nil,
+        cameraSize: CGSize? = nil
+    ) -> CGFloat {
+        boundarySegments(
+            size: size,
+            cornerRadius: cornerRadius,
+            topCornerRadius: topCornerRadius ?? cornerRadius,
+            cameraSize: cameraSize
+        ).reduce(0) { $0 + $1.length }
+    }
+
+    nonisolated private static func boundarySegments(
+        size: CGSize,
+        cornerRadius: CGFloat,
+        topCornerRadius: CGFloat,
+        cameraSize: CGSize?
+    ) -> [BeamBoundarySegment] {
+        let width = max(0, size.width)
+        let height = max(0, size.height)
+        let radius = max(0, min(cornerRadius, min(width, height) * 0.5))
+        let topRadius = max(0, min(topCornerRadius, min(width, height) * 0.5))
+        guard width > 0, height > 0 else { return [] }
+
+        var segments: [BeamBoundarySegment] = []
+        func line(_ start: CGPoint, _ end: CGPoint) {
+            segments.append(BeamBoundarySegment(start: start, end: end, center: nil, radius: 0, startAngle: 0, angleDelta: 0))
         }
-        s -= q
-        if s < 2 * ihx { return CGPoint(x: cx - ihx + s, y: cy - hy) }
-        s -= 2 * ihx
-        if s < q {
-            let a = CGFloat.pi * 1.5 + s / max(r, 0.001)
-            return CGPoint(x: cx + ihx + r * cos(a), y: cy - ihy + r * sin(a))
+        func arc(_ center: CGPoint, _ arcRadius: CGFloat, _ startAngle: CGFloat, _ angleDelta: CGFloat) {
+            guard arcRadius > 0 else { return }
+            let start = CGPoint(x: center.x + arcRadius * cos(startAngle), y: center.y + arcRadius * sin(startAngle))
+            let endAngle = startAngle + angleDelta
+            let end = CGPoint(x: center.x + arcRadius * cos(endAngle), y: center.y + arcRadius * sin(endAngle))
+            segments.append(BeamBoundarySegment(start: start, end: end, center: center, radius: arcRadius,
+                                                startAngle: startAngle, angleDelta: angleDelta))
         }
-        s -= q
-        return CGPoint(x: cx + hx, y: cy - ihy + s)
+
+        let cameraWidth = max(0, min(cameraSize?.width ?? 0, width))
+        let cameraHeight = max(0, min(cameraSize?.height ?? 0, height))
+        let notchLeft = (width - cameraWidth) * 0.5
+        let notchRight = notchLeft + cameraWidth
+        let notchRadius = min(12, min(cameraWidth * 0.5, cameraHeight))
+
+        line(CGPoint(x: width, y: height * 0.5), CGPoint(x: width, y: height - radius))
+        if radius > 0 {
+            arc(CGPoint(x: width - radius, y: height - radius), radius, 0, .pi * 0.5)
+        }
+        line(CGPoint(x: width - radius, y: height), CGPoint(x: radius, y: height))
+        if radius > 0 {
+            arc(CGPoint(x: radius, y: height - radius), radius, .pi * 0.5, .pi * 0.5)
+        }
+        line(CGPoint(x: 0, y: height - radius), CGPoint(x: 0, y: topRadius))
+        if topRadius > 0 {
+            arc(CGPoint(x: topRadius, y: topRadius), topRadius, .pi, .pi * 0.5)
+        }
+        if cameraHeight > 0, cameraWidth > 0 {
+            // 刘海两翼、垂直墙体及底部圆角与外侧轮廓组成一条连续边界。
+            line(CGPoint(x: topRadius, y: 0), CGPoint(x: notchLeft, y: 0))
+            line(CGPoint(x: notchLeft, y: 0), CGPoint(x: notchLeft, y: cameraHeight - notchRadius))
+            if notchRadius > 0 {
+                arc(CGPoint(x: notchLeft + notchRadius, y: cameraHeight - notchRadius), notchRadius, .pi, -.pi * 0.5)
+            }
+            line(CGPoint(x: notchLeft + notchRadius, y: cameraHeight), CGPoint(x: notchRight - notchRadius, y: cameraHeight))
+            if notchRadius > 0 {
+                arc(CGPoint(x: notchRight - notchRadius, y: cameraHeight - notchRadius), notchRadius, .pi * 0.5, -.pi * 0.5)
+            }
+            line(CGPoint(x: notchRight, y: cameraHeight - notchRadius), CGPoint(x: notchRight, y: 0))
+            line(CGPoint(x: notchRight, y: 0), CGPoint(x: width - topRadius, y: 0))
+        } else {
+            line(CGPoint(x: topRadius, y: 0), CGPoint(x: width - topRadius, y: 0))
+        }
+        if topRadius > 0 {
+            arc(CGPoint(x: width - topRadius, y: topRadius), topRadius, .pi * 1.5, .pi * 0.5)
+        }
+        line(CGPoint(x: width, y: topRadius), CGPoint(x: width, y: height * 0.5))
+        return segments.filter { $0.length > 0.001 }
     }
 
     nonisolated private static func sampleColor(
@@ -177,65 +304,60 @@ public struct VoxSiriBorderBeamModifier: ViewModifier {
 
         content.overlay {
             if active {
-                TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: reduceMotion)) { timeline in
+                TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: reduceMotion)) { (timeline: TimelineViewDefaultContext) in
                     let elapsed = reduceMotion ? 0.15 * duration : timeline.date.timeIntervalSince(startDate)
-                    // 顺时针（+1）恒定周长相位
                     let phase = elapsed / max(duration, 0.2) - floor(elapsed / max(duration, 0.2))
 
                     Canvas { context, size in
-                        let hx = size.width * 0.5
-                        let hy = size.height * 0.5
-                        let r = min(cornerRadius, min(hx, hy))
-                        let ihx = max(hx - r, 0)
-                        let ihy = max(hy - r, 0)
-                        let totalL = 4 * ihx + 4 * ihy + 2 * CGFloat.pi * r
-                        guard totalL > 4 else { return }
+                        let radius = min(cornerRadius, min(size.width, size.height) * 0.5)
+                        let topRadius = topCornerRadius ?? radius
+                        let totalLength = Self.boundaryLength(size: size, cornerRadius: radius,
+                                                              topCornerRadius: topRadius, cameraSize: cameraSize)
+                        guard totalLength > 4 else { return }
 
-                        // 1. 柔和向内高斯光晕球链（Screen 滤色混合，绝不发黑发脏）
-                        var glowCtx = context
+                        let outline = Self.boundaryPath(segments: Self.boundarySegments(
+                            size: size,
+                            cornerRadius: radius,
+                            topCornerRadius: topRadius,
+                            cameraSize: cameraSize
+                        ))
+                        var clipped = context
+                        clipped.clip(to: outline)
+
+                        var glowCtx = clipped
                         glowCtx.blendMode = .screen
                         let blobCount = 28
                         let blobAlpha = colorScheme == .dark ? 0.22 : 0.14
                         for k in 0..<blobCount {
                             let t = Double(k) / Double(blobCount)
-                            let sp = CGFloat((t + phase).truncatingRemainder(dividingBy: 1.0))
-                            let pt = Self.boundaryPoint(distance: sp * totalL, size: size, cornerRadius: r)
+                            let distance = CGFloat((t + phase).truncatingRemainder(dividingBy: 1.0)) * totalLength
+                            let pt = Self.boundaryPoint(distance: distance, size: size, cornerRadius: radius,
+                                                        topCornerRadius: topRadius, cameraSize: cameraSize)
                             let color = Self.sampleColor(palette: palette, t: t, opacity: blobAlpha)
-                            let rect = CGRect(
-                                x: pt.x - glowRadius,
-                                y: pt.y - glowRadius,
-                                width: glowRadius * 2,
-                                height: glowRadius * 2
-                            )
-                            glowCtx.fill(
-                                Path(ellipseIn: rect),
-                                with: .radialGradient(
-                                    Gradient(colors: [color, color.opacity(0.0)]),
-                                    center: pt,
-                                    startRadius: 0,
-                                    endRadius: glowRadius
-                                )
-                            )
+                            let rect = CGRect(x: pt.x - glowRadius, y: pt.y - glowRadius,
+                                              width: glowRadius * 2, height: glowRadius * 2)
+                            glowCtx.fill(Path(ellipseIn: rect), with: .radialGradient(
+                                Gradient(colors: [color, color.opacity(0)]), center: pt,
+                                startRadius: 0, endRadius: glowRadius
+                            ))
                         }
 
-                        // 2. 360° 满环无断点顺时针锐利流光边线
-                        let segments = 56
-                        for i in 0..<segments {
-                            let t0 = Double(i) / Double(segments)
-                            let t1 = Double(i + 1) / Double(segments)
-                            let tm = (t0 + t1) * 0.5
-                            let s0 = CGFloat((t0 + phase).truncatingRemainder(dividingBy: 1.0)) * totalL
-                            let s1 = CGFloat((t1 + phase).truncatingRemainder(dividingBy: 1.0)) * totalL
-                            let p0 = Self.boundaryPoint(distance: s0, size: size, cornerRadius: r)
-                            let p1 = Self.boundaryPoint(distance: s1, size: size, cornerRadius: r)
-                            var segPath = Path()
-                            segPath.move(to: p0)
-                            segPath.addLine(to: p1)
-                            context.stroke(
-                                segPath,
-                                with: .color(Self.sampleColor(palette: palette, t: tm, opacity: 0.95)),
-                                style: StrokeStyle(lineWidth: lineWidth, lineCap: .round)
-                            )
+                        let segmentCount = 128
+                        for index in 0..<segmentCount {
+                            let t0 = Double(index) / Double(segmentCount)
+                            let t1 = Double(index + 1) / Double(segmentCount)
+                            let distance0 = CGFloat((t0 + phase).truncatingRemainder(dividingBy: 1.0)) * totalLength
+                            let distance1 = CGFloat((t1 + phase).truncatingRemainder(dividingBy: 1.0)) * totalLength
+                            let point0 = Self.boundaryPoint(distance: distance0, size: size, cornerRadius: radius,
+                                                            topCornerRadius: topRadius, cameraSize: cameraSize)
+                            let point1 = Self.boundaryPoint(distance: distance1, size: size, cornerRadius: radius,
+                                                            topCornerRadius: topRadius, cameraSize: cameraSize)
+                            var path = Path()
+                            path.move(to: point0)
+                            path.addLine(to: point1)
+                            clipped.stroke(path, with: .color(Self.sampleColor(
+                                palette: palette, t: (t0 + t1) * 0.5, opacity: 0.95
+                            )), style: StrokeStyle(lineWidth: lineWidth, lineCap: .round))
                         }
                     }
                 }
@@ -253,6 +375,8 @@ public extension View {
     func voxSiriBorderBeam(
         status: RecorderStatus,
         cornerRadius: CGFloat = 22,
+        topCornerRadius: CGFloat? = nil,
+        cameraSize: CGSize? = nil,
         lineWidth: CGFloat = 2.2,
         glowRadius: CGFloat = 14
     ) -> some View {
@@ -260,6 +384,8 @@ public extension View {
             VoxSiriBorderBeamModifier(
                 status: status,
                 cornerRadius: cornerRadius,
+                topCornerRadius: topCornerRadius,
+                cameraSize: cameraSize,
                 lineWidth: lineWidth,
                 glowRadius: glowRadius
             )

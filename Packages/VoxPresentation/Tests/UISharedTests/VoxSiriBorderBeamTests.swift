@@ -10,7 +10,7 @@ final class VoxSiriBorderBeamTests: XCTestCase {
         XCTAssertTrue(VoxSiriBorderBeamModifier.isActive(for: .listening))
         XCTAssertTrue(VoxSiriBorderBeamModifier.isActive(for: .transcribing))
         XCTAssertTrue(VoxSiriBorderBeamModifier.isActive(for: .refining))
-        XCTAssertTrue(VoxSiriBorderBeamModifier.isActive(for: .error))
+        XCTAssertFalse(VoxSiriBorderBeamModifier.isActive(for: .error))
     }
 
     func testClosedLoopSiriSpectraAreDistinctAndSeamless() {
@@ -32,6 +32,54 @@ final class VoxSiriBorderBeamTests: XCTestCase {
         XCTAssertNotEqual(listening[2].r, refining[2].r)
         XCTAssertLessThan(VoxSiriBorderBeamModifier.lapDuration(for: .transcribing),
                           VoxSiriBorderBeamModifier.lapDuration(for: .listening))
+    }
+
+    func testNotchedBoundaryIncludesWingsWallsBottomAndExteriorContour() {
+        let size = CGSize(width: 336, height: 148)
+        let camera = CGSize(width: 192, height: 36)
+        let radius: CGFloat = 24
+        let length = VoxSiriBorderBeamModifier.boundaryLength(
+            size: size, cornerRadius: radius, topCornerRadius: 0, cameraSize: camera
+        )
+        let leftSideLength = size.height - radius
+        let lowerExteriorLength = size.height * 0.5 - radius + .pi * radius * 0.5
+            + size.width - 2 * radius + .pi * radius * 0.5 + leftSideLength
+        let leftWingDistance = lowerExteriorLength + 36
+        let leftWing = VoxSiriBorderBeamModifier.boundaryPoint(
+            distance: leftWingDistance, size: size, cornerRadius: radius, topCornerRadius: 0, cameraSize: camera
+        )
+        XCTAssertEqual(leftWing, CGPoint(x: 36, y: 0))
+
+        let leftWallDistance = lowerExteriorLength + 72 + 12
+        let leftWall = VoxSiriBorderBeamModifier.boundaryPoint(
+            distance: leftWallDistance, size: size, cornerRadius: radius, topCornerRadius: 0, cameraSize: camera
+        )
+        XCTAssertEqual(leftWall.x, (size.width - camera.width) * 0.5, accuracy: 0.001)
+        XCTAssertEqual(leftWall.y, 12, accuracy: 0.001)
+
+        let leftNotchCorner = VoxSiriBorderBeamModifier.boundaryPoint(
+            distance: lowerExteriorLength + 72 + (camera.height - 12) + .pi * 6,
+            size: size, cornerRadius: radius, topCornerRadius: 0, cameraSize: camera
+        )
+        XCTAssertEqual(hypot(leftNotchCorner.x - 84, leftNotchCorner.y - 24), 12, accuracy: 0.001)
+
+        let bottomMiddle = VoxSiriBorderBeamModifier.boundaryPoint(
+            distance: lowerExteriorLength + 72 + (camera.height - 12) + .pi * 6 + (camera.width - 24) * 0.5,
+            size: size, cornerRadius: radius, topCornerRadius: 0, cameraSize: camera
+        )
+        XCTAssertEqual(bottomMiddle.y, camera.height, accuracy: 0.001)
+        XCTAssertEqual(bottomMiddle.x, size.width * 0.5, accuracy: 0.001)
+        XCTAssertGreaterThan(length, size.width * 2 + size.height * 2)
+
+        let floatingLength = VoxSiriBorderBeamModifier.boundaryLength(size: size, cornerRadius: radius)
+        let exteriorRightBottom = VoxSiriBorderBeamModifier.boundaryPoint(
+            distance: size.height * 0.5 - radius + .pi * radius / 3,
+            size: size, cornerRadius: radius, topCornerRadius: nil, cameraSize: nil
+        )
+        XCTAssertEqual(floatingLength, 2 * (size.width + size.height - 4 * radius) + 2 * .pi * radius, accuracy: 0.001)
+        XCTAssertEqual(exteriorRightBottom.y, size.height - radius + radius * sin(.pi / 3), accuracy: 0.001)
+        XCTAssertGreaterThan(exteriorRightBottom.x, size.width - radius)
+        XCTAssertLessThan(exteriorRightBottom.x, size.width)
     }
 
     func testConstantArcLengthBoundaryPointStaysOnRoundedBoxPerimeter() {

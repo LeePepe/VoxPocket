@@ -8,6 +8,110 @@ cd "$REPO_ROOT"
 
 export PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"
 
+promote_staged_bundle() {
+  local stage="$1"
+  local app_dst="$2"
+  local failure_mode="${3:-none}"
+  local parent name backup attempt
+
+  parent="$(dirname "$app_dst")"
+  name="$(basename "$app_dst")"
+  [ -d "$parent" ] || { echo "Missing destination parent: $parent" >&2; return 1; }
+  [ -e "$stage" ] || { echo "Missing staged bundle: $stage" >&2; return 1; }
+  [ -d "$stage" ] || { echo "Staged bundle is not a directory: $stage" >&2; return 1; }
+  [ ! -L "$stage" ] || { echo "Staged bundle must not be a symlink: $stage" >&2; return 1; }
+  [ "$(dirname "$stage")" = "$parent" ] || { echo "Staging and destination must share a parent directory" >&2; return 1; }
+  case "$stage" in
+    "$parent/.$name.staging."*) ;;
+    *) echo "Unexpected staging path: $stage" >&2; return 1 ;;
+  esac
+
+  backup=""
+  if [ -e "$app_dst" ] || [ -L "$app_dst" ]; then
+    for attempt in 0 1 2 3 4 5 6 7 8 9; do
+      backup="${TMPDIR:-/tmp}/VoxPocket-replaced-$$-${attempt}.app"
+      [ ! -e "$backup" ] && [ ! -L "$backup" ] && break
+      backup=""
+    done
+    [ -n "$backup" ] || { echo "No collision-free backup path" >&2; return 1; }
+    if ! mv -n "$app_dst" "$backup"; then
+      echo "Could not move existing destination out of $parent" >&2
+      return 1
+    fi
+    if [ -e "$app_dst" ] || [ -L "$app_dst" ] || [ ! -e "$backup" ]; then
+      echo "Could not safely move existing destination to backup" >&2
+      return 1
+    fi
+  fi
+
+  if [ "$failure_mode" = "promote" ]; then
+    :
+  else
+    mv -n "$stage" "$app_dst" || true
+  fi
+  if [ -e "$stage" ] || [ ! -e "$app_dst" ]; then
+    if [ -n "$backup" ]; then
+      if [ -e "$app_dst" ] || [ -L "$app_dst" ]; then
+        echo "Rollback refused to overwrite unexpected destination; original remains at $backup" >&2
+        return 1
+      fi
+      mv -n "$backup" "$app_dst" || true
+      if [ -e "$backup" ] || [ ! -e "$app_dst" ]; then
+        echo "Rollback failed; original remains at $backup" >&2
+        return 1
+      fi
+    fi
+    echo "Could not promote staged bundle: $stage" >&2
+    return 1
+  fi
+  printf '%s\n' "$backup"
+}
+
+if [ "${1:-}" = "--self-test" ]; then
+  SELF_TEST_ROOT="$REPO_ROOT/.install-fixed-self-test.$$"
+  [ ! -e "$SELF_TEST_ROOT" ] && [ ! -L "$SELF_TEST_ROOT" ] || { echo "Self-test path already exists: $SELF_TEST_ROOT" >&2; exit 1; }
+  mkdir "$SELF_TEST_ROOT"
+  trap 'rm -rf "$SELF_TEST_ROOT"' EXIT
+
+  fixture="$SELF_TEST_ROOT/fixture.app"
+  destination="$SELF_TEST_ROOT/Applications/VoxPocket.app"
+  mkdir -p "$fixture" "$(dirname "$destination")"
+  printf 'new bundle' > "$fixture/marker"
+  mkdir -p "$destination"
+  printf 'old writable bundle' > "$destination/marker"
+  stage="$(dirname "$destination")/.VoxPocket.app.staging.$$"
+  cp -R "$fixture" "$stage"
+  backup="$(promote_staged_bundle "$stage" "$destination")"
+  [ -d "$backup" ] && [ "$(cat "$backup/marker")" = 'old writable bundle' ] || { echo 'Existing destination backup failed' >&2; exit 1; }
+  [ "$(cat "$destination/marker")" = 'new bundle' ] || { echo 'Promotion failed' >&2; exit 1; }
+
+  collision="$(dirname "$destination")/.VoxPocket.app.backup.$$.1"
+  mkdir "$collision"
+  printf 'collision fixture' > "$collision/marker"
+  rm -rf "$destination"
+  mkdir -p "$destination"
+  printf 'old collision-safe bundle' > "$destination/marker"
+  stage="$(dirname "$destination")/.VoxPocket.app.staging.$$"
+  cp -R "$fixture" "$stage"
+  backup="$(promote_staged_bundle "$stage" "$destination")"
+  [ "$(cat "$collision/marker")" = 'collision fixture' ] || { echo 'Existing backup collision was overwritten' >&2; exit 1; }
+  [ -d "$backup" ] && [ "$(cat "$backup/marker")" = 'old collision-safe bundle' ] || { echo 'Collision-safe backup failed' >&2; exit 1; }
+
+  rm -rf "$destination"
+  mkdir -p "$destination"
+  printf 'old rollback bundle' > "$destination/marker"
+  stage="$(dirname "$destination")/.VoxPocket.app.staging.$$"
+  cp -R "$fixture" "$stage"
+  if promote_staged_bundle "$stage" "$destination" promote >/dev/null 2>&1; then
+    echo 'Injected promotion failure unexpectedly succeeded' >&2
+    exit 1
+  fi
+  [ "$(cat "$destination/marker")" = 'old rollback bundle' ] || { echo 'Rollback failed to restore original bundle' >&2; exit 1; }
+
+  echo '[install-fixed] synthetic installer self-test passed'
+  exit 0
+fi
+
 APP_DST="${VOXPOCKET_INSTALL_PATH:-/Applications/VoxPocket.app}"
 BUNDLE_ID="com.leepepe.voxpocket"
 TMP_DD="$(mktemp -d "${TMPDIR:-/tmp}/voxpocket-fixed-build.XXXXXX")"
@@ -126,11 +230,17 @@ for pid in $(pgrep -x VoxPocket || true); do
 done
 
 echo "[install-fixed] installing to $APP_DST"
-STAGE_DST="${APP_DST}.staging.$$"
-rm -rf "$STAGE_DST"
+APP_PARENT="$(dirname "$APP_DST")"
+STAGE_DST="$APP_PARENT/.$(basename "$APP_DST").staging.$$"
+if [ -e "$STAGE_DST" ] || [ -L "$STAGE_DST" ]; then
+  echo "[install-fixed] ERROR: refusing to overwrite unexpected staging path $STAGE_DST" >&2
+  exit 1
+fi
 ditto "$APP_SRC" "$STAGE_DST"
-rm -rf "$APP_DST"
-mv "$STAGE_DST" "$APP_DST"
+if ! promote_staged_bundle "$STAGE_DST" "$APP_DST"; then
+  echo "[install-fixed] ERROR: install promotion failed; staged bundle retained at $STAGE_DST" >&2
+  exit 1
+fi
 
 if [ "${VOXPOCKET_NO_RELAUNCH:-0}" != "1" ]; then
   echo "[install-fixed] launching $APP_DST"
