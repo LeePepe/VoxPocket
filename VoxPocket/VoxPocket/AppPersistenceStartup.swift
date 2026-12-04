@@ -17,6 +17,10 @@ final class AppPersistenceStartup {
             }
         }
         preparation = task
-        return await task.value
+        let ready = await task.value
+        if !ready, preparation == task {
+            preparation = nil
+        }
+        return ready
     }
 }
