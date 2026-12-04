@@ -248,6 +248,11 @@ public final class EditorViewModel: ObservableObject, EditorViewState {
                 await coordinator.stopStreaming()
                 isVoiceZoneEditing = false
                 rawTranscription = liveTranscription
+                if editingUseCase.currentText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                   !liveTranscription.isEmpty {
+                    try? editingUseCase.replaceAll(with: liveTranscription)
+                }
+                text = editingUseCase.currentText
                 let finalText = editingUseCase.currentText
                 logger.log(.debug, "Streaming mode stop completed", context: [
                     "raw_length": liveTranscription.count,
@@ -514,6 +519,11 @@ public final class EditorViewModel: ObservableObject, EditorViewState {
 
     public func clearError() {
         errorMessage = nil
+    }
+
+    public func retry() async {
+        clearError()
+        await startRecording()
     }
 
     public func clearText() {
