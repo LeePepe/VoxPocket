@@ -84,8 +84,9 @@ if [ "${1:-}" = "--self-test" ]; then
   backup="$(promote_staged_bundle "$stage" "$destination")"
   [ -d "$backup" ] && [ "$(cat "$backup/marker")" = 'old writable bundle' ] || { echo 'Existing destination backup failed' >&2; exit 1; }
   [ "$(cat "$destination/marker")" = 'new bundle' ] || { echo 'Promotion failed' >&2; exit 1; }
+  rm -rf "$backup"
 
-  collision="$(dirname "$destination")/.VoxPocket.app.backup.$$.1"
+  collision="${TMPDIR:-/tmp}/VoxPocket-replaced-$$-0.app"
   mkdir "$collision"
   printf 'collision fixture' > "$collision/marker"
   rm -rf "$destination"
@@ -95,6 +96,7 @@ if [ "${1:-}" = "--self-test" ]; then
   cp -R "$fixture" "$stage"
   backup="$(promote_staged_bundle "$stage" "$destination")"
   [ "$(cat "$collision/marker")" = 'collision fixture' ] || { echo 'Existing backup collision was overwritten' >&2; exit 1; }
+  [ "$backup" = "${TMPDIR:-/tmp}/VoxPocket-replaced-$$-1.app" ] || { echo 'Backup chooser did not advance to the next collision-safe candidate' >&2; exit 1; }
   [ -d "$backup" ] && [ "$(cat "$backup/marker")" = 'old collision-safe bundle' ] || { echo 'Collision-safe backup failed' >&2; exit 1; }
 
   rm -rf "$destination"
