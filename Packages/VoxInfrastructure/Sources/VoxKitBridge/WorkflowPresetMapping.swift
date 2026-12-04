@@ -279,8 +279,9 @@ public final class IOSPresetPreferenceBinding {
     }
 }
 
+// SAFETY: Sendable: App-side Combine bridge wrapper around CombineTranscriptionCoordinator; all mutable state is synchronized by the wrapped coordinator.
 public final class WorkflowTranscriptionCoordinator: TranscriptionCoordinator, ModelLoadingObservable,
-    ModelLoadingStartControlling, MultiRecognizerTranscriber, QuickRecordingReleaseControlling, @unchecked Sendable { // Sendable: App-side Combine bridge wrapper around CombineTranscriptionCoordinator; all mutable state is synchronized by the wrapped coordinator.
+    ModelLoadingStartControlling, MultiRecognizerTranscriber, QuickRecordingReleaseControlling, @unchecked Sendable {
     public let presetID: String
     public let preset: Preset
     public let core: any SpeechSessionSource
@@ -387,7 +388,9 @@ public final class RefineWorkflowRunner: RefineWorkflowRunning, Sendable {
         return try await snapshot.runtime.refine(request, preset: snapshot.preset)
     }
 
-    public func refineStreaming(_ request: RefinementRequest) async throws -> AsyncThrowingStream<String, Error> {
+    public typealias RefineChunkStream = AsyncThrowingStream<String, Error>
+
+    public func refineStreaming(_ request: RefinementRequest) async throws -> RefineChunkStream {
         let snapshot = state.withLock { $0 }
         guard snapshot.configured else { throw RefineWorkflowConfigurationError.unavailable }
         return try await snapshot.runtime.refineStreaming(request, preset: snapshot.preset)

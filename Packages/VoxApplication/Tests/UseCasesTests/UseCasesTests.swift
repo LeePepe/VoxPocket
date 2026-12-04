@@ -258,6 +258,20 @@ final class UseCasesTests: XCTestCase {
         surrogateEditing.setVoiceAnchor(2)
         try surrogateEditing.replaceVoiceZone(with: "尾")
         XCTAssertEqual(surrogateEditing.currentText, "A尾")
+
+        // Verify mid-composed-character-sequence (skin-tone + ZWJ emoji) alignment
+        let composedText = "Hi👍🏽👩‍💻End"
+        let composedEditing = DefaultEditingUseCase(initialText: composedText)
+        // "Hi" = 2 UTF-16 units; "👍🏽" spans UTF-16 [2, 6); offset 4 is between thumbs-up and skin-tone modifier
+        composedEditing.setVoiceAnchor(4)
+        try composedEditing.replaceVoiceZone(with: "OK")
+        XCTAssertEqual(composedEditing.currentText, "HiOK")
+
+        // "👩‍💻" spans UTF-16 [6, 11); offset 8 is inside the ZWJ sequence
+        let zwjEditing = DefaultEditingUseCase(initialText: composedText)
+        zwjEditing.setVoiceAnchor(8)
+        try zwjEditing.replaceVoiceZone(with: "OK")
+        XCTAssertEqual(zwjEditing.currentText, "Hi👍🏽OK")
     }
 }
 

@@ -11,11 +11,14 @@ import Preferences
 final class WorkflowPresetMappingTests: XCTestCase {
     func testWorkflowCoordinatorForwardsSpeechPermissionFromSource() {
         let source = QuickReleaseProbeSource()
-        let coordinator: any TranscriptionCoordinator = WorkflowTranscriptionCoordinator(source: source, preset: .default)
+        let combineCoordinator: any TranscriptionCoordinator = CombineTranscriptionCoordinator.wrap(source)
+        let workflowCoordinator: any TranscriptionCoordinator = WorkflowTranscriptionCoordinator(source: source, preset: .default)
         source.speechPermissionGranted.withLock { $0 = false }
-        XCTAssertFalse(coordinator.hasSpeechPermission)
+        XCTAssertFalse(combineCoordinator.hasSpeechPermission)
+        XCTAssertFalse(workflowCoordinator.hasSpeechPermission)
         source.speechPermissionGranted.withLock { $0 = true }
-        XCTAssertTrue(coordinator.hasSpeechPermission)
+        XCTAssertTrue(combineCoordinator.hasSpeechPermission)
+        XCTAssertTrue(workflowCoordinator.hasSpeechPermission)
     }
 
     func testWorkflowCoordinatorPreservesQuickRecordingReleaseCapability() async throws {

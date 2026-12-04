@@ -7,21 +7,22 @@ import CoreModels
 ///
 /// 使用 `CurrentValueSubject` 管理文本状态，
 /// 暂不依赖完整的 TextHistory 补丁系统。
-// SAFETY: Sendable: Combine CurrentValueSubject is bridged while mutable voice-zone state is guarded by Mutex<VoiceZoneState>.
+// SAFETY: Sendable: Combine CurrentValueSubject is bridged while mutable voice-zone and text state are guarded by Mutex<State>.
 public final class DefaultEditingUseCase: EditingUseCase, @unchecked Sendable {
 
     private let textSubject: CurrentValueSubject<String, Never>
 
-    // MARK: - 语音区域状态
+    // MARK: - 语音区域与文本状态
 
-    private struct VoiceZoneState: Sendable {
+    private struct State: Sendable {
+        var text: String
         var voiceAnchorLocation: Int? = nil
         var isVoiceZoneLocked: Bool = false
     }
 
-    private let state = Mutex(VoiceZoneState())
+    private let state: Mutex<State>
 
-    public var currentText: String { textSubject.value }
+    public var currentText: String { state.withLock { $0.text } }
 
     public var currentTextPublisher: AnyPublisher<String, Never> {
         textSubject.eraseToAnyPublisher()
@@ -32,6 +33,7 @@ public final class DefaultEditingUseCase: EditingUseCase, @unchecked Sendable {
 
     public init(initialText: String = "") {
         self.textSubject = CurrentValueSubject<String, Never>(initialText)
+        self.state = Mutex(State(text: initialText))
     }
 
     // MARK: - Voice Zone API
@@ -54,10 +56,12 @@ public final class DefaultEditingUseCase: EditingUseCase, @unchecked Sendable {
                 throw NSError(domain: "DefaultEditingUseCase", code: -2,
                               userInfo: [NSLocalizedDescriptionKey: "语音锚点未设置，无法替换语音区域"])
             }
-            let nsString = textSubject.value as NSString
+            let nsString = s.text as NSString
             let alignedAnchor = Self.alignedUTF16Offset(anchor, in: nsString)
             let prefix = nsString.substring(to: alignedAnchor)
-            return prefix + text
+            let nextText = prefix + text
+            s.text = nextText
+            return nextText
         }
         textSubject.send(updatedText)
     }
@@ -69,7 +73,7 @@ public final class DefaultEditingUseCase: EditingUseCase, @unchecked Sendable {
             if s.isVoiceZoneLocked && Self.rangeOverlapsVoiceZone(range, anchor: s.voiceAnchorLocation) {
                 throw voiceZoneLockError()
             }
-            let nsString = textSubject.value as NSString
+            let nsString = s.text as NSString
             let nsRange = NSRange(location: range.location, length: range.length)
 
             guard nsRange.location >= 0,
@@ -79,7 +83,9 @@ public final class DefaultEditingUseCase: EditingUseCase, @unchecked Sendable {
                               userInfo: [NSLocalizedDescriptionKey: "编辑范围超出文本长度"])
             }
 
-            return nsString.replacingCharacters(in: nsRange, with: newText)
+            let nextText = nsString.replacingCharacters(in: nsRange, with: newText)
+            s.text = nextText
+            return nextText
         }
         textSubject.send(updatedText)
     }
@@ -89,6 +95,7 @@ public final class DefaultEditingUseCase: EditingUseCase, @unchecked Sendable {
             guard !s.isVoiceZoneLocked else {
                 throw voiceZoneLockError()
             }
+            s.text = text
         }
         textSubject.send(text)
     }
@@ -101,12 +108,14 @@ public final class DefaultEditingUseCase: EditingUseCase, @unchecked Sendable {
                     throw voiceZoneLockError()
                 }
             }
-            let nsString = textSubject.value as NSString
+            let nsString = s.text as NSString
             guard location >= 0, location <= nsString.length else {
                 throw NSError(domain: "DefaultEditingUseCase", code: -1,
                               userInfo: [NSLocalizedDescriptionKey: "插入位置超出文本长度"])
             }
-            return nsString.inserting(text, at: location)
+            let nextText = nsString.inserting(text, at: location)
+            s.text = nextText
+            return nextText
         }
         textSubject.send(updatedText)
     }
@@ -117,14 +126,16 @@ public final class DefaultEditingUseCase: EditingUseCase, @unchecked Sendable {
                 throw voiceZoneLockError()
             }
             let nsRange = NSRange(location: range.location, length: range.length)
-            let nsString = textSubject.value as NSString
+            let nsString = s.text as NSString
             guard nsRange.location >= 0,
                   nsRange.length >= 0,
                   nsRange.location + nsRange.length <= nsString.length else {
                 throw NSError(domain: "DefaultEditingUseCase", code: -1,
                               userInfo: [NSLocalizedDescriptionKey: "删除范围超出文本长度"])
             }
-            return nsString.replacingCharacters(in: nsRange, with: "")
+            let nextText = nsString.replacingCharacters(in: nsRange, with: "")
+            s.text = nextText
+            return nextText
         }
         textSubject.send(updatedText)
     }
@@ -134,7 +145,9 @@ public final class DefaultEditingUseCase: EditingUseCase, @unchecked Sendable {
             guard !s.isVoiceZoneLocked else {
                 throw voiceZoneLockError()
             }
-            return textSubject.value + text
+            let nextText = s.text + text
+            s.text = nextText
+            return nextText
         }
         textSubject.send(updatedText)
     }
