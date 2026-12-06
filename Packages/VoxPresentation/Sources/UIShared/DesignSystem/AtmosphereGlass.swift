@@ -16,16 +16,17 @@ struct AtmosphereBlob: Equatable {
 
 enum AtmosphereGlass {
     /// 近白玻璃底色。
-    static let baseColor = Color(.sRGB, red: 0.97, green: 0.98, blue: 0.99, opacity: 1)
+    static let baseColor = Color(.sRGB, red: 0xF7 / 255, green: 0xF8 / 255, blue: 0xFA / 255, opacity: 1)
+    static let darkBaseColor = Color(.sRGB, red: 0x09 / 255, green: 0x0A / 255, blue: 0x0D / 255, opacity: 1)
     static let transitionDuration: TimeInterval = 0.9
 
     static func baseColor(for scheme: ColorScheme) -> Color {
-        scheme == .dark ? Theme.dark.palette.backgroundBase : baseColor
+        scheme == .dark ? darkBaseColor : baseColor
     }
 
     static func washOpacity(for scheme: ColorScheme, energy: Double) -> Double {
         let bounded = energy.isFinite ? min(1, max(0, energy)) : 0
-        return scheme == .dark ? 0.24 + bounded * 0.04 : 0.72 + bounded * 0.14
+        return scheme == .dark ? 0.18 + bounded * 0.04 : 0.12 + bounded * 0.08
     }
 
     static func allowsAtmosphere(reduceTransparency: Bool, increasedContrast: Bool) -> Bool {

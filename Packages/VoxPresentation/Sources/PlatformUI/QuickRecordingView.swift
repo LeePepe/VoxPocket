@@ -142,10 +142,22 @@ struct QuickRecordingIslandView: View {
                                                startPoint: .topLeading, endPoint: .bottomTrailing), lineWidth: 0.9)
                     .id(status)
                     .transition(reduceMotion ? .identity : .opacity)
+                Color.clear
+                    .voxSiriBorderBeam(
+                        status: status,
+                        cornerRadius: 24,
+                        topCornerRadius: cameraSize.height > 0 ? 0 : nil,
+                        cameraSize: cameraSize,
+                        lineWidth: 2.0,
+                        glowRadius: 12
+                    )
+                    .clipShape(outline, style: FillStyle(eoFill: true))
             }
             .animation(reduceMotion ? nil : .easeInOut(duration: QuickRecordingColors.transitionDuration), value: status)
         }
     }
+
+    private var cameraSize: CGSize { placement.cameraSize }
 
     private func revealIsland() async {
         guard !reduceMotion else {

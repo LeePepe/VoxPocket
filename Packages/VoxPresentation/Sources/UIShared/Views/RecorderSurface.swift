@@ -8,9 +8,9 @@ struct RecorderBackdrop: View {
 
     static func atmosphereOpacity(for status: RecorderStatus, colorScheme: ColorScheme) -> Double {
         if status == .idle {
-            return colorScheme == .light ? 0.28 : 0.10
+            return colorScheme == .light ? 0.04 : 0.03
         }
-        return colorScheme == .light ? 0.46 : 0.62
+        return colorScheme == .light ? 0.14 : 0.18
     }
 
     var body: some View {
@@ -137,14 +137,20 @@ struct RecorderDock: View {
         .accessibilityIdentifier("vox.fold.settings.button")
     }
 
+    private static let waveformIndices = [0, 1, 2, 3, 4, 5, 6]
+
     private var waveform: some View {
-        HStack(spacing: 4) {
-            ForEach(0..<7, id: \.self) { index in
-                Capsule()
-                    .fill(LinearGradient(colors: [.cyan, .indigo], startPoint: .bottom, endPoint: .top))
-                    .frame(width: 4, height: barHeight(index))
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 4) {
+                ForEach(Self.waveformIndices, id: \.self) { index in
+                    Capsule()
+                        .fill(LinearGradient(colors: [AppTheme.accent, .pink], startPoint: .bottom, endPoint: .top))
+                        .frame(width: 4, height: barHeight(index))
+                }
             }
         }
+        .scrollDisabled(true)
+        .fixedSize(horizontal: true, vertical: false)
         .frame(height: 32)
         .opacity(isRecording ? 1 : 0.45)
         .animation(reduceMotion ? nil : AppTheme.gestureSpring, value: audioLevel)

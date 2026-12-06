@@ -18,26 +18,19 @@ public struct IOSCleanSlateWorkspaceView: View {
 
     public var body: some View {
         NavigationStack {
-            GeometryReader { geometry in
-                let pageWidth = max(1, geometry.size.width)
-
-                HStack(spacing: 0) {
+            Group {
+                if viewModel.activePage == .recorder {
                     recorderStagePage
-                        .frame(width: pageWidth, height: geometry.size.height)
-                        .allowsHitTesting(viewModel.activePage == .recorder && interactiveDragOffset == 0)
-                        .accessibilityHidden(viewModel.activePage != .recorder)
-
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .transition(.opacity)
+                } else {
                     todoStagePage
-                        .frame(width: pageWidth, height: geometry.size.height)
-                        .allowsHitTesting(viewModel.activePage == .todo && interactiveDragOffset == 0)
-                        .accessibilityHidden(viewModel.activePage != .todo)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .transition(.opacity)
                 }
-                .frame(width: pageWidth * 2, height: geometry.size.height, alignment: .leading)
-                .offset(x: (viewModel.activePage == .recorder ? 0 : -pageWidth) + interactiveDragOffset)
-                .frame(width: pageWidth, height: geometry.size.height, alignment: .leading)
-                .clipped()
-                .simultaneousGesture(horizontalSlideGesture(pageWidth: pageWidth))
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .simultaneousGesture(horizontalSlideGesture(pageWidth: 390))
             .background {
                 RecorderBackdrop(
                     status: viewModel.activePage == .todo ? .idle : viewModel.recorderStatus,
@@ -47,6 +40,7 @@ public struct IOSCleanSlateWorkspaceView: View {
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 IOSDualButtonSlideDock(
                     activePage: viewModel.activePage,
+                    recorderStatus: viewModel.recorderStatus,
                     isRecording: viewModel.isRecordingActive,
                     isProcessing: viewModel.isProcessingCapture,
                     togglePage: {
@@ -99,6 +93,9 @@ public struct IOSCleanSlateWorkspaceView: View {
             guard !viewModel.isRecordingActive, !viewModel.isProcessingCapture else { return }
             viewModel.copyLatestCompletedText()
         }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
+        .voxSiriBorderBeam(status: viewModel.recorderStatus, cornerRadius: 24, lineWidth: 2.2, glowRadius: 18)
     }
 
     private var todoStagePage: some View {
@@ -185,6 +182,7 @@ public struct IOSCleanSlateWorkspaceView: View {
 
 private struct IOSDualButtonSlideDock: View {
     let activePage: WorkspacePage
+    let recorderStatus: RecorderStatus
     let isRecording: Bool
     let isProcessing: Bool
     let togglePage: () -> Void
@@ -207,6 +205,7 @@ private struct IOSDualButtonSlideDock: View {
                     stop: stop,
                     cancel: cancel
                 )
+                .voxSiriBorderBeam(status: recorderStatus, cornerRadius: 26, lineWidth: 2.2, glowRadius: 12)
                 .glassEffectID("record", in: glass)
             }
             .padding(.horizontal, 22)
@@ -1878,7 +1877,7 @@ private actor PreviewCaptureAndTodoUseCase: VoiceCaptureAndTodoUseCase {
             expandFirstTodo: true
         )
     )
-    .frame(width: 390, height: 844)
+    .frame(maxWidth: .infinity, maxHeight: .infinity)
 }
 
 #Preview("iOS Clean Slate · Recorder") {
@@ -1888,5 +1887,5 @@ private actor PreviewCaptureAndTodoUseCase: VoiceCaptureAndTodoUseCase {
             expandFirstTodo: false
         )
     )
-    .frame(width: 390, height: 844)
+    .frame(maxWidth: .infinity, maxHeight: .infinity)
 }

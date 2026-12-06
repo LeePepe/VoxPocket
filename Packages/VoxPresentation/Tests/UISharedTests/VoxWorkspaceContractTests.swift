@@ -669,11 +669,11 @@ final class VoxWorkspaceContractTests: XCTestCase {
         XCTAssertEqual(boardController.store(for: .v02).variant.badgeCode, "V02")
 
         // Verify RecorderBackdrop active stage atmosphere opacity contract (T6)
-        XCTAssertEqual(RecorderBackdrop.atmosphereOpacity(for: .idle, colorScheme: .dark), 0.10, accuracy: 0.001)
-        XCTAssertEqual(RecorderBackdrop.atmosphereOpacity(for: .idle, colorScheme: .light), 0.28, accuracy: 0.001)
+        XCTAssertEqual(RecorderBackdrop.atmosphereOpacity(for: .idle, colorScheme: .dark), 0.03, accuracy: 0.001)
+        XCTAssertEqual(RecorderBackdrop.atmosphereOpacity(for: .idle, colorScheme: .light), 0.04, accuracy: 0.001)
         for activeStage: RecorderStatus in [.listening, .transcribing, .refining, .done, .error] {
-            XCTAssertEqual(RecorderBackdrop.atmosphereOpacity(for: activeStage, colorScheme: .dark), 0.62, accuracy: 0.001)
-            XCTAssertEqual(RecorderBackdrop.atmosphereOpacity(for: activeStage, colorScheme: .light), 0.46, accuracy: 0.001)
+            XCTAssertEqual(RecorderBackdrop.atmosphereOpacity(for: activeStage, colorScheme: .dark), 0.18, accuracy: 0.001)
+            XCTAssertEqual(RecorderBackdrop.atmosphereOpacity(for: activeStage, colorScheme: .light), 0.14, accuracy: 0.001)
         }
         // Todo list preview store background stays constantly at .idle while Recorder Page (Tab 2) switches 5 stages
         XCTAssertEqual(boardController.store(for: .v02).recorderStatus, .idle)

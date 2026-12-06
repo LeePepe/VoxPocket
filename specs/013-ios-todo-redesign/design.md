@@ -1,74 +1,110 @@
-# VoxPocket iOS 2.0 Todo-First UI/UX Design Specification (`design.md`)
+# VoxPocket Saber UI & 6-State Redesign Specification (`design.md`)
 
 - **Feature ID**: `013-ios-todo-redesign`
-- **Version**: `2.0`
+- **Version**: `3.0 (Saber 9-Row Recipe + Clear Camellia Rose #F45B69 + 360° Full-Rim Siri BorderBeam)`
 - **Upstream Spec**: `specs/013-ios-todo-redesign/spec.md`
-- **Design Lead Skill**: `my-designer` (`L0 -> L1 -> L2`) + `visual-design-modernization` + `design-studio`
-- **Baseline Gate**: **Plan A (Apple 5 HIG Lenses)** + Localization Gate (`en`, `zh-Hans`) + **Plan C (`DC-001`, `DC-002`)**
+- **Owner Approved Layer 1 Variant**: `r7/v01` (`Clear Camellia Rose #F45B69` over 90% neutral Titanium/Obsidian base + 360° clockwise constant-arc-length Siri full-rim `BorderBeam`)
+- **Design Lead Skill**: `my-designer` (`L0 -> L1 -> L2`) + `design-studio`
 
 ---
 
-## 1. L0 Topology & Style Recipe Lock (`appearance-ledger.md`)
+## 1. Phase 0 · Saber 9-Row Prompt Recipe
 
-| Dimension | Selection | Rationale |
-|---|---|---|
-| **Platform** | `mobile` (iOS 26+ iPhone Compact & Wide-Touch) | 随身单手 Todo 主场 + Action Button 极速语音录入 + 灵动岛反馈。 |
-| **Active Dimensions** | `visual-style` (`VS`), `layout-navigation` (`LN`), `motion-interaction` (`MI`), `typography-copy` (`TC`) | 经 `verify_design_cases.py route` 披露 `appearance-ledger.md`、`interaction-layering.md` 与 `breathing-and-clarity.md`。 |
-| **Style Archetype** | `VS-003` (Precision Acoustic Studio) × `VS-005` (Zen Paper Checklist) | 结合 `Things 3` 呼吸感无框纸感待办清单与 `VoxPocket` 精密声学胶囊录音坞。 |
-| **Palette (`CL-*`)** | System Semantic Luminance Tiers (`L0` `systemGroupedBackground` -> `L1` `secondarySystemGroupedBackground` -> `L2` `tertiarySystemGroupedBackground`) + `Color.accentColor` / `.orange` / `.red` / `.green` | 严守 90/10 色彩克制与零硬编码 Hex 规则，Light/Dark 双模式自适应对比度 `>= 4.5:1`。 |
-| **`surface_mode` & `motion_tier`** | `Operate` · `M1` + `M2` | `AppTheme.snappySpring` (`response: 0.26, dampingFraction: 1.0`) 零弹跳高频切换，手势展开使用 `gestureSpring` (`response: 0.32, dampingFraction: 0.80`)，支持 Reduce Motion 降级。 |
+- **WHAT**: Single primary job & focal P0 hierarchy per viewport — unified voice-to-artifact and Todo workspace where streaming speech (`MAI-Transcribe-2` / `GPT` / `Apple Speech`), reversible Patch checkpoints, and in-place expandable Todos coexist on a single scrollable canvas (`NavigationStack` with `BottomDock` on iOS; `NavigationSplitView` with `TopBar` and `Inspector` on macOS).
+- **STYLE**: Quiet Glass. Ref A (composition/proportion): Braun TP1 tactile acoustic instrument proportions and Dieter Rams ordered grid. Ref B (texture/color): Apple Titanium Silver neutral surfaces (`#F7F8FA` / `#090A0D`) paired with Clear Camellia Rose (`#F45B69` / `#FF6B7A`, 96% brightness `+White Tint` with zero black/gray mud) and 360° full-rim clockwise Siri luminous spectrum for active recording/refining. Conflict Pre-Check: Ref A governs layout composition and spatial hierarchy while Ref B governs surface material and color tokens only; no conflict between composition vs surface/color.
+- **LAYOUT**: 8pt/16pt/24pt 3-tier Gestalt spacing rhythm; platform-diverged navigation (`NavigationSplitView` and `TopBar` on macOS desktop vs `NavigationStack` and `BottomDock` on iOS mobile); scrollable canvas with L2 Card Peek preserving full Hero and card geometry (`<=40%` dead space under `default` persona).
+- **TYPE**: Semantic `Headline` / `Body` / `Label` hierarchy (`type scale: 1.25`, `60ch` body measure, `line-height: 1.5`) using UI-agnostic system semantic typography (`.title2`, `.headline`, `.body`, `.footnote`, `.caption` + `.monospacedDigit()`), with explicit zero truncation and zero AABB overlap (`truncation == 0`, `overlap == 0`).
+- **COLOR**: True 60-30-10 Material Separation Rule (`60:30:10`):
+  - **60% Canvas** (0% accent tint): Light `#F7F8FA` (Titanium Mist White) / Dark `#090A0D` (Obsidian Carbon).
+  - **30% Structure** (independent non-accent secondary material): Light `#FFFFFF` card & `#EEF0F4` elevated track with `#14151A` charcoal ink / Dark `#13151B` card & `#1D2029` elevated track with `#9499A6` stone secondary.
+  - **10% Single Accent** (P0 only): Light `#F45B69` (Clear Camellia Rose, solid `#FFF0F2` pill tint) / Dark `#FF6B7A` (Luminous Camellia, solid `#2A161A` pill tint).
+  - **WCAG AA Contrast**: body contrast `>= 4.5:1` (`#14151A` on `#F7F8FA` = `16.8:1`), large text contrast `>= 3.0:1` (`3.5:1` large UI/accent tokens).
+- **SURFACE**: Content Layer (`Z=0`) uses solid borderless luminance tiers (`L0 Canvas -> L1 Structure -> L2 Elevated`); Functional Layer (`Z=1`) restricts Liquid Glass (`.glassEffect(.regular.interactive(), in: .capsule)`) strictly to the floating bottom capture dock and macOS notch island, plus a 360° clockwise constant-arc-length (`ds/dt = L/T`) Siri multicolor `BorderBeam` (`ismnoiet/border-beam-ios` algorithm) active only during `listening`, `transcribing`, and `refining`.
+- **MOTION**: Pose and state change driven by critically damped spring (`response: 0.26, dampingFraction: 1.0`, micro-interaction timing `180ms`, reveal timing `550ms`, stagger timing `70ms`, `2 signature motions` max); high-frequency filter/tab switches run at `0ms`; respects `prefers-reduced-motion` / `accessibilityReduceMotion` by freezing perimeter beam rotation to a static luminous rim and crossfading layout changes.
+- **INTERACTION**: Direct Manipulation First on the object (tap card to expand in place via `TodoExpandRevealLayout + .clipped()`, tap `[原文 #1 ⇄ Diff #2 ⇄ 精炼 #3]` checkpoint nodes directly on the transcript card, tap destination capsule in the dock to toggle `存入待办 ⇄ 复制文字`). Interactive controls declare `Default`, `Active`, and `Disabled` discoverability states.
+- **CONSTRAINTS**: Local refinement and workspace unification governed by the `Preserve` boundary list below, Negative DOM/View Assertions, and Obsolete Test Manifest.
 
 ---
 
-## 2. X-Y-Z 三轴交互分层（`interaction-layering.md` · 单屏 `<= 3` 个视觉块）
+## 2. Preserve Boundary List ("Protect what already works")
 
-### Axis X · `Role × Frequency Priority (P0..P3)` 矩阵
+- **Preserve**:
+  1. `QuickRecordingIslandOutline` camera notch cutout geometry, `QuickRecordingLayout` dimensions, and `vox.quick.panel` / `vox.quick.status` / `vox.quick.cancel` accessibility identifiers in `Packages/VoxPresentation/Sources/PlatformUI/QuickRecordingView.swift`.
+  2. `IOSTodoExpandableCard` persistent 2-row header (`DC-016`: Row 1 title + timestamp + chevron; Row 2 status + priority + reminder + progress ring) and `TodoExpandRevealLayout` clipped drawer in `Packages/VoxPresentation/Sources/UIShared/Views/IOSCleanSlateWorkspaceView.swift`.
+  3. `RecorderButton` press/long-press gesture state machine (`RecorderGestureController`) and `vox.record.button` / `vox.stop.button` / `vox.session.list` accessibility identifiers.
+  4. `MacAIOrderAutoPickupService` and `ICloudAIExecutionOrder` live status streaming in `MacOSCleanSlateWorkspaceView.swift`.
 
-| Priority | 1. `Display Only` | 2. `Action Only` | 3. `Display + Action` |
+---
+
+## 3. Categorized Atomic Dual-Variants (`Variant A/B`) & `2+1+1` (`v01..v04`) Composite Reuse
+
+| Category | Component | `Variant A` (Selected for `v01`) | `Variant B` (Alternative) |
 |---|---|---|---|
-| **`P0` · Primary Focal** | 待办清单主标题与待处理计数徽标 | 底部悬浮主录音按钮（Action Button 同款一键启停） | **Todo 核心清单行**（点按圆圈完成 + 点按行编辑详情） |
-| **`P1` · Inline Companion** | 录音完成后的去向回执胶囊（`已存入待办` / `已复制到剪贴板`）、实时录音计时与声波条 | 状态筛选胶囊条（`待处理 / 全部 / AI 执行中 / 已完成`） | 底部录音坞内的去向快切胶囊（`存入待办 ⇄ 复制文字`） |
-| **`P2` · Collapsed Context** | 已完成 Todo 的弱化删除线态、匹配项目胶囊标签 | 右上角「语音速记」入口按钮（折叠纯文本速记历史至按需 Sheet） | 搜索框（`.searchable` 下拉按需展现） |
-| **`P3` · On-Demand Drill-Down** | 原始转写对照文本、Action Button 绑定步骤说明 | 右上角「设置」按钮、删除/重试操作 | **设置 Sheet**（配置默认录音去向）与 **Todo 详情编辑 Sheet** |
+| **1. Phase Border Beam** | `VoxSiriBorderBeam` | **360° Full-Rim Constant Arc-Length Halo** (`arc = 1.0`, clockwise `.leftToRight`, warm Siri spectrum for `listening`, cool Apple Intelligence aurora for `refining`) | **Single 52% Comet Tail** (`arc = 0.52`, clockwise `.leftToRight`) |
+| **2. Voice Artifact Stage** | `VoxActiveArtifactCard` | **Inline Streaming & Stephen Few 2.5s VAD Bullet Bar** (solid committed text + dashed partial text + 3-layer 2.5s auto-stop bullet bar + checkpoint pills) | **Compact Tape Header** (single-line ticker with collapsible diff tray) |
+| **3. Capture Dock** | `VoxLiquidGlassCaptureDock` | **Unified Single-Row Capsule Dock** (left destination toggle `存入待办 ⇄ 复制文字` + center 5-bar waveform + right Camellia Rose record button) | **Split Dual-Pill Dock** (separate page switch button + trailing record button) |
 
-### Axis Y · 空间折叠与分块上限（`<= 3` Visual Container Groups）
-整个 iOS 主屏严禁超过 3 个视觉容器组（彻底杜绝 `DC-001` 平铺堆砌与 `DC-002` 重复数据）：
-1. **Group 1 · 顶部紧凑概览与筛选条（`Overview & Filter`）**：一行轻量化状态筛选胶囊（`待处理`、`全部`、`执行中`、`已完成`），带 `.monospacedDigit()` 实时计数。
-2. **Group 2 · 高呼吸感 Todo 核心主场（`Primary Stage`）**：以无框色阶卡片承载每条 `VoiceTodo`，次要的纯文字速记历史收纳进顶部工具栏的「速记」按需 Sheet，不再用底部双 Tab 抢占底部录音坞空间。
-3. **Group 3 · 底部 Liquid Glass 悬浮录音坞（`Functional Capture Dock`）**：单一 `.safeAreaInset(edge: .bottom)` 承载确定性回执胶囊与录音控制坞。
-
-### Axis Z · Apple 双层材质（`Functional Glass` vs. `Solid Content`）
-- **Top Z-Layer（Functional Chrome — iOS 26 Native Liquid Glass）**：
-  - 底部悬浮录音坞与状态回执胶囊包裹在 `GlassEffectContainer(spacing: 12)` 中，使用原生 `.glassEffect(.regular.interactive(), in: .capsule)` 与 `.glassEffectID` 流体形变；主录音按钮采用 `.buttonStyle(.glassProminent)` + 语义强调色 `.tint`（开启「降低透明度」时自动回退 `.thickMaterial`）。
-  - 桌面 Widget（`QuickRecordWidget`）、控制中心控件（`VoxPocketControlWidget`）与灵动岛（`VoxCaptureLiveActivity`）全部使用 `Button(intent:)` 触发 `AudioRecordingIntent`（`openAppWhenRun = false`），无需打开主 App 即可后台一键开启/停止录音。
-- **Bottom Z-Layer（Solid Content Canvas）**：Todo 列表背景使用 `L0` `systemGroupedBackground`，Todo 卡片使用 `L1` `secondarySystemGroupedBackground`（无厚重 1px 描边，以底代框）。
+- **Composite Screen Variants (`v01..v04` in `handoff/voxpocket-saber-states/r7`)**:
+  - `v01` (Owner Selected): `VoxSiriBorderBeam (Variant A)` + `VoxActiveArtifactCard (Variant A)` + `VoxLiquidGlassCaptureDock (Variant A)` with **Clear Camellia Rose (`#F45B69`)** over `#F7F8FA` / `#090A0D`.
+  - `v02`: Sunlit Peach Coral (`#FF6B57`) palette variant.
+  - `v03`: Sakura Blossom (`#F06292`) palette variant.
+  - `v04`: Apple Music Punch (`#FA4D56`) palette variant.
 
 ---
 
-## 3. 呼吸感五抓手与零猜测 UX 细则（`breathing-and-clarity.md`）
+## 4. 4-State Async Continuity & 6-State Capture Semiotics Matrix
 
-### 3.1 呼吸感五抓手量化参数（落地于 `AppTheme.swift`）
-1. **内紧外松间距比（`1 : 3 : 6`）**：
-   - 元素内间距（标题↔副标题、图标↔文字）：`Space.xs = 4pt` / `Space.sm = 8pt`
-   - Todo 卡片内边距：`Space.lg = 16pt`（严格大于内部行间距 `8pt`）
-   - 区块外间距：`Space.xxl = 24pt`
-2. **以底代框（Borderless Luminance Tiers）**：
-   - Todo 卡片采用 `RoundedRectangle(cornerRadius: 16, style: .continuous)` + `AppTheme.surfaceCard` 填充，移除冗余外框线，卡片间距 `10pt`。
-3. **字重拉开与次要退后（Typographic Scale & Contrast Retreat）**：
-   - 全屏仅 4 级字号：导航大标题、`16pt (.body.weight(.semibold))` 待办标题、`13pt (.footnote)` 任务摘要（`.secondary`，最多 2 行）、`11pt (.caption2.monospacedDigit())` 时间与项目标签（`.tertiary`）。
-4. **90/10 色彩克制**：
-   - 90% 中性画布，仅在主录音按钮、当前激活筛选胶囊与状态图标使用语义强调色。
+1. **4-State Async Continuity (`Loading != Empty != Error != Stale-While-Revalidate`)**:
+   - **Initial `Loading`**: Calm inline progress indicator only when zero cached items exist (`vox.startup.loading`).
+   - **True `Empty`**: `ContentUnavailableView` with clear filter-reset button (`vox.ios.filter.resetEmpty`) or voice capture prompt when `todos.isEmpty`.
+   - **Actionable `Error`**: Inline recovery banner (`vox.capture.retry`) preserving 100% of captured raw transcript (`rawTranscript`) with one-tap local model retry or direct save-to-Todo.
+   - **`Stale-While-Revalidate`**: Keep existing `filteredTodos` and `filteredCaptures` visible and interactive during iCloud KVS / `AIExecutionStatusReport` background sync; never wipe populated lists to flash a full-screen spinner.
+2. **6-State Capture Visual Semiotics**:
+   - `idle`: 360° `VoxSiriBorderBeam` inactive (`opacity = 0`, timeline paused); quiet 60-30-10 neutral canvas.
+   - `listening`: 360° clockwise (`direction = +1`) Siri Warm Spectrum (`Cyan -> Violet -> Camellia Rose -> Warm Orange -> Gold`) at constant perimeter speed `v = L / 2.2s`; live dashed partial text + Stephen Few 2.5s VAD silence bullet bar.
+   - `transcribing`: 360° clockwise full-spectrum fast sweep (`1.35s` lap) anchoring segment punctuation.
+   - `refining`: 360° clockwise Apple Intelligence Cool Aurora Spectrum (`Mint -> Sky Cyan -> Electric Blue -> Deep Violet -> Orchid -> Blossom Pink`) with `24pt` soft inner Gaussian glow.
+   - `done`: Emerald aurora confirmation pulse (`0.6s` fade out to `idle`) + deterministic receipt pill (`已存入待办` / `已复制到剪贴板`).
+   - `error`: Soft coral warning rim + inline recovery strip with zero data loss.
 
-### 3.2 零猜测法则（`说法 · 入口 · 反馈`）
-1. **说法（大白话意图表达）**：
-   - 设置项拒绝使用“CaptureMode / 输出路由 / 剪贴板管道”等开发术语，直接命名为 **「录音完成后去向」**：
-     - 选项 A：**「直接存入待办」** — *“自动提炼标题并加入首页待办清单”*
-     - 选项 B：**「自动复制到剪贴板」** — *“润色为干净文字并复制，方便直接粘贴”*
-   - 提供清晰的 **「iPhone 操作按钮（Action Button）快速录音」** 引导卡片：用大白话说明如何在「系统设置 → 操作按钮 → 快捷指令」中选择「VoxPocket · 开始录音」。
-2. **入口（就地可切 + 高级收起）**：
-   - 底部悬浮录音坞平时直接展示当前录音去向胶囊（`存入待办` / `复制文字`），点按即可就地切换；录音过程中也可随时轻点切换本次录音去向。
-   - 右上角工具栏提供「设置」入口，集中管理默认录音去向与模型/隐私高级项。
-3. **反馈（确定性结果回执）**：
-   - 录音结束并处理完成后，底部录音坞上方弹出无遮挡回执胶囊，配以 `SensoryFeedback.success`：
-     - 若去向为 Todo：显示绿色对勾 + **「已存入待办 · <标题>」**，列表同步插入新 Todo 且顶部待处理计数 `.contentTransition(.numericText())` +1；
-     - 若去向为剪贴板：自动写入 `UIPasteboard.general.string`，显示绿色对勾 + **「已复制到剪贴板 · 可直接粘贴」**。
+---
+
+## 5. 3-Column Motion Spec Table & Looping 4-Tuple
+
+| Motion / Transition | `目的` (Purpose Verb) | `可取消性` (Mid-Flight Cancellability & Live-Velocity Catch) | `Reduce Motion 替代表现` (Non-Displacement Fallback) |
+|---|---|---|---|
+| **360° Siri Full-Rim BorderBeam** | `causality` — distinguishes active `listening` (warm Siri spectrum) from `refining` (cool Intelligence aurora) along true perimeter arc-length $s \in [0, L)$ | Immediately cancellable on state change; phase accumulator (`BeamClock`) adjusts speed smoothly without jumping | Pauses `TimelineView` (`paused: true`) and renders a static `0.15` phase multicolor border highlight |
+| **Todo Card In-Place Expand (`TodoExpandRevealLayout`)** | `orientation` — reveals description, tag shelf, and subtasks directly inside the tapped card (`180ms` `AppTheme.snappySpring`) | Re-tapping mid-flight reverses `TodoExpandRevealLayout(progress:)` from current interpolated height | Instant `0ms` height reveal with `140ms` opacity crossfade |
+| **Filter / Tab / Checkpoint Switch** | `direct-manipulation feedback` — high-frequency (`>20/day`) category and checkpoint switching | `0ms` instant state commit with zero input lockout | `0ms` instant state commit |
+
+- **Looping Animation 4-Tuple (`VoxSiriBorderBeam` & `VoxWaveform`)**:
+  - `[频率, 幅度, 持续时间, 关闭方式]`: `[0.43 Hz (2.3s per lap), 2.2pt rim + 18pt inner glow, bounded to active capture/refining session (~3–30s), immediately stops on tap stop/cancel or 2.5s VAD auto-stop]`.
+
+---
+
+## 6. In-App Tunable Tokens (`Expose -> Tune -> Save -> Lock in`)
+
+| Token | Default | Min..Max Range | Locked Output |
+|---|---|---|---|
+| `snappySpringResponse` | `0.26` | `0.15..0.40` | `0.26s` critically damped micro-interaction spring |
+| `snappySpringDamping` | `1.00` | `0.75..1.00` | `1.00` zero-bounce crisp settle |
+| `siriBeamRotateDuration` | `2.30` | `1.20..4.00` | `2.30s` clockwise full-rim perimeter lap |
+| `siriBeamGlowReach` | `18.0` | `8.0..28.0` | `18.0pt` Gaussian inner glow reach |
+| `cardCornerRadius` | `16.0` | `12.0..24.0` | `16.0pt` continuous squircle radius |
+
+---
+
+## 7. Negative DOM/View Assertions
+
+- `AtmosphereBlobFullScreenTintSoup.count == 0` (`!exists`: full-screen 5-blob saturated background wash is replaced by clean 60% `#F7F8FA`/`#090A0D` canvas in `RecorderBackdrop`, keeping ambient wash <= 0.08 in idle).
+- `UnclippedMoveTopSnackbarOverlap.count == 0` (`!exists`: `.transition(.move(edge: .top))` without `.clipped()` in `SnackbarOverlayView.swift` is replaced by opacity + subtle scale transition inside a clipped container).
+- `HardcodedPreviewDeviceFrame390x844.count == 0` (`!exists`: hardcoded `.frame(width: 390, height: 844)` in `IOSCleanSlateWorkspaceView.swift` `#Preview` blocks is removed).
+- `CJKRoundedOrMonospacedFontDesignMisuse.count == 0` (`!exists`: `design: .rounded` and `design: .monospaced` on CJK text literals in `MeRootView.swift` and `MacOSCleanSlateWorkspaceView.swift` are replaced with semantic typography tokens + `.monospacedDigit()`).
+
+---
+
+## Obsolete Test Manifest
+
+- `Packages/VoxPresentation/Tests/UISharedTests/VoxWorkspaceContractTests.swift:672` (`testIOSCleanSlateWorkspaceViewAndFourUpSwiftUIPreviewsRenderOnMacOS`): updated `RecorderBackdrop.atmosphereOpacity` assertions to match the 60-30-10 clean canvas contract (`0.03`/`0.04` idle, `0.18`/`0.14` active) while `VoxSiriBorderBeam` carries the 360° phase spectrum.
+- `VoxPocket/VoxPocketUITests/VoxPocketUITests.swift:41` (`testRecordAndStopButtons`): preserved `vox.record.button`, `vox.stop.button`, and `vox.session.list` identifiers across unified workspace views.
+

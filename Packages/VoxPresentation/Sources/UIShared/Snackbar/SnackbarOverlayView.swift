@@ -18,13 +18,14 @@ public struct SnackbarOverlayView: View {
                     service.dismiss(messageId: message.id)
                 }
                 .id(message.id)
-                .transition(.move(edge: .top).combined(with: .opacity))
+                .transition(.opacity.combined(with: .scale(scale: 0.96, anchor: .top)))
                 .padding(.horizontal, 20)
                 .padding(.top, 8)
             }
             Spacer()
         }
-        .animation(.spring(response: 0.3, dampingFraction: 0.8), value: service.currentMessage?.id)
+        .clipped()
+        .animation(AppTheme.snappySpring, value: service.currentMessage?.id)
     }
 }
 

@@ -70,19 +70,19 @@ struct ProfileCard: View {
         VStack(alignment: .leading, spacing: 16) {
             HStack(spacing: 14) {
                 Circle()
-                    .fill(LinearGradient(colors: [Color.orange, Color.pink], startPoint: .top, endPoint: .bottom))
+                    .fill(LinearGradient(colors: [AppTheme.accent, Color.pink], startPoint: .top, endPoint: .bottom))
                     .frame(width: 56, height: 56)
                     .overlay(
                         Text("VP")
-                            .font(.system(.title3, design: .rounded).weight(.bold))
+                            .font(.title3.weight(.bold))
                             .foregroundColor(.white)
                     )
                 VStack(alignment: .leading, spacing: 6) {
                     Text("VoxPocket 用户")
-                        .font(.system(.title3, design: .rounded).weight(.semibold))
+                        .font(.title3.weight(.semibold))
                         .foregroundColor(Color.primary)
                     Text("本地账户")
-                        .font(.system(.footnote, design: .rounded))
+                        .font(.footnote)
                         .foregroundColor(Color.secondary)
                 }
                 Spacer()
@@ -104,11 +104,11 @@ struct ProviderRow: View {
     var body: some View {
         HStack {
             Text(provider)
-                .font(.system(.subheadline, design: .rounded).weight(.semibold))
+                .font(.subheadline.weight(.semibold))
                 .foregroundColor(Color.primary)
             Spacer()
             Text(status)
-                .font(.system(.footnote, design: .rounded))
+                .font(.footnote)
                 .foregroundColor(Color.secondary)
         }
     }
@@ -118,7 +118,7 @@ struct BehaviorCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             Text("行为")
-                .font(.system(.headline, design: .rounded))
+                .font(.headline)
                 .foregroundColor(Color.primary)
 
             SettingRow(title: "静音自动停止", value: "2s")
@@ -140,12 +140,12 @@ struct LLMProviderCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             Text("模型服务")
-                .font(.system(.headline, design: .rounded))
+                .font(.headline)
                 .foregroundColor(Color.primary)
 
             HStack {
                 Text("服务商")
-                    .font(.system(.subheadline, design: .rounded).weight(.medium))
+                    .font(.subheadline.weight(.medium))
                     .foregroundColor(Color.primary)
                 Spacer()
                 Picker("", selection: providerBinding) {
@@ -162,7 +162,7 @@ struct LLMProviderCard: View {
 
             HStack {
                 Text("语音识别 (Stage 1)")
-                    .font(.system(.subheadline, design: .rounded).weight(.medium))
+                    .font(.subheadline.weight(.medium))
                     .foregroundColor(Color.primary)
                 Spacer()
                 Picker("", selection: speechModelBinding) {
@@ -188,17 +188,17 @@ struct LLMProviderCard: View {
                 .accessibilityIdentifier("vox.me.realtimeStreamModel")
                 HStack(spacing: 8) {
                     TextField("GPT 流式部署名", text: $viewModel.gptRealtimeDeploymentDraft)
-                        .font(.system(.caption, design: .rounded))
+                        .font(.caption)
                         .textFieldStyle(.roundedBorder)
                         .accessibilityIdentifier("vox.me.gptRealtimeDeployment")
                     TextField("MAI-Transcribe-2 部署名", text: $viewModel.maiRealtimeDeploymentDraft)
-                        .font(.system(.caption, design: .rounded))
+                        .font(.caption)
                         .textFieldStyle(.roundedBorder)
                         .accessibilityIdentifier("vox.me.maiRealtimeDeployment")
                     Button("保存部署配置") {
                         Task { await viewModel.saveStreamDeployments() }
                     }
-                    .font(.system(.caption, design: .rounded).weight(.semibold))
+                    .font(.caption.weight(.semibold))
                     .buttonStyle(.borderedProminent)
                     .accessibilityIdentifier("vox.me.saveRealtimeDeployment")
                 }
@@ -210,10 +210,10 @@ struct LLMProviderCard: View {
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Skip intent analysis")
-                        .font(.system(.subheadline, design: .rounded).weight(.medium))
+                        .font(.subheadline.weight(.medium))
                         .foregroundColor(Color.primary)
                     Text("直接使用默认改写，跳过意图/语气前置分析")
-                        .font(.system(.caption2, design: .rounded))
+                        .font(.caption2)
                         .foregroundColor(Color.secondary)
                 }
                 Spacer()
@@ -224,11 +224,11 @@ struct LLMProviderCard: View {
             #else
             HStack {
                 Text("前置分析 (Stage 2)")
-                    .font(.system(.subheadline, design: .rounded).weight(.medium))
+                    .font(.subheadline.weight(.medium))
                     .foregroundColor(Color.primary)
                 Spacer()
                 Text("已默认跳过（仅 macOS 启用）")
-                    .font(.system(.footnote, design: .rounded))
+                    .font(.footnote)
                     .foregroundColor(Color.secondary)
                     .accessibilityIdentifier("vox.me.stage2SkippedBadge")
             }
@@ -283,7 +283,7 @@ struct PrivacyCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             Text("隐私与数据")
-                .font(.system(.headline, design: .rounded))
+                .font(.headline)
                 .foregroundColor(Color.primary)
 
             SettingRow(title: "数据保留", value: "30 days")
@@ -298,11 +298,11 @@ struct PrivacyCard: View {
             } label: {
                 HStack {
                     Text("清除历史")
-                        .font(.system(.subheadline, design: .rounded).weight(.medium))
+                        .font(.subheadline.weight(.medium))
                         .foregroundColor(.red)
                     Spacer()
                     Text("删除全部")
-                        .font(.system(.footnote, design: .rounded))
+                        .font(.footnote)
                         .foregroundColor(.red.opacity(0.7))
                 }
             }
@@ -325,7 +325,7 @@ struct DiagnosticsCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             Text("诊断")
-                .font(.system(.headline, design: .rounded))
+                .font(.headline)
                 .foregroundColor(Color.primary)
 
             SettingRow(title: "日志级别", value: "Verbose")
@@ -342,7 +342,7 @@ struct ShortcutsCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             Text("快捷键")
-                .font(.system(.headline, design: .rounded))
+                .font(.headline)
                 .foregroundColor(Color.primary)
 
             SettingRow(title: "录音到剪贴板", value: viewModel.directToTextDisplayName)
@@ -350,7 +350,7 @@ struct ShortcutsCard: View {
 
             if viewModel.hasConflict {
                 Text("Conflict: both actions use the same key")
-                    .font(.system(.footnote, design: .rounded))
+                    .font(.footnote)
                     .foregroundColor(.orange)
             }
 
@@ -372,7 +372,7 @@ struct AboutCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             Text("关于")
-                .font(.system(.headline, design: .rounded))
+                .font(.headline)
                 .foregroundColor(Color.primary)
 
             SettingRow(title: "版本", value: "0.1.0")
@@ -390,11 +390,11 @@ struct SettingRow: View {
     var body: some View {
         HStack {
             Text(title)
-                .font(.system(.subheadline, design: .rounded).weight(.medium))
+                .font(.subheadline.weight(.medium))
                 .foregroundColor(Color.primary)
             Spacer()
             Text(value)
-                .font(.system(.footnote, design: .rounded))
+                .font(.footnote.monospacedDigit())
                 .foregroundColor(Color.secondary)
         }
     }
@@ -407,7 +407,7 @@ struct LocalModelLoadingCard: View {
         VStack(alignment: .leading, spacing: 14) {
             HStack {
                 Text("本地模型")
-                    .font(.system(.headline, design: .rounded))
+                    .font(.headline)
                     .foregroundColor(Color.primary)
                 Spacer()
                 statusBadge
@@ -416,7 +416,7 @@ struct LocalModelLoadingCard: View {
             if let progress = status.downloadProgress {
                 VStack(alignment: .leading, spacing: 6) {
                     Text(status.statusText)
-                        .font(.system(.footnote, design: .rounded))
+                        .font(.footnote)
                         .foregroundColor(Color.secondary)
                     ProgressView(value: progress)
                         .tint(.blue)
@@ -428,7 +428,7 @@ struct LocalModelLoadingCard: View {
                             .scaleEffect(0.75)
                     }
                     Text(status.statusText)
-                        .font(.system(.footnote, design: .rounded))
+                        .font(.footnote)
                         .foregroundColor(Color.secondary)
                 }
             }
@@ -441,21 +441,21 @@ struct LocalModelLoadingCard: View {
         switch status.state {
         case .downloading, .loading:
             Text("加载中")
-                .font(.system(.caption2, design: .rounded).weight(.medium))
+                .font(.caption2.weight(.medium))
                 .foregroundColor(.orange)
                 .padding(.horizontal, 8)
                 .padding(.vertical, 3)
                 .background(Color.orange.opacity(0.12), in: Capsule())
         case .ready:
             Text("就绪")
-                .font(.system(.caption2, design: .rounded).weight(.medium))
+                .font(.caption2.weight(.medium))
                 .foregroundColor(.green)
                 .padding(.horizontal, 8)
                 .padding(.vertical, 3)
                 .background(Color.green.opacity(0.12), in: Capsule())
         case .failed:
             Text("失败")
-                .font(.system(.caption2, design: .rounded).weight(.medium))
+                .font(.caption2.weight(.medium))
                 .foregroundColor(.red)
                 .padding(.horizontal, 8)
                 .padding(.vertical, 3)
@@ -472,7 +472,7 @@ struct CardStyle: ViewModifier {
             .padding(18)
             .background(
                 RoundedRectangle(cornerRadius: 22, style: .continuous)
-                    .fill(.regularMaterial)
+                    .fill(AppTheme.surfaceCard)
             )
             .overlay(
                 RoundedRectangle(cornerRadius: 22, style: .continuous)
