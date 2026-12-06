@@ -48,6 +48,8 @@ public struct VoxSiriBorderBeamModifier: ViewModifier {
     let glowRadius: CGFloat
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.colorScheme) private var colorScheme
     @State private var startDate = Date()
 
@@ -67,7 +69,17 @@ public struct VoxSiriBorderBeamModifier: ViewModifier {
         self.glowRadius = glowRadius
     }
 
-    public static func isActive(for status: RecorderStatus) -> Bool {
+    public static func isActive(
+        for status: RecorderStatus,
+        reduceTransparency: Bool = false,
+        increasedContrast: Bool = false
+    ) -> Bool {
+        guard AtmosphereGlass.allowsAtmosphere(
+            reduceTransparency: reduceTransparency,
+            increasedContrast: increasedContrast
+        ) else {
+            return false
+        }
         switch status {
         case .listening, .transcribing, .refining:
             return true
@@ -363,7 +375,11 @@ public struct VoxSiriBorderBeamModifier: ViewModifier {
     }
 
     public func body(content: Content) -> some View {
-        let active = Self.isActive(for: status)
+        let active = Self.isActive(
+            for: status,
+            reduceTransparency: reduceTransparency,
+            increasedContrast: contrast == .increased
+        )
         let duration = Self.lapDuration(for: status)
         let palette = Self.siriSpectrum(for: status)
 

@@ -11,6 +11,10 @@ final class VoxSiriBorderBeamTests: XCTestCase {
         XCTAssertTrue(VoxSiriBorderBeamModifier.isActive(for: .transcribing))
         XCTAssertTrue(VoxSiriBorderBeamModifier.isActive(for: .refining))
         XCTAssertFalse(VoxSiriBorderBeamModifier.isActive(for: .error))
+
+        // 辅助显示模式（减少透明度 / 增强对比度）应与 AtmosphereGlass 一并关闭装饰柔光边框
+        XCTAssertFalse(VoxSiriBorderBeamModifier.isActive(for: .listening, reduceTransparency: true))
+        XCTAssertFalse(VoxSiriBorderBeamModifier.isActive(for: .refining, increasedContrast: true))
     }
 
     func testClosedLoopSiriSpectraAreDistinctAndSeamless() {
@@ -26,6 +30,10 @@ final class VoxSiriBorderBeamTests: XCTestCase {
         XCTAssertEqual(refining.first?.r, refining.last?.r)
         XCTAssertEqual(refining.first?.g, refining.last?.g)
         XCTAssertEqual(refining.first?.b, refining.last?.b)
+
+        XCTAssertEqual(transcribing.first?.r, transcribing.last?.r)
+        XCTAssertEqual(transcribing.first?.g, transcribing.last?.g)
+        XCTAssertEqual(transcribing.first?.b, transcribing.last?.b)
 
         // 收音暖彩光谱与 AI 润色冷极光光谱必须明显区分
         XCTAssertNotEqual(listening.count, refining.count)
