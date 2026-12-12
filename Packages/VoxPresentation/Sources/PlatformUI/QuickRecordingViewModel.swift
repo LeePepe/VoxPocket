@@ -548,6 +548,7 @@ public final class QuickRecordingViewModel: ObservableObject {
                 } else if !self.rawTranscription.isEmpty {
                     let matches = await self.dictionaryUseCase?.topMatches(in: self.rawTranscription) ?? []
                     let locallyCorrectedRaw = self.applyDictionaryMatches(self.rawTranscription, matches: matches)
+                    self.isProcessing = false
                     await self.completeWithText(self.ensureSentenceTerminator(locallyCorrectedRaw))
                 }
             } catch {
@@ -656,8 +657,13 @@ public final class QuickRecordingViewModel: ObservableObject {
             let didPostPaste = try await clipboardService.simulatePaste(
                 beforePost: { @MainActor [weak self] in
                     guard let self else { return false }
-                    return self.frontmostApplication != nil
-                        && self.accessibilityService?.focusedApplicationIdentity() == self.frontmostApplication
+                    guard self.frontmostApplication != nil,
+                          self.accessibilityService?.focusedApplicationIdentity() == self.frontmostApplication,
+                          let expected = await self.accessibilityService?.focusedContextSnapshot(),
+                          let captured = correctionSnapshot,
+                          expected.application == captured.application,
+                          expected.selected == captured.selected else { return false }
+                    return true
                 }
             )
             guard !Task.isCancelled else {
