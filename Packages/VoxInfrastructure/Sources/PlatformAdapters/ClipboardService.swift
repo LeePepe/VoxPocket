@@ -19,7 +19,7 @@ public protocol ClipboardService: AnyObject, Sendable {
     func clear()
 
     /// Waits for modifier keys, then invokes the paste event hook immediately before posting.
-    func simulatePaste(beforePost: (@MainActor @Sendable () -> Bool)?) async throws
+    func simulatePaste(beforePost: (@MainActor @Sendable () -> Bool)?) async throws -> Bool
 
     func simulatePaste() async throws
 
@@ -28,7 +28,8 @@ public protocol ClipboardService: AnyObject, Sendable {
 }
 
 public extension ClipboardService {
-    func simulatePaste(beforePost: (@MainActor @Sendable () -> Bool)?) async throws {
+    func simulatePaste(beforePost: (@MainActor @Sendable () -> Bool)?) async throws -> Bool {
         try await simulatePaste()
+        return true
     }
 }

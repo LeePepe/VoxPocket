@@ -45,10 +45,10 @@ public final class MacOSClipboardService: ClipboardService, @unchecked Sendable 
     }
 
     public func simulatePaste() async throws {
-        try await simulatePaste(beforePost: nil)
+        _ = try await simulatePaste(beforePost: nil)
     }
 
-    public func simulatePaste(beforePost: (@MainActor @Sendable () -> Bool)?) async throws {
+    public func simulatePaste(beforePost: (@MainActor @Sendable () -> Bool)?) async throws -> Bool {
         logger.debug("Simulating paste keyboard shortcut")
 
         let env = ProcessInfo.processInfo.environment
@@ -62,13 +62,13 @@ public final class MacOSClipboardService: ClipboardService, @unchecked Sendable 
         // 若用户刚松开 Space 但手指尚未完全离开 Option/Shift/Control，在发出任何按键前异步等待物理修饰键释放，避免合成出 Cmd+Option+V
         let conflictingModifiers: CGEventFlags = [.maskAlternate, .maskShift, .maskControl]
         for _ in 0..<20 {
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled else { return false }
             if CGEventSource.flagsState(.hidSystemState).intersection(conflictingModifiers).isEmpty {
                 break
             }
             try? await Task.sleep(for: .milliseconds(10))
         }
-        guard !Task.isCancelled else { return }
+        guard !Task.isCancelled else { return false }
 
         // 使用 .privateState 隔离物理按键状态（避免刚松开 ⌥Space 时的 Option 修饰位混入 Cmd+V）
         let source = CGEventSource(stateID: .privateState)
@@ -104,7 +104,8 @@ public final class MacOSClipboardService: ClipboardService, @unchecked Sendable 
         // 不可在此使用 Task.sleep：若外层 Task 被取消（如窗口关闭），
         // sleep 会抛出 CancellationError，导致 cmdDown 已发出但 cmdUp 未发出，
         // 造成 Command 键卡住，后续所有按键都触发快捷键。
-        guard await MainActor.run(body: { beforePost?() ?? true }) else { return }
+        let didPost = await MainActor.run(body: { beforePost?() ?? true })
+        guard didPost else { return false }
         let tapLocation = CGEventTapLocation.cghidEventTap
         cmdDown.post(tap: tapLocation)
         vDown.post(tap: tapLocation)
@@ -112,6 +113,7 @@ public final class MacOSClipboardService: ClipboardService, @unchecked Sendable 
         cmdUp.post(tap: tapLocation)
 
         logger.debug("Paste simulation complete")
+        return true
     }
 }
 

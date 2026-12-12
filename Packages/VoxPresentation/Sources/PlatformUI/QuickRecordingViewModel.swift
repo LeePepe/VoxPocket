@@ -652,28 +652,14 @@ public final class QuickRecordingViewModel: ObservableObject {
         }
 
         let correctionSnapshot = await accessibilityService?.focusedContextSnapshot()
-        var didPostPaste = false
         do {
-            guard frontmostApplication != nil,
-                  accessibilityService?.focusedApplicationIdentity() == frontmostApplication else {
-                isProcessing = false
-                await muteGuard?.restore()
-                onComplete?(text)
-                return
-            }
-            guard accessibilityService?.focusedApplicationIdentity() == frontmostApplication else {
-                isProcessing = false
-                await muteGuard?.restore()
-                onComplete?(text)
-                return
-            }
-            try await clipboardService.simulatePaste(beforePost: { [weak self] in
-                guard let self else { return false }
-                let allowed = self.frontmostApplication != nil
-                    && self.accessibilityService?.focusedApplicationIdentity() == self.frontmostApplication
-                didPostPaste = allowed
-                return allowed
-            })
+            let didPostPaste = try await clipboardService.simulatePaste(
+                beforePost: { @MainActor [weak self] in
+                    guard let self else { return false }
+                    return self.frontmostApplication != nil
+                        && self.accessibilityService?.focusedApplicationIdentity() == self.frontmostApplication
+                }
+            )
             guard !Task.isCancelled else {
                 isProcessing = false
                 await muteGuard?.restore()
