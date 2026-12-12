@@ -659,8 +659,10 @@ public final class QuickRecordingViewModel: ObservableObject {
                 await muteGuard?.restore()
                 return
             }
+            let postPasteSnapshot = await accessibilityService?.focusedContextSnapshot()
             if let dictionaryUseCase, let snapshot = correctionSnapshot,
                snapshot.application == frontmostApplication,
+               postPasteSnapshot?.selected == snapshot.selected,
                snapshot.selected.count <= 1200,
                !snapshot.selected.isEmpty,
                let selected = Optional(snapshot.selected),

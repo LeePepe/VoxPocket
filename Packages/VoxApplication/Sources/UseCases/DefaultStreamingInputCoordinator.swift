@@ -246,13 +246,19 @@ private extension DefaultStreamingInputCoordinator {
         } catch {
             if !Task.isCancelled {
                 let fallback = applyLocalMatches(snapshot, matches: localMatches)
-                state.withLock { state in
-                    guard state.currentGeneration == generation else { return }
+                let isCurrent = state.withLock { state -> Bool in
+                    guard state.currentGeneration == generation else { return false }
                     state.lastRefinedText = fallback
                     state.lastRefinedSnapshotText = snapshot
+                    return true
                 }
+                guard isCurrent, !Task.isCancelled else { return }
                 try? editingUseCase.replaceVoiceZone(with: fallback)
-                await MainActor.run { self.refinedVoiceTextSubject.send(fallback) }
+                guard state.withLock({ $0.currentGeneration == generation }) else { return }
+                await MainActor.run {
+                    guard self.state.withLock({ $0.currentGeneration == generation }) else { return }
+                    self.refinedVoiceTextSubject.send(fallback)
+                }
                 logger.error("refineText stream error (gen=\(generation)): \(error.localizedDescription)")
             }
         }
