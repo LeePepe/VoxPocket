@@ -208,7 +208,7 @@ public final class QuickRecordingViewModel: ObservableObject {
         transcriptionUseCase.liveTextPublisher
             .receive(on: DispatchQueue.main)
             .sink { [weak self] text in
-                guard let self, !self.isDiscardingRelease else { return }
+                guard let self, !self.isDiscardingRelease, !self.hasCompletedOutput else { return }
                 // 收尾时识别服务可能先清空临时流；已显示文字要保留到最终结果到达。
                 if self.isProcessing && text.isEmpty { return }
                 self.liveTranscription = text
@@ -229,7 +229,7 @@ public final class QuickRecordingViewModel: ObservableObject {
         if let coordinator = streamingCoordinator {
             coordinator.refinedVoiceTextPublisher
                 .sink { [weak self] text in
-                    guard let self, !self.isDiscardingRelease else { return }
+                    guard let self, !self.isDiscardingRelease, !self.hasCompletedOutput else { return }
                     // send() 从 MainActor 发出，直接更新 refinedText
                     self.refinedText = text
                     if !text.isEmpty && self.isProcessing {
@@ -421,11 +421,7 @@ public final class QuickRecordingViewModel: ObservableObject {
         notifyRecognitionEnded()
         recordTranscriptionCompletion()
         guard !rawTranscription.isEmpty else {
-            streamingCoordinator?.cancel()
-            await muteGuard?.restore()
-            recorderStatus = .idle
-            isProcessing = false
-            onNoResult?()
+            await finishWithoutResult(generation: generation)
             return
         }
         if releaseDeadlineExpired {
@@ -790,20 +786,16 @@ public final class QuickRecordingViewModel: ObservableObject {
         switch releaseStage {
         case .rawFinalization:
             let captured = finalResultCapture?.capturedText ?? ""
+            let raw = !rawTranscription.isEmpty ? rawTranscription : (!captured.isEmpty ? captured : liveTranscription)
+            guard !raw.isEmpty else {
+                await finishWithoutResult(generation: generation)
+                return
+            }
             cancelReleaseCompletionTask()
             finalResultCapture?.cancel()
             streamingTask?.cancel()
             streamingTask = nil
             streamingCoordinator?.cancel()
-            let raw = !rawTranscription.isEmpty ? rawTranscription : (!captured.isEmpty ? captured : liveTranscription)
-            guard !raw.isEmpty else {
-                notifyRecognitionEnded()
-                recorderStatus = .idle
-                isProcessing = false
-                await muteGuard?.restore()
-                onNoResult?()
-                return
-            }
             rawTranscription = raw
             notifyRecognitionEnded()
             recordTranscriptionCompletion()
@@ -851,6 +843,19 @@ public final class QuickRecordingViewModel: ObservableObject {
         releaseCompletionTask?.cancel()
         releaseCompletionTask = nil
         releaseCompletionTaskID = nil
+    }
+
+    private func finishWithoutResult(generation: UInt64) async {
+        guard generation == sessionGeneration, !hasCompletedOutput else { return }
+        sessionGeneration &+= 1
+        hasCompletedOutput = true
+        releaseStage = .completed
+        cancelPendingProcessing()
+        notifyRecognitionEnded()
+        await muteGuard?.restore()
+        recorderStatus = .idle
+        isProcessing = false
+        onNoResult?()
     }
 
     private func beginPostPasteLearning(

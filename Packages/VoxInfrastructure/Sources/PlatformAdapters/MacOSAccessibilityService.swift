@@ -167,38 +167,66 @@ public final class MacOSAccessibilityService: AccessibilityService, @unchecked S
 
     public func focusedContextSnapshot() async -> FocusedContextSnapshot? {
         guard AXIsProcessTrusted(), let application = focusedApplicationIdentity() else { return nil }
-        guard let element = try? getFocusedTextElement() else { return nil }
-        guard !isSecure(element), let rawSelectedRange = copyRange(element, attribute: kAXSelectedTextRangeAttribute as CFString) else { return nil }
-        guard rawSelectedRange.length <= 1200 else { return nil }
-        let selectedRange = rawSelectedRange
-        let selected = copyParameterizedString(element, range: selectedRange) ?? ""
-        let prefixRange = CFRange(location: max(0, selectedRange.location - 200), length: min(200, selectedRange.location))
-        let (suffixStart, suffixOverflow) = selectedRange.location.addingReportingOverflow(selectedRange.length)
-        guard !suffixOverflow else { return nil }
-        let (suffixEnd, endOverflow) = suffixStart.addingReportingOverflow(100)
-        guard !endOverflow else { return nil }
-        let suffixRange = CFRange(location: suffixStart, length: suffixEnd - suffixStart)
-        var identifier: AnyObject?
-        AXUIElementCopyAttributeValue(element, kAXIdentifierAttribute as CFString, &identifier)
-        return FocusedContextSnapshot(application: application,
-                                      elementIdentifier: identifier as? String,
-                                      prefix: copyParameterizedString(element, range: prefixRange) ?? "",
-                                      selected: String(selected.prefix(1200)),
-                                      suffix: copyParameterizedString(element, range: suffixRange) ?? "")
+        guard let element = focusedUIElement() else { return nil }
+        return FocusedContextSnapshotReader.read(
+            application: application,
+            operations: FocusedContextSnapshotReader.Operations(
+                classify: { self.classify(element) },
+                hasStringValue: { self.hasStringValue(element) },
+                selectedRange: {
+                    self.copyRange(element, attribute: kAXSelectedTextRangeAttribute as CFString)
+                },
+                stringForRange: { self.copyParameterizedString(element, range: $0) },
+                elementIdentifier: { self.copyElementIdentifier(element) }
+            )
+        )
     }
 
     // MARK: - 私有方法
 
-    private func isSecure(_ element: AXUIElement) -> Bool {
+    private func classify(_ element: AXUIElement) -> FocusedContextSnapshotReader.Classification {
         var role: AnyObject?
         var subrole: AnyObject?
-        guard AXUIElementCopyAttributeValue(element, kAXRoleAttribute as CFString, &role) == .success,
-              AXUIElementCopyAttributeValue(element, kAXSubroleAttribute as CFString, &subrole) == .success,
-              let roleValue = role as? String, let subroleValue = subrole as? String else {
-            return true
+        let roleStatus = AXUIElementCopyAttributeValue(element, kAXRoleAttribute as CFString, &role)
+        let subroleStatus = AXUIElementCopyAttributeValue(element, kAXSubroleAttribute as CFString, &subrole)
+        let roleValue = roleStatus == .success ? role as? String : nil
+        let subroleValue = subroleStatus == .success ? subrole as? String : nil
+        return FocusedContextSnapshotReader.classify(role: roleValue, subrole: subroleValue)
+    }
+
+    private func hasStringValue(_ element: AXUIElement) -> Bool {
+        var value: AnyObject?
+        return AXUIElementCopyAttributeValue(element, kAXValueAttribute as CFString, &value) == .success
+            && value is String
+    }
+
+    private func copyElementIdentifier(_ element: AXUIElement) -> String? {
+        var identifier: AnyObject?
+        guard AXUIElementCopyAttributeValue(element, kAXIdentifierAttribute as CFString, &identifier) == .success else {
+            return nil
         }
-        return roleValue == kAXTextFieldRole as String && (subroleValue == kAXSecureTextFieldSubrole as String
-            || subroleValue == "AXPasswordField")
+        return identifier as? String
+    }
+
+    private func focusedUIElement() -> AXUIElement? {
+        let systemWide = AXUIElementCreateSystemWide()
+        var focusedApp: AnyObject?
+        guard AXUIElementCopyAttributeValue(
+            systemWide,
+            kAXFocusedApplicationAttribute as CFString,
+            &focusedApp
+        ) == .success, let focusedApp,
+              CFGetTypeID(focusedApp) == AXUIElementGetTypeID() else { return nil }
+        let app = focusedApp as! AXUIElement
+
+        var focusedElement: AnyObject?
+        guard AXUIElementCopyAttributeValue(
+            app,
+            kAXFocusedUIElementAttribute as CFString,
+            &focusedElement
+        ) == .success, let focusedElement,
+              CFGetTypeID(focusedElement) == AXUIElementGetTypeID() else { return nil }
+        return (focusedElement as! AXUIElement)
     }
 
     private func copyRange(_ element: AXUIElement, attribute: CFString) -> CFRange? {

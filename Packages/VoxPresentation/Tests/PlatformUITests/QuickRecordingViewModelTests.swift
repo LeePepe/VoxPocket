@@ -131,7 +131,7 @@ final class QuickRecordingViewModelTests: XCTestCase {
         transcription.sendLiveText("实时转写尾部")
 
         let release = Task { await viewModel.stopRecording() }
-        await waitUntil { viewModel.recorderStatus == .transcribing }
+        await recording.waitForReleaseCompletionStart()
 
         XCTAssertEqual(viewModel.liveTranscription, "实时转写尾部")
         XCTAssertTrue(viewModel.showsLiveTranscription)
@@ -153,23 +153,16 @@ final class QuickRecordingViewModelTests: XCTestCase {
             deadlineScheduler: scheduler
         )
 
-        recording.onStop = {
-            Task { @MainActor in
-                try? await Task.sleep(nanoseconds: 80_000_000)
-                recording.recognizeApple("synthetic Apple partial")
-        transcription.sendLiveText("你好世界")
-            }
-        }
-
         await viewModel.startRecording()
         recording.recognizeApple("synthetic Apple partial")
         transcription.sendLiveText("你好世")
 
         let release = Task { await viewModel.stopRecording() }
-        try? await Task.sleep(for: .milliseconds(150))
+        await recording.waitForStopCall()
+        recording.recognizeApple("synthetic Apple partial")
+        transcription.sendLiveText("你好世界")
         scheduler.fire()
         await release.value
-        try? await Task.sleep(nanoseconds: 160_000_000)
 
         XCTAssertEqual(viewModel.rawTranscription, "你好世界")
     }
@@ -388,6 +381,69 @@ final class QuickRecordingViewModelTests: XCTestCase {
         XCTAssertEqual(dismissals, 1)
     }
 
+    func testIneligibleReleaseOrdersDiscardBeforeNoResultWithoutFinalizationEffects() async {
+        let events = TestEventRecorder()
+        let application = FocusedApplicationIdentity(bundleID: "example.editor", appName: "Editor")
+        let recording = FakeRecordingUseCase(events: events)
+        let transcription = FakeTranscriptionUseCase(events: events)
+        let refinement = FakeRefinementUseCase(events: events)
+        let clipboard = FakeClipboardService(events: events)
+        let accessibility = FakeAccessibilityService(application: application, events: events)
+        let dictionary = FakeVoiceDictionaryUseCase()
+        let coordinator = FakeQuickStreamingCoordinator(events: events)
+        let mute = FakeMuteGuard(events: events)
+        let viewModel = QuickRecordingViewModel(
+            recordingUseCase: recording,
+            transcriptionUseCase: transcription,
+            refinementUseCase: refinement,
+            clipboardService: clipboard,
+            streamingCoordinator: coordinator,
+            accessibilityService: accessibility,
+            dictionaryUseCase: dictionary,
+            muteGuard: mute,
+            frontmostApplication: application
+        )
+        let noResult = AsyncTestSignal()
+        var noResultCount = 0
+        var completionCount = 0
+        viewModel.onNoResult = {
+            noResultCount += 1
+            events.append("no-result")
+            noResult.signal()
+        }
+        viewModel.onComplete = { (_: String) in completionCount += 1 }
+
+        await viewModel.startRecording()
+        events.clear()
+        recording.recognizeApple(" \n\t")
+        transcription.sendLiveText("synthetic cloud preview")
+        viewModel.liveTranscription = "synthetic queued UI text"
+        await viewModel.stopRecording()
+        await noResult.wait()
+
+        XCTAssertEqual(events.values, [
+            "release.freeze",
+            "stream.cancel",
+            "refinement.cancel",
+            "release.complete",
+            "release.discard",
+            "restore",
+            "no-result"
+        ])
+        XCTAssertEqual(recording.discardCallCount, 1)
+        XCTAssertEqual(recording.stopCallCount, 0)
+        XCTAssertEqual(transcription.commitCallCount, 0)
+        XCTAssertEqual(refinement.refinementCallCount, 0)
+        XCTAssertEqual(clipboard.copyCallCount, 0)
+        XCTAssertEqual(clipboard.postedPasteCount, 0)
+        XCTAssertEqual(accessibility.directSnapshotCallCount, 0)
+        XCTAssertFalse(accessibility.observationStarted)
+        let corrections = await dictionary.correctionRecords()
+        XCTAssertTrue(corrections.isEmpty)
+        XCTAssertEqual(noResultCount, 1)
+        XCTAssertEqual(completionCount, 0)
+    }
+
     func testStopFailureCancelsStreamingAndReleasesFinalSubscription() async {
         let recording = FakeRecordingUseCase()
         recording.stopError = CancellationError()
@@ -459,7 +515,7 @@ final class QuickRecordingViewModelTests: XCTestCase {
         XCTAssertEqual(scheduler.scheduledCount, 1)
 
         let release = Task { await viewModel.stopRecording() }
-        await waitUntil { recording.stopCallCount == 1 }
+        await recording.waitForStopCall()
         scheduler.fire()
         await release.value
 
@@ -482,15 +538,15 @@ final class QuickRecordingViewModelTests: XCTestCase {
             clipboardService: clipboard,
             deadlineScheduler: scheduler
         )
-        let completed = expectation(description: "Raw fallback completed")
-        viewModel.onComplete = { _ in completed.fulfill() }
+        let completed = AsyncTestSignal()
+        viewModel.onComplete = { _ in completed.signal() }
         await viewModel.startRecording()
         recording.recognizeApple("eligible")
         await viewModel.stopRecording()
-        await fulfillment(of: [refinement.started], timeout: 1)
+        await refinement.waitUntilStarted()
 
         scheduler.fire()
-        await fulfillment(of: [completed], timeout: 1)
+        await completed.wait()
 
         XCTAssertEqual(clipboard.copiedText, "raw fallback.")
         XCTAssertGreaterThan(refinement.cancelCount, 0)
@@ -498,7 +554,8 @@ final class QuickRecordingViewModelTests: XCTestCase {
 
     func testReleaseDeadlineCompletesWhileQuickReleaseStopIsSuspended() async {
         let recording = FakeRecordingUseCase()
-        recording.onReleaseComplete = { try? await Task.sleep(for: .seconds(60)) }
+        let releaseGate = AsyncTestGate()
+        recording.onReleaseComplete = { await releaseGate.suspend() }
         let transcription = FakeTranscriptionUseCase()
         let scheduler = FakeQuickRecordingDeadlineScheduler()
         let clipboard = FakeClipboardService()
@@ -509,21 +566,96 @@ final class QuickRecordingViewModelTests: XCTestCase {
             clipboardService: clipboard,
             deadlineScheduler: scheduler
         )
-        let completed = expectation(description: "Live raw fallback completed")
-        viewModel.onComplete = { _ in completed.fulfill() }
+        let completed = AsyncTestSignal()
+        viewModel.onComplete = { _ in completed.signal() }
         await viewModel.startRecording()
         recording.recognizeApple("eligible")
         transcription.sendLiveText("available raw")
 
         let release = Task { await viewModel.stopRecording() }
-        await waitUntil { recording.releaseCompletionStarted }
+        await releaseGate.waitUntilEntered()
         scheduler.fire()
-        await fulfillment(of: [completed], timeout: 1)
+        await completed.wait()
         await release.value
 
         XCTAssertEqual(viewModel.rawTranscription, "available raw")
         XCTAssertEqual(clipboard.copiedText, "available raw。")
         XCTAssertEqual(viewModel.recorderStatus, .done)
+    }
+
+    func testEmptyWatchdogResultInvalidatesGenerationBeforeNoResultAndIgnoresLateOutput() async {
+        let events = TestEventRecorder()
+        let releaseGate = AsyncTestGate(events: events, cancellationEvent: "release.cancel")
+        let application = FocusedApplicationIdentity(bundleID: "example.editor", appName: "Editor")
+        let recording = FakeRecordingUseCase(events: events)
+        recording.onReleaseComplete = { await releaseGate.suspend() }
+        let transcription = FakeTranscriptionUseCase(events: events)
+        let refinement = FakeRefinementUseCase(events: events)
+        let clipboard = FakeClipboardService(events: events)
+        let accessibility = FakeAccessibilityService(application: application, events: events)
+        let dictionary = FakeVoiceDictionaryUseCase()
+        let coordinator = FakeQuickStreamingCoordinator(events: events)
+        let scheduler = FakeQuickRecordingDeadlineScheduler(events: events)
+        let mute = FakeMuteGuard(events: events)
+        let viewModel = QuickRecordingViewModel(
+            recordingUseCase: recording,
+            transcriptionUseCase: transcription,
+            refinementUseCase: refinement,
+            clipboardService: clipboard,
+            streamingCoordinator: coordinator,
+            accessibilityService: accessibility,
+            dictionaryUseCase: dictionary,
+            muteGuard: mute,
+            frontmostApplication: application,
+            deadlineScheduler: scheduler
+        )
+        let noResult = AsyncTestSignal()
+        var noResultCount = 0
+        var completionCount = 0
+        viewModel.onNoResult = {
+            noResultCount += 1
+            events.append("no-result")
+            noResult.signal()
+        }
+        viewModel.onComplete = { (_: String) in completionCount += 1 }
+
+        await viewModel.startRecording()
+        events.clear()
+        recording.recognizeApple("eligible")
+        let release = Task { await viewModel.stopRecording() }
+        await releaseGate.waitUntilEntered()
+        scheduler.fire()
+        await releaseGate.waitUntilCancelled()
+        await noResult.wait()
+        await release.value
+
+        XCTAssertEqual(events.values, [
+            "release.freeze",
+            "release.complete",
+            "deadline.fire",
+            "deadline.cancel",
+            "release.cancel",
+            "stream.cancel",
+            "refinement.cancel",
+            "restore",
+            "no-result"
+        ])
+        XCTAssertEqual(viewModel.recorderStatus, .idle)
+
+        transcription.sendFinalText("late final")
+        transcription.sendLiveText("late live")
+        coordinator.send("late refinement")
+        XCTAssertTrue(viewModel.rawTranscription.isEmpty)
+        XCTAssertTrue(viewModel.liveTranscription.isEmpty)
+        XCTAssertTrue(viewModel.refinedText.isEmpty)
+        XCTAssertEqual(clipboard.copyCallCount, 0)
+        XCTAssertEqual(clipboard.postedPasteCount, 0)
+        XCTAssertEqual(accessibility.directSnapshotCallCount, 0)
+        XCTAssertFalse(accessibility.observationStarted)
+        let corrections = await dictionary.correctionRecords()
+        XCTAssertTrue(corrections.isEmpty)
+        XCTAssertEqual(noResultCount, 1)
+        XCTAssertEqual(completionCount, 0)
     }
 
     func testAutoPasteFailureDoesNotStartPostPasteLearning() async {
@@ -543,12 +675,12 @@ final class QuickRecordingViewModelTests: XCTestCase {
             dictionaryUseCase: dictionary,
             frontmostApplication: application
         )
-        let completed = expectation(description: "Paste attempt completed")
-        viewModel.onComplete = { _ in completed.fulfill() }
+        let completed = AsyncTestSignal()
+        viewModel.onComplete = { _ in completed.signal() }
         await viewModel.startRecording()
         recording.recognizeApple("eligible")
         await viewModel.stopRecording()
-        await fulfillment(of: [completed], timeout: 1)
+        await completed.wait()
 
         XCTAssertEqual(clipboard.postedPasteCount, 0)
         XCTAssertFalse(accessibility.observationStarted)
@@ -574,12 +706,12 @@ final class QuickRecordingViewModelTests: XCTestCase {
             accessibilityService: accessibility,
             frontmostApplication: application
         )
-        let completed = expectation(description: "Paste attempt completed")
-        viewModel.onComplete = { _ in completed.fulfill() }
+        let completed = AsyncTestSignal()
+        viewModel.onComplete = { _ in completed.signal() }
         await viewModel.startRecording()
         recording.recognizeApple("eligible")
         await viewModel.stopRecording()
-        await fulfillment(of: [completed], timeout: 1)
+        await completed.wait()
 
         XCTAssertEqual(clipboard.copiedText, "alpha。")
         XCTAssertEqual(clipboard.postedPasteCount, 0)
@@ -604,12 +736,12 @@ final class QuickRecordingViewModelTests: XCTestCase {
             accessibilityService: accessibility,
             frontmostApplication: application
         )
-        let completed = expectation(description: "Paste attempt completed")
-        viewModel.onComplete = { _ in completed.fulfill() }
+        let completed = AsyncTestSignal()
+        viewModel.onComplete = { _ in completed.signal() }
         await viewModel.startRecording()
         recording.recognizeApple("eligible")
         await viewModel.stopRecording()
-        await fulfillment(of: [completed], timeout: 1)
+        await completed.wait()
 
         XCTAssertEqual(clipboard.copiedText, "alpha。")
         XCTAssertEqual(clipboard.postedPasteCount, 0)
@@ -634,12 +766,12 @@ final class QuickRecordingViewModelTests: XCTestCase {
             accessibilityService: accessibility,
             frontmostApplication: application
         )
-        let completed = expectation(description: "Paste attempt completed")
-        viewModel.onComplete = { _ in completed.fulfill() }
+        let completed = AsyncTestSignal()
+        viewModel.onComplete = { _ in completed.signal() }
         await viewModel.startRecording()
         recording.recognizeApple("eligible")
         await viewModel.stopRecording()
-        await fulfillment(of: [completed], timeout: 1)
+        await completed.wait()
 
         XCTAssertEqual(clipboard.copiedText, "alpha。")
         XCTAssertEqual(clipboard.postedPasteCount, 0)
@@ -667,16 +799,14 @@ final class QuickRecordingViewModelTests: XCTestCase {
         await viewModel.startRecording()
         recording.recognizeApple("eligible")
         await viewModel.stopRecording()
-        await waitUntil { accessibility.observationStarted }
+        await accessibility.waitForObservationStart()
 
         XCTAssertEqual(accessibility.observationDuration, .seconds(15))
         XCTAssertEqual(accessibility.directSnapshotCallCount, 1)
         accessibility.emit(snapshot(application, prefix: "before alpha", selected: "", suffix: " after"))
-        try? await Task.sleep(for: .milliseconds(10))
         accessibility.emit(snapshot(application, prefix: "before ", selected: "alpha", suffix: " after"))
-        try? await Task.sleep(for: .milliseconds(10))
         accessibility.emit(snapshot(application, prefix: "before beta", selected: "", suffix: " after"))
-        await waitUntil { await !dictionary.correctionRecords().isEmpty }
+        await dictionary.waitForCorrection()
 
         let correction = await dictionary.correctionRecords().first
         XCTAssertEqual(correction?.0, "alpha")
@@ -711,15 +841,6 @@ final class QuickRecordingViewModelTests: XCTestCase {
         elementIdentifier: String? = "field"
     ) -> FocusedContextSnapshot {
         FocusedContextSnapshot(application: application, elementIdentifier: elementIdentifier, prefix: prefix, selected: selected, suffix: suffix)
-    }
-
-    private func waitUntil(_ predicate: () async -> Bool) async {
-        let deadline = ContinuousClock.now.advanced(by: .seconds(5))
-        while ContinuousClock.now < deadline {
-            if await predicate() { return }
-            try? await Task.sleep(for: .milliseconds(1))
-        }
-        XCTFail("Controlled boundary was not reached")
     }
 
     func testCompletionKeepsFinalTextVisibleUntilHostClosesAndFreezesDuration() async throws {
@@ -872,6 +993,9 @@ final class FakeRecordingUseCase: QuickRecordingUseCase, @unchecked Sendable {
     private let stateSubject = CurrentValueSubject<RecordingState, Never>(.idle)
     private let levelSubject = CurrentValueSubject<Float, Never>(0)
     private let startDelayNanoseconds: UInt64
+    private let events: TestEventRecorder?
+    private let releaseCompletionStartedEvent = AsyncTestSignal()
+    private let stopCalledEvent = AsyncTestSignal()
     private(set) var stopCallCount = 0
     private struct ReleaseState {
         var id = UUID()
@@ -885,7 +1009,6 @@ final class FakeRecordingUseCase: QuickRecordingUseCase, @unchecked Sendable {
     var freezeCallCount: Int { release.withLock { $0.freezeCount } }
     private let discardHook = Mutex<(@Sendable () async -> Void)?>(nil)
     private let releaseCompletionHook = Mutex<(@Sendable () async -> Void)?>(nil)
-    private let releaseCompletionStartedStorage = Mutex(false)
     var onDiscard: (@Sendable () async -> Void)? {
         get { discardHook.withLock { $0 } }
         set { discardHook.withLock { $0 = newValue } }
@@ -894,7 +1017,8 @@ final class FakeRecordingUseCase: QuickRecordingUseCase, @unchecked Sendable {
         get { releaseCompletionHook.withLock { $0 } }
         set { releaseCompletionHook.withLock { $0 = newValue } }
     }
-    var releaseCompletionStarted: Bool { releaseCompletionStartedStorage.withLock { $0 } }
+    func waitForReleaseCompletionStart() async { await releaseCompletionStartedEvent.wait() }
+    func waitForStopCall() async { await stopCalledEvent.wait() }
 
     func prepareQuickRecording() throws {
         release.withLock { $0.id = UUID(); $0.eligible = false; $0.frozen = nil }
@@ -905,7 +1029,8 @@ final class FakeRecordingUseCase: QuickRecordingUseCase, @unchecked Sendable {
         } }
     }
     func freezeQuickRecordingRelease() throws -> QuickRecordingReleaseSnapshot {
-        release.withLock {
+        events?.append("release.freeze")
+        return release.withLock {
             $0.freezeCount += 1
             if let frozen = $0.frozen { return frozen }
             let frozen = QuickRecordingReleaseSnapshot(sessionID: $0.id, hasRecognizedSpeech: $0.eligible)
@@ -914,9 +1039,12 @@ final class FakeRecordingUseCase: QuickRecordingUseCase, @unchecked Sendable {
         }
     }
     func completeQuickRecordingRelease(_ snapshot: QuickRecordingReleaseSnapshot) async throws {
-        releaseCompletionStartedStorage.withLock { $0 = true }
+        events?.append("release.complete")
+        releaseCompletionStartedEvent.signal()
         await onReleaseComplete?()
+        try Task.checkCancellation()
         if snapshot.hasRecognizedSpeech { try await stopRecording(); return }
+        events?.append("release.discard")
         release.withLock { $0.discardCount += 1 }
         await onDiscard?()
         stateSubject.send(.idle)
@@ -930,8 +1058,9 @@ final class FakeRecordingUseCase: QuickRecordingUseCase, @unchecked Sendable {
     var stopError: Error?
     var startError: Error?
 
-    init(startDelayNanoseconds: UInt64 = 0) {
+    init(startDelayNanoseconds: UInt64 = 0, events: TestEventRecorder? = nil) {
         self.startDelayNanoseconds = startDelayNanoseconds
+        self.events = events
     }
 
     var state: RecordingState { stateSubject.value }
@@ -949,6 +1078,8 @@ final class FakeRecordingUseCase: QuickRecordingUseCase, @unchecked Sendable {
 
     func stopRecording() async throws {
         stopCallCount += 1
+        stopCalledEvent.signal()
+        events?.append("recording.stop")
         onStop?()
         stateSubject.send(.idle)
         if let stopError { throw stopError }
@@ -965,7 +1096,11 @@ final class FakeTranscriptionUseCase: TranscriptionUseCase, @unchecked Sendable 
     private let liveTextSubject = CurrentValueSubject<String, Never>("")
     private let finalResultSubject = PassthroughSubject<TranscriptionResult, Error>()
     private let finalCancellations = Mutex(0)
+    private let commitCalls = Mutex(0)
+    private let events: TestEventRecorder?
     private var _currentLanguage = Locale(identifier: "zh-Hans")
+
+    init(events: TestEventRecorder? = nil) { self.events = events }
 
     var liveTextPublisher: AnyPublisher<String, Never> { liveTextSubject.eraseToAnyPublisher() }
     var finalResultPublisher: AnyPublisher<TranscriptionResult, Error> {
@@ -974,11 +1109,15 @@ final class FakeTranscriptionUseCase: TranscriptionUseCase, @unchecked Sendable 
         }).eraseToAnyPublisher()
     }
     var finalCancellationCount: Int { finalCancellations.withLock { $0 } }
+    var commitCallCount: Int { commitCalls.withLock { $0 } }
     var currentLanguage: Locale { _currentLanguage }
     var supportedLanguages: [Locale] { [_currentLanguage] }
 
     func setLanguage(_ locale: Locale) { _currentLanguage = locale }
-    func commitCurrentTranscription() async throws {}
+    func commitCurrentTranscription() async throws {
+        commitCalls.withLock { $0 += 1 }
+        events?.append("transcription.commit")
+    }
     func clearLiveText() { liveTextSubject.send("") }
 
     // MARK: - Snapshot
@@ -1003,17 +1142,21 @@ final class FakeTranscriptionUseCase: TranscriptionUseCase, @unchecked Sendable 
 final class FakeRefinementUseCase: RefinementUseCase, @unchecked Sendable {
     private let stateSubject = CurrentValueSubject<RefinementState, Never>(.idle)
     private let streamedChunks: [String]
+    private let events: TestEventRecorder?
+    private let refinementCalls = Mutex(0)
 
-    init(streamedChunks: [String] = []) {
+    init(streamedChunks: [String] = [], events: TestEventRecorder? = nil) {
         self.streamedChunks = streamedChunks
+        self.events = events
     }
 
     var state: RefinementState { stateSubject.value }
     var statePublisher: AnyPublisher<RefinementState, Never> { stateSubject.eraseToAnyPublisher() }
     var isConfigured: Bool { true }
+    var refinementCallCount: Int { refinementCalls.withLock { $0 } }
 
-    func refine(customPrompt: String?) async throws {}
-    func refineSelection(range: NSRange, customPrompt: String?) async throws {}
+    func refine(customPrompt: String?) async throws { recordRefinement() }
+    func refineSelection(range: NSRange, customPrompt: String?) async throws { recordRefinement() }
     func refineStreaming(customPrompt: String?) -> AsyncThrowingStream<RefinementEvent, Error> {
         refineStreaming(customPrompt: customPrompt, transcriptionMetadata: nil)
     }
@@ -1022,6 +1165,7 @@ final class FakeRefinementUseCase: RefinementUseCase, @unchecked Sendable {
         customPrompt: String?,
         transcriptionMetadata: TranscriptionMetadata?
     ) -> AsyncThrowingStream<RefinementEvent, Error> {
+        recordRefinement()
         _ = customPrompt
         _ = transcriptionMetadata
         return AsyncThrowingStream { continuation in
@@ -1031,9 +1175,13 @@ final class FakeRefinementUseCase: RefinementUseCase, @unchecked Sendable {
             continuation.finish()
         }
     }
-    func cancel() { stateSubject.send(.idle) }
+    func cancel() {
+        events?.append("refinement.cancel")
+        stateSubject.send(.idle)
+    }
 
     func refineText(_ text: String, customPrompt: String?) -> AsyncThrowingStream<RefinementEvent, Error> {
+        recordRefinement()
         _ = text
         _ = customPrompt
         return AsyncThrowingStream { continuation in
@@ -1043,23 +1191,40 @@ final class FakeRefinementUseCase: RefinementUseCase, @unchecked Sendable {
             continuation.finish()
         }
     }
+
+    private func recordRefinement() {
+        refinementCalls.withLock { $0 += 1 }
+        events?.append("refinement.start")
+    }
 }
 
 final class FakeClipboardService: ClipboardService, @unchecked Sendable {
     private(set) var copiedText: String?
+    private(set) var copyCallCount = 0
     private let shouldPost: Bool
     private let beforePostHook: (@Sendable () -> Void)?
+    private let events: TestEventRecorder?
     private(set) var postedPasteCount = 0
     var hasText: Bool { false }
-    init(shouldPost: Bool = true, beforePostHook: (@Sendable () -> Void)? = nil) {
+    init(
+        shouldPost: Bool = true,
+        beforePostHook: (@Sendable () -> Void)? = nil,
+        events: TestEventRecorder? = nil
+    ) {
         self.shouldPost = shouldPost
         self.beforePostHook = beforePostHook
+        self.events = events
     }
-    func copy(_ text: String) { copiedText = text }
+    func copy(_ text: String) {
+        copiedText = text
+        copyCallCount += 1
+        events?.append("clipboard.copy")
+    }
     func paste() -> String? { nil }
     func clear() {}
     func simulatePaste() async throws { postedPasteCount += 1 }
     func simulatePaste(beforePost: (@MainActor @Sendable () async -> Bool)?) async throws -> Bool {
+        events?.append("clipboard.paste")
         beforePostHook?()
         guard await (beforePost?() ?? true), shouldPost else { return false }
         postedPasteCount += 1
@@ -1077,15 +1242,23 @@ private final class FakeAccessibilityService: AccessibilityService, @unchecked S
     }
     private let state: Mutex<State>
     private let observation = AsyncStream<FocusedContextSnapshot?>.makeStream()
+    private let observationStartedEvent = AsyncTestSignal()
+    private let events: TestEventRecorder?
 
-    init(application: FocusedApplicationIdentity, context: FocusedContextSnapshot? = nil) {
+    init(
+        application: FocusedApplicationIdentity,
+        context: FocusedContextSnapshot? = nil,
+        events: TestEventRecorder? = nil
+    ) {
         state = Mutex(State(application: application, context: context))
+        self.events = events
     }
 
     var permissionStatus: AccessibilityPermissionStatus { .authorized }
     var directSnapshotCallCount: Int { state.withLock { $0.directSnapshotCallCount } }
     var observationStarted: Bool { state.withLock { $0.observationStarted } }
     var observationDuration: Duration? { state.withLock { $0.observationDuration } }
+    func waitForObservationStart() async { await observationStartedEvent.wait() }
 
     func requestPermission() async -> Bool { true }
     func checkPermission() -> Bool { true }
@@ -1095,10 +1268,12 @@ private final class FakeAccessibilityService: AccessibilityService, @unchecked S
     func replaceSelectedTextInFocusedElement(_ text: String) async throws { _ = text }
     func focusedApplicationIdentity() -> FocusedApplicationIdentity? { state.withLock { $0.application } }
     func focusedContextSnapshot() async -> FocusedContextSnapshot? {
-        state.withLock {
+        let context = state.withLock {
             $0.directSnapshotCallCount += 1
             return $0.context
         }
+        events?.append("accessibility.snapshot")
+        return context
     }
     func setApplication(_ application: FocusedApplicationIdentity) {
         state.withLock { $0.application = application }
@@ -1111,6 +1286,8 @@ private final class FakeAccessibilityService: AccessibilityService, @unchecked S
             $0.observationStarted = true
             $0.observationDuration = duration
         }
+        events?.append("accessibility.observe")
+        observationStartedEvent.signal()
         return observation.stream
     }
     func emit(_ snapshot: FocusedContextSnapshot?) { observation.continuation.yield(snapshot) }
@@ -1118,12 +1295,14 @@ private final class FakeAccessibilityService: AccessibilityService, @unchecked S
 
 private actor FakeVoiceDictionaryUseCase: VoiceDictionaryUseCase {
     private var corrections: [(String, String)] = []
+    private let correctionEvent = AsyncTestSignal()
 
     func isLearningEnabled() async -> Bool { true }
     func setLearningEnabled(_ enabled: Bool) async { _ = enabled }
     func clearAll() async { corrections.removeAll() }
     func recordCorrection(source: String, replacement: String) async -> VoiceDictionaryEntry? {
         corrections.append((source, replacement))
+        correctionEvent.signal()
         return corrections.count >= 2
             ? VoiceDictionaryEntry(source: source, replacement: replacement, occurrences: corrections.count)
             : nil
@@ -1133,6 +1312,7 @@ private actor FakeVoiceDictionaryUseCase: VoiceDictionaryUseCase {
     func topMatches(in text: String) async -> [VoiceDictionaryEntry] { _ = text; return [] }
     func applyLocally(to text: String) async -> String { text }
     func correctionRecords() -> [(String, String)] { corrections }
+    func waitForCorrection() async { await correctionEvent.wait() }
 }
 
 private final class FakeMuteGuard: SystemAudioMuteGuarding, @unchecked Sendable {
@@ -1143,10 +1323,55 @@ private final class FakeMuteGuard: SystemAudioMuteGuarding, @unchecked Sendable 
     func restoreSynchronously() { events.append("restore-sync") }
 }
 
-private final class TestEventRecorder: Sendable {
+final class TestEventRecorder: Sendable {
     private let storage = Mutex<[String]>([])
     var values: [String] { storage.withLock { $0 } }
     func append(_ value: String) { storage.withLock { $0.append(value) } }
+    func clear() { storage.withLock { $0.removeAll() } }
+}
+
+private final class AsyncTestSignal: Sendable {
+    private let stream: AsyncStream<Void>
+    private let continuation: AsyncStream<Void>.Continuation
+
+    init() {
+        (stream, continuation) = AsyncStream.makeStream()
+    }
+
+    func signal() { continuation.yield(()) }
+
+    func wait() async {
+        var iterator = stream.makeAsyncIterator()
+        _ = await iterator.next()
+    }
+}
+
+private final class AsyncTestGate: Sendable {
+    private let entered = AsyncTestSignal()
+    private let resumed = AsyncTestSignal()
+    private let cancelled = AsyncTestSignal()
+    private let events: TestEventRecorder?
+    private let cancellationEvent: String?
+
+    init(events: TestEventRecorder? = nil, cancellationEvent: String? = nil) {
+        self.events = events
+        self.cancellationEvent = cancellationEvent
+    }
+
+    func suspend() async {
+        entered.signal()
+        await withTaskCancellationHandler {
+            await resumed.wait()
+        } onCancel: {
+            if let cancellationEvent { events?.append(cancellationEvent) }
+            cancelled.signal()
+            resumed.signal()
+        }
+    }
+
+    func waitUntilEntered() async { await entered.wait() }
+    func waitUntilCancelled() async { await cancelled.wait() }
+    func open() { resumed.signal() }
 }
 
 private final class FakeQuickRecordingDeadlineScheduler: QuickRecordingDeadlineScheduling, @unchecked Sendable {
@@ -1156,6 +1381,9 @@ private final class FakeQuickRecordingDeadlineScheduler: QuickRecordingDeadlineS
         var scheduledCount = 0
     }
     private let state = Mutex(State())
+    private let events: TestEventRecorder?
+
+    init(events: TestEventRecorder? = nil) { self.events = events }
 
     var scheduledCount: Int { state.withLock { $0.scheduledCount } }
 
@@ -1166,7 +1394,10 @@ private final class FakeQuickRecordingDeadlineScheduler: QuickRecordingDeadlineS
             $0.cancelled = false
             $0.scheduledCount += 1
         }
-        return Job { [weak self] in self?.state.withLock { $0.cancelled = true } }
+        return Job { [weak self] in
+            self?.state.withLock { $0.cancelled = true }
+            self?.events?.append("deadline.cancel")
+        }
     }
 
     func fire() {
@@ -1177,6 +1408,7 @@ private final class FakeQuickRecordingDeadlineScheduler: QuickRecordingDeadlineS
             value.cancelled = true
             return action
         }
+        if action != nil { events?.append("deadline.fire") }
         action?()
     }
 
@@ -1193,12 +1425,13 @@ private final class HangingRefinementUseCase: RefinementUseCase, @unchecked Send
         var cancelCount = 0
     }
     private let storage = Mutex(State())
-    let started = XCTestExpectation(description: "Refinement stream started")
+    private let started = AsyncTestSignal()
 
     var state: RefinementState { .idle }
     var statePublisher: AnyPublisher<RefinementState, Never> { Just(.idle).eraseToAnyPublisher() }
     var isConfigured: Bool { true }
     var cancelCount: Int { storage.withLock { $0.cancelCount } }
+    func waitUntilStarted() async { await started.wait() }
     func refine(customPrompt: String?) async throws { _ = customPrompt }
     func refineSelection(range: NSRange, customPrompt: String?) async throws { _ = range; _ = customPrompt }
     func refineStreaming(customPrompt: String?) -> AsyncThrowingStream<RefinementEvent, Error> {
@@ -1209,7 +1442,7 @@ private final class HangingRefinementUseCase: RefinementUseCase, @unchecked Send
         _ = transcriptionMetadata
         return AsyncThrowingStream { continuation in
             storage.withLock { $0.continuation = continuation }
-            started.fulfill()
+            started.signal()
         }
     }
     func refineText(_ text: String, customPrompt: String?) -> AsyncThrowingStream<RefinementEvent, Error> {
@@ -1229,6 +1462,7 @@ private final class HangingRefinementUseCase: RefinementUseCase, @unchecked Send
 /// 测试仅从 MainActor 发送；unchecked 仅桥接 Combine subject 的 Sendable 缺失。
 final class FakeQuickStreamingCoordinator: StreamingInputCoordinator, @unchecked Sendable {
     private let subject = CurrentValueSubject<String, Never>("")
+    private let events: TestEventRecorder?
     private struct State {
         var isStreaming = false
         var cancelCallCount = 0
@@ -1236,6 +1470,7 @@ final class FakeQuickStreamingCoordinator: StreamingInputCoordinator, @unchecked
         var onStop: (@Sendable () async -> Void)?
     }
     private let state = Mutex(State())
+    init(events: TestEventRecorder? = nil) { self.events = events }
     var onStart: (@Sendable () async -> Void)? {
         get { state.withLock { $0.onStart } }
         set { state.withLock { $0.onStart = newValue } }
@@ -1257,6 +1492,9 @@ final class FakeQuickStreamingCoordinator: StreamingInputCoordinator, @unchecked
         await onStop?()
         state.withLock { $0.isStreaming = false }
     }
-    func cancel() { state.withLock { $0.isStreaming = false; $0.cancelCallCount += 1 } }
+    func cancel() {
+        state.withLock { $0.isStreaming = false; $0.cancelCallCount += 1 }
+        events?.append("stream.cancel")
+    }
 }
 #endif
