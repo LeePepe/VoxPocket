@@ -61,6 +61,7 @@ let package = Package(
                 .product(name: "CoreModels", package: "VoxDomain"),
                 .product(name: "PlatformAdapters", package: "VoxInfrastructure"),
                 .product(name: "Preferences", package: "VoxInfrastructure"),
+                .product(name: "Persistence", package: "VoxInfrastructure"),
                 .product(name: "VoxLLM", package: "VoxKit"),
                 .product(name: "VoxRefine", package: "VoxKit"),
                 .product(name: "VoxSpeech", package: "VoxKit"),

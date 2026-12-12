@@ -545,6 +545,10 @@ public final class QuickRecordingViewModel: ObservableObject {
                         ]
                     )
                     await self.completeWithText(outputText)
+                } else if !self.rawTranscription.isEmpty {
+                    let matches = await self.dictionaryUseCase?.topMatches(in: self.rawTranscription) ?? []
+                    let locallyCorrectedRaw = self.applyDictionaryMatches(self.rawTranscription, matches: matches)
+                    await self.completeWithText(self.ensureSentenceTerminator(locallyCorrectedRaw))
                 }
             } catch {
                 if !Task.isCancelled {
@@ -570,6 +574,7 @@ public final class QuickRecordingViewModel: ObservableObject {
             let source = match.source
             let replacement = match.replacement
             let wordLike = source.allSatisfy { $0.isLetter || $0.isNumber }
+                && !source.unicodeScalars.contains { $0.value >= 0x3400 && $0.value <= 0x9FFF }
             var searchOffset = 0
             while searchOffset < result.count,
                   let range = result.range(of: source, options: [.caseInsensitive], range: result.index(result.startIndex, offsetBy: searchOffset)..<result.endIndex, locale: nil) {
