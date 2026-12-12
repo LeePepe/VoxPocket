@@ -255,11 +255,12 @@ private extension DefaultStreamingInputCoordinator {
         for match in matches {
             let source = match.source
             let replacement = match.replacement
+            let wordLike = source.allSatisfy { $0.isLetter || $0.isNumber }
             var searchOffset = 0
             while searchOffset < result.count,
                   let range = result.range(of: source, options: [.caseInsensitive], range: result.index(result.startIndex, offsetBy: searchOffset)..<result.endIndex, locale: nil) {
                 let lowerOffset = result.distance(from: result.startIndex, to: range.lowerBound)
-                if source.count == 1,
+                if wordLike,
                    (range.lowerBound != result.startIndex && result[result.index(before: range.lowerBound)].isLetter)
                     || (range.upperBound != result.endIndex && result[range.upperBound].isLetter) {
                     searchOffset = lowerOffset + source.count
