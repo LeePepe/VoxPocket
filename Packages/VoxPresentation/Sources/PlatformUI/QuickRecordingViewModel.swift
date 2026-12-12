@@ -503,11 +503,8 @@ public final class QuickRecordingViewModel: ObservableObject {
             confidence: nil,
             locale: transcriptionUseCase.currentLanguage
         )
-        let dictionaryMatches = await dictionaryUseCase?.topMatches(in: rawTranscription) ?? []
-        let prompt = dictionaryMatches.isEmpty ? nil : "Apply only these local learned corrections when unambiguous: " +
-            dictionaryMatches.map { "\($0.source)=>\($0.replacement)" }.joined(separator: "; ")
         let stream = refinementUseCase.refineStreaming(
-            customPrompt: prompt,
+            customPrompt: nil,
             transcriptionMetadata: metadata
         )
 
@@ -609,7 +606,8 @@ public final class QuickRecordingViewModel: ObservableObject {
 
         clipboardService.copy(text)
 
-        let canPaste = frontmostApplication == nil || accessibilityService?.focusedApplicationIdentity() == frontmostApplication
+        let canPaste = frontmostApplication != nil
+            && accessibilityService?.focusedApplicationIdentity() == frontmostApplication
         guard canPaste else {
             isProcessing = false
             await muteGuard?.restore()
@@ -619,7 +617,8 @@ public final class QuickRecordingViewModel: ObservableObject {
 
         let correctionSnapshot = await accessibilityService?.focusedContextSnapshot()
         do {
-            guard frontmostApplication == nil || accessibilityService?.focusedApplicationIdentity() == frontmostApplication else {
+            guard frontmostApplication != nil,
+                  accessibilityService?.focusedApplicationIdentity() == frontmostApplication else {
                 isProcessing = false
                 await muteGuard?.restore()
                 onComplete?(text)

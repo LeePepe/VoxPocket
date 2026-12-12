@@ -2,6 +2,7 @@ import Foundation
 import Combine
 import Synchronization
 import LokiKit
+import Persistence
 
 /// 流式输入协调器默认实现
 ///
@@ -215,10 +216,12 @@ private extension DefaultStreamingInputCoordinator {
         guard state.withLock({ $0.currentGeneration }) == generation,
               !Task.isCancelled else { return }
         var refinedText = ""
+        let localMatches = await dictionaryUseCase?.topMatches(in: snapshot) ?? []
+        let locallyAppliedSnapshot = applyLocalMatches(snapshot, matches: localMatches)
         guard state.withLock({ $0.currentGeneration }) == generation, !Task.isCancelled else { return }
         do {
-            // Dictionary values remain local; remote refinement receives no dictionary prompt.
-            for try await event in refinementUseCase.refineText(snapshot, customPrompt: nil) {
+            // Learned values are applied locally; remote refinement receives no dictionary text.
+            for try await event in refinementUseCase.refineText(locallyAppliedSnapshot, customPrompt: nil) {
                 guard state.withLock({ $0.currentGeneration }) == generation,
                       !Task.isCancelled else { return }
                 if case .chunk(let text) = event {
@@ -244,6 +247,12 @@ private extension DefaultStreamingInputCoordinator {
             if !Task.isCancelled {
                 logger.error("refineText stream error (gen=\(generation)): \(error.localizedDescription)")
             }
+        }
+    }
+
+    func applyLocalMatches(_ text: String, matches: [VoiceDictionaryEntry]) -> String {
+        matches.reduce(text) { result, match in
+            result.replacingOccurrences(of: match.source, with: match.replacement)
         }
     }
 
