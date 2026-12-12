@@ -138,6 +138,8 @@ extension DefaultStreamingInputCoordinator: StreamingInputCoordinator {
             finished = await waitForRefinement(completion)
         }
 
+        let timeoutSnapshot = state.withLock { $0.currentSnapshotText }
+        let timeoutMatches = await dictionaryUseCase?.topMatches(in: timeoutSnapshot) ?? []
         let (finalText, shouldCancel) = state.withLock { s in
             let hasLatestRefinement = finished && !s.lastRefinedText.isEmpty
                 && s.lastRefinedSnapshotText == s.currentSnapshotText
@@ -147,7 +149,8 @@ extension DefaultStreamingInputCoordinator: StreamingInputCoordinator {
             }
             s.currentTask = nil
             s.currentTaskCompletion = nil
-            return (hasLatestRefinement ? s.lastRefinedText : s.currentSnapshotText,
+            let raw = hasLatestRefinement ? s.lastRefinedText : s.currentSnapshotText
+            return (hasLatestRefinement ? raw : applyLocalMatches(raw, matches: timeoutMatches),
                     !hasLatestRefinement && !s.currentSnapshotText.isEmpty)
         }
         if shouldCancel { refinementUseCase.cancel() }
