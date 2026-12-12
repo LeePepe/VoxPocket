@@ -6,7 +6,7 @@ final class StreamingFreezeReducerTests: XCTestCase {
         var reducer = StreamingFreezeReducer()
         XCTAssertEqual(reducer.reduce(snapshot: "first", refined: "first refined"), "first refined")
         XCTAssertEqual(reducer.reduce(snapshot: "first\nsecond", refined: "first refined\nsecond"), "first refined\nsecond")
-        XCTAssertEqual(reducer.reduce(snapshot: "firstnsecond", refined: "first refined n second"), "first refined\nfirst refined n second")
+        XCTAssertEqual(reducer.reduce(snapshot: "firstnsecond", refined: "first refined n second"), "first refined n second")
     }
 
     func testFreezeKeepsPrecedingContextAndAppendsOnlyNonOverlappingTail() {

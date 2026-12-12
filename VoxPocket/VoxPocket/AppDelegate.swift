@@ -199,7 +199,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
 
         // 注销所有快捷键
         hotkeyService?.unregisterAll()
-        Task { await serviceContainer?.systemAudioMuteGuard.restore() }
+        serviceContainer?.systemAudioMuteGuard.restoreSynchronously()
     }
 
     public func applicationWillResignActive(_ notification: Notification) {

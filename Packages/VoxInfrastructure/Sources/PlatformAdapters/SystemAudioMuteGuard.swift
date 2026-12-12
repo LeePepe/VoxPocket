@@ -4,6 +4,7 @@ import Synchronization
 public protocol SystemAudioMuteGuarding: AnyObject, Sendable {
     func muteAfterCueCompletion() async
     func restore() async
+    func restoreSynchronously()
 }
 
 #if os(macOS)
@@ -41,7 +42,15 @@ public final class SystemAudioMuteGuard: SystemAudioMuteGuarding, @unchecked Sen
         _ = setMute(device, muted: true)
     }
 
+    public func restoreSynchronously() {
+        restoreStateAndMuteIfOwned()
+    }
+
     public func restore() async {
+        restoreStateAndMuteIfOwned()
+    }
+
+    private func restoreStateAndMuteIfOwned() {
         let snapshot = state.withLock { value -> (deviceID: AudioDeviceID, wasMuted: Bool, userChanged: Bool)? in
             let snapshot = value.saved.map { ($0.deviceID, $0.wasMuted, value.userChangedMute) }
             value.saved = nil
@@ -129,5 +138,6 @@ public final class SystemAudioMuteGuard: SystemAudioMuteGuarding, @unchecked Sen
     private init() {}
     public func muteAfterCueCompletion() async {}
     public func restore() async {}
+    public func restoreSynchronously() {}
 }
 #endif
