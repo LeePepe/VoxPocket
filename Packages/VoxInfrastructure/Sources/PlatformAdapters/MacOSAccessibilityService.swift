@@ -168,7 +168,8 @@ public final class MacOSAccessibilityService: AccessibilityService, @unchecked S
     public func focusedContextSnapshot() async -> FocusedContextSnapshot? {
         guard AXIsProcessTrusted(), let application = focusedApplicationIdentity() else { return nil }
         guard let element = try? getFocusedTextElement() else { return nil }
-        guard !isSecure(element), let selectedRange = copyRange(element, attribute: kAXSelectedTextRangeAttribute as CFString) else { return nil }
+        guard !isSecure(element), let rawSelectedRange = copyRange(element, attribute: kAXSelectedTextRangeAttribute as CFString) else { return nil }
+        let selectedRange = CFRange(location: rawSelectedRange.location, length: min(rawSelectedRange.length, 1200))
         let selected = copyParameterizedString(element, range: selectedRange) ?? ""
         let prefixRange = CFRange(location: max(0, selectedRange.location - 200), length: min(200, selectedRange.location))
         let suffixStart = selectedRange.location + selectedRange.length

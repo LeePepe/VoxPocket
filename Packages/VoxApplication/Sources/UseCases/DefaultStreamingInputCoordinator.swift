@@ -251,9 +251,16 @@ private extension DefaultStreamingInputCoordinator {
     }
 
     func applyLocalMatches(_ text: String, matches: [VoiceDictionaryEntry]) -> String {
-        matches.reduce(text) { result, match in
-            result.replacingOccurrences(of: match.source, with: match.replacement)
+        var result = text
+        for match in matches {
+            let source = match.source
+            let replacement = match.replacement
+            let ranges = result.ranges(of: source).reversed()
+            for range in ranges {
+                result.replaceSubrange(range, with: replacement)
+            }
         }
+        return result
     }
 
     func waitForRefinement(_ completion: AsyncStream<Void>) async -> Bool {
