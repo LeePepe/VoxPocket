@@ -503,8 +503,11 @@ public final class QuickRecordingViewModel: ObservableObject {
             confidence: nil,
             locale: transcriptionUseCase.currentLanguage
         )
+        let dictionaryMatches = await dictionaryUseCase?.topMatches(in: rawTranscription) ?? []
+        let prompt = dictionaryMatches.isEmpty ? nil : "Apply only these local learned corrections when unambiguous: " +
+            dictionaryMatches.map { "\($0.source)=>\($0.replacement)" }.joined(separator: "; ")
         let stream = refinementUseCase.refineStreaming(
-            customPrompt: nil,
+            customPrompt: prompt,
             transcriptionMetadata: metadata
         )
 

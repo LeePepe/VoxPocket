@@ -43,7 +43,7 @@ public actor VoiceDictionaryStore: VoiceDictionaryRepository {
     private var suppressed: Set<String> = []
 
     public init(fileURL: URL? = nil) {
-        self.fileURL = fileURL ?? Self.defaultURL()
+        self.fileURL = fileURL
     }
 
     public func entries() async -> [VoiceDictionaryEntry] {

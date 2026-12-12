@@ -14,15 +14,15 @@ import CoreAudio
 // SAFETY: All mutable session state is protected by the Synchronization Mutex; CoreAudio operations are idempotent and failure is best effort.
 public final class SystemAudioMuteGuard: SystemAudioMuteGuarding, @unchecked Sendable {
     public static let shared = SystemAudioMuteGuard()
-    private struct State: Sendable {
+    private struct State: @unchecked Sendable {
         var saved: (deviceID: AudioDeviceID, wasMuted: Bool)?
         var forcedDevice: AudioDeviceID?
         var forcedMute: Bool?
         var userChangedMute = false
+        var listener: AudioObjectPropertyListenerBlock?
+        var listenerDevice: AudioDeviceID?
     }
-    private let state = Mutex(State(saved: nil, forcedDevice: nil, forcedMute: nil, userChangedMute: false))
-    private var muteListener: AudioObjectPropertyListenerBlock?
-    private var muteListenerDevice: AudioDeviceID?
+    private let state = Mutex(State(saved: nil, forcedDevice: nil, forcedMute: nil, userChangedMute: false, listener: nil, listenerDevice: nil))
 
     private init() {}
 
@@ -78,20 +78,27 @@ public final class SystemAudioMuteGuard: SystemAudioMuteGuarding, @unchecked Sen
             self.state.withLock { $0.userChangedMute = true }
         }
         guard AudioObjectAddPropertyListenerBlock(device, &address, nil, listener) == noErr else { return }
-        muteListener = listener
-        muteListenerDevice = device
+        state.withLock {
+            $0.listener = listener
+            $0.listenerDevice = device
+        }
     }
 
     private func removeMuteListener() {
-        guard let device = muteListenerDevice, let listener = muteListener else { return }
+        let handles = state.withLock { value -> (AudioDeviceID, AudioObjectPropertyListenerBlock)? in
+            guard let device = value.listenerDevice, let listener = value.listener else { return nil }
+            value.listener = nil
+            value.listenerDevice = nil
+            return (device, listener)
+        }
+        guard let (device, listener) = handles else { return }
         var address = AudioObjectPropertyAddress(
             mSelector: kAudioDevicePropertyMute,
             mScope: kAudioDevicePropertyScopeOutput,
             mElement: kAudioObjectPropertyElementMain
         )
         _ = AudioObjectRemovePropertyListenerBlock(device, &address, nil, listener)
-        muteListener = nil
-        muteListenerDevice = nil
+        // Listener handles are cleared under the state mutex before removal.
     }
 
     private func defaultOutputDevice() -> AudioDeviceID? {
