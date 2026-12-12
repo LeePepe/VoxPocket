@@ -32,7 +32,8 @@ public struct MacOSSettingsView: View {
         providerSettings: LLMProviderSettingsViewModel = LLMProviderSettingsViewModel(),
         shortcuts: ShortcutsViewModel = ShortcutsViewModel(),
         productTelemetry: ProductTelemetrySettingsViewModel = ProductTelemetrySettingsViewModel(),
-        localModelLoadingStatus: LocalModelLoadingStatus? = nil
+        localModelLoadingStatus: LocalModelLoadingStatus? = nil,
+        dictionaryUseCase: (any VoiceDictionaryUseCase)? = nil
     ) {
         _providerSettings = StateObject(wrappedValue: providerSettings)
         _shortcuts = StateObject(wrappedValue: shortcuts)
@@ -41,6 +42,9 @@ public struct MacOSSettingsView: View {
         loadProviderSettings = nil
         loadShortcuts = nil
         self.localModelLoadingStatus = localModelLoadingStatus
+        _dictionaryStore = State(initialValue: dictionaryUseCase ?? DefaultVoiceDictionaryUseCase(
+            store: .shared, preferences: UserDefaultsPreferencesStore.shared
+        ))
     }
 
     init(providerSettings: LLMProviderSettingsViewModel, shortcuts: ShortcutsViewModel,

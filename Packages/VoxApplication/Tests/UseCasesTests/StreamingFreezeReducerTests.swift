@@ -15,7 +15,7 @@ final class StreamingFreezeReducerTests: XCTestCase {
         _ = reducer.reduce(snapshot: first, refined: first)
         let refined = first + " next sentence"
         let output = reducer.reduce(snapshot: first + "\n", refined: refined)
-        XCTAssertTrue(output.hasPrefix(String(first.suffix(240))))
+        XCTAssertTrue(output.hasPrefix(first))
         XCTAssertEqual(output.components(separatedBy: " next sentence").count - 1, 1)
     }
 }

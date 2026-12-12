@@ -1,12 +1,14 @@
 import Foundation
 
 struct StreamingFreezeReducer: Sendable {
-    private(set) var frozenPrefix = ""
+    private(set) var frozenOutput = ""
+    private(set) var overlapContext = ""
     private(set) var lastSnapshot = ""
     private(set) var pendingDelta = ""
 
     mutating func reset() {
-        frozenPrefix = ""
+        frozenOutput = ""
+        overlapContext = ""
         lastSnapshot = ""
         pendingDelta = ""
     }
@@ -23,11 +25,21 @@ struct StreamingFreezeReducer: Sendable {
         let boundary = characters.lastIndex(where: { "。！？.!?\n".contains($0) })
         let preceding = boundary.map { String(characters[...$0]) } ?? String(refined.dropLast(min(600, refined.count)))
         let liveSuffix = boundary.map { String(characters.dropFirst($0 + 1)) } ?? String(refined.suffix(600))
-        let boundedContext = String(preceding.suffix(240))
-        let overlap = commonOverlap(left: frozenPrefix, right: boundedContext)
-        frozenPrefix += String(boundedContext.dropFirst(overlap.count))
+        appendFinalized(preceding)
         pendingDelta = ""
-        return frozenPrefix + liveSuffix
+        return frozenOutput + liveSuffix
+    }
+
+    private mutating func appendFinalized(_ preceding: String) {
+        if frozenOutput.isEmpty {
+            frozenOutput = preceding
+        } else if preceding.hasPrefix(frozenOutput) {
+            frozenOutput += String(preceding.dropFirst(frozenOutput.count))
+        } else {
+            let overlap = commonOverlap(left: overlapContext, right: String(preceding.prefix(240)))
+            frozenOutput += String(preceding.dropFirst(overlap.count))
+        }
+        overlapContext = String(frozenOutput.suffix(240))
     }
 
     private func commonOverlap(left: String, right: String) -> String {
