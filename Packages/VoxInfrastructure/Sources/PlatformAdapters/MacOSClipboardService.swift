@@ -45,6 +45,10 @@ public final class MacOSClipboardService: ClipboardService, @unchecked Sendable 
     }
 
     public func simulatePaste() async throws {
+        try await simulatePaste(beforePost: nil)
+    }
+
+    public func simulatePaste(beforePost: (@MainActor @Sendable () -> Bool)?) async throws {
         logger.debug("Simulating paste keyboard shortcut")
 
         let env = ProcessInfo.processInfo.environment
@@ -100,6 +104,7 @@ public final class MacOSClipboardService: ClipboardService, @unchecked Sendable 
         // 不可在此使用 Task.sleep：若外层 Task 被取消（如窗口关闭），
         // sleep 会抛出 CancellationError，导致 cmdDown 已发出但 cmdUp 未发出，
         // 造成 Command 键卡住，后续所有按键都触发快捷键。
+        guard await MainActor.run(body: { beforePost?() ?? true }) else { return }
         let tapLocation = CGEventTapLocation.cghidEventTap
         cmdDown.post(tap: tapLocation)
         vDown.post(tap: tapLocation)

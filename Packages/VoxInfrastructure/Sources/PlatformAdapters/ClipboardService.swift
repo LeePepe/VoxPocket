@@ -18,11 +18,9 @@ public protocol ClipboardService: AnyObject, Sendable {
     /// 清空剪贴板
     func clear()
 
-    /// 模拟粘贴操作
-    ///
-    /// 将当前剪贴板内容粘贴到聚焦的输入框。
-    ///
-    /// - Throws: `VoxError.textInjectionFailed` 如果操作失败
+    /// Waits for modifier keys, then invokes the paste event hook immediately before posting.
+    func simulatePaste(beforePost: (@MainActor @Sendable () -> Bool)?) async throws
+
     func simulatePaste() async throws
 
     /// 剪贴板是否包含文本
