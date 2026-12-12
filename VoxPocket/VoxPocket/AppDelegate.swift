@@ -439,7 +439,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         quickRecordStartCount += 1
         logger.log(.debug, "Quick record start triggered", context: ["call_count": quickRecordStartCount])
         guard claimQuickRecording() else { return }
-        let pressTimeApplication = pendingPressTimeApplication ?? serviceContainer?.accessibilityService.focusedApplicationIdentity()
+        let pressTimeApplication = pendingPressTimeApplication
         pendingPressTimeApplication = nil
         showQuickRecordingWindow()
         guard let viewModel = currentQuickRecordingViewModel() else {
