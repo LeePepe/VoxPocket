@@ -545,7 +545,7 @@ public final class QuickRecordingViewModel: ObservableObject {
                         ]
                     )
                     await self.completeWithText(outputText)
-                } else if !self.rawTranscription.isEmpty {
+                } else if !self.rawTranscription.isEmpty && !Task.isCancelled {
                     let matches = await self.dictionaryUseCase?.topMatches(in: self.rawTranscription) ?? []
                     let locallyCorrectedRaw = self.applyDictionaryMatches(self.rawTranscription, matches: matches)
                     self.isProcessing = false
@@ -581,15 +581,25 @@ public final class QuickRecordingViewModel: ObservableObject {
             let source = match.source
             let wordLike = source.allSatisfy { $0.isLetter || $0.isNumber }
                 && !source.unicodeScalars.contains { $0.value >= 0x3400 && $0.value <= 0x9FFF }
-            guard let range = original.range(of: source, options: [.caseInsensitive]) else { continue }
-            let lower = original.distance(from: original.startIndex, to: range.lowerBound)
-            let upper = original.distance(from: original.startIndex, to: range.upperBound)
-            let prefix = lower > 0 ? original[original.index(original.startIndex, offsetBy: lower - 1)] : nil
-            let suffix = upper < original.count ? original[original.index(original.startIndex, offsetBy: upper)] : nil
-            guard !wordLike || !((prefix?.isLetter == true || prefix?.isNumber == true) || (suffix?.isLetter == true || suffix?.isNumber == true)) else { continue }
-            replacements.append((lower, upper, match.replacement))
+            var searchOffset = 0
+            while searchOffset < original.count,
+                  let range = original.range(of: source, options: [.caseInsensitive], range: original.index(original.startIndex, offsetBy: searchOffset)..<original.endIndex, locale: nil) {
+                let lower = original.distance(from: original.startIndex, to: range.lowerBound)
+                let upper = original.distance(from: original.startIndex, to: range.upperBound)
+                let prefix = lower > 0 ? original[original.index(original.startIndex, offsetBy: lower - 1)] : nil
+                let suffix = upper < original.count ? original[original.index(original.startIndex, offsetBy: upper)] : nil
+                if !wordLike || !((prefix?.isLetter == true || prefix?.isNumber == true) || (suffix?.isLetter == true || suffix?.isNumber == true)) {
+                    replacements.append((lower, upper, match.replacement))
+                }
+                searchOffset = upper
+            }
         }
-        for (lower, upper, replacement) in replacements.sorted(by: { $0.0 > $1.0 }) {
+        var accepted: [(Int, Int, String)] = []
+        for replacement in replacements.sorted(by: { $0.0 < $1.0 }) {
+            guard accepted.last?.1 ?? -1 <= replacement.0 else { continue }
+            accepted.append(replacement)
+        }
+        for (lower, upper, replacement) in accepted.reversed() {
             let start = original.index(original.startIndex, offsetBy: lower)
             let end = original.index(original.startIndex, offsetBy: upper)
             result.replaceSubrange(start..<end, with: replacement)
