@@ -11,7 +11,8 @@ struct SettingsView: View {
     var body: some View {
         MacOSSettingsView(providerSettings: LLMProviderSettingsViewModel(
             availability: StageModelRouting.availability(environment: LLMAppConfig.runtimeEnvironment)
-        ), localModelLoadingStatus: localModelLoadingStatus)
+        ), localModelLoadingStatus: localModelLoadingStatus,
+        dictionaryUseCase: ServiceContainer.shared.voiceDictionaryUseCase)
             .onAppear {
                 ServiceContainer.shared.recordProductAction(.settingsOpened)
             }

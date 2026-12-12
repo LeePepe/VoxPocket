@@ -218,6 +218,7 @@ private extension DefaultStreamingInputCoordinator {
         let dictionaryMatches = await dictionaryUseCase?.topMatches(in: snapshot) ?? []
         let customPrompt = dictionaryMatches.isEmpty ? nil : "Apply only these local learned corrections when unambiguous: " +
             dictionaryMatches.map { "\($0.source)=>\($0.replacement)" }.joined(separator: "; ")
+        guard state.withLock({ $0.currentGeneration }) == generation, !Task.isCancelled else { return }
         do {
             for try await event in refinementUseCase.refineText(snapshot, customPrompt: customPrompt) {
                 guard state.withLock({ $0.currentGeneration }) == generation,
