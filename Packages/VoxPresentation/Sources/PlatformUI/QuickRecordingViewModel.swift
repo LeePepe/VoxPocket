@@ -32,6 +32,7 @@ public final class QuickRecordingViewModel: ObservableObject {
     private let dictionaryUseCase: (any VoiceDictionaryUseCase)?
     private let muteGuard: (any SystemAudioMuteGuarding)?
     private var frontmostApplication: FocusedApplicationIdentity?
+    private let requiresFocusedApplicationValidation: Bool
 
     private var cancellables = Set<AnyCancellable>()
     private var streamingTask: Task<Void, Never>?
@@ -151,6 +152,7 @@ public final class QuickRecordingViewModel: ObservableObject {
         self.dictionaryUseCase = dictionaryUseCase
         self.muteGuard = muteGuard
         self.frontmostApplication = frontmostApplication
+        self.requiresFocusedApplicationValidation = accessibilityService != nil
 
         bindUseCases()
     }
@@ -655,8 +657,8 @@ public final class QuickRecordingViewModel: ObservableObject {
 
         clipboardService.copy(text)
 
-        let canPaste = frontmostApplication != nil
-            && accessibilityService?.focusedApplicationIdentity() == frontmostApplication
+        let canPaste = !requiresFocusedApplicationValidation || (frontmostApplication != nil
+            && accessibilityService?.focusedApplicationIdentity() == frontmostApplication)
         guard canPaste else {
             isProcessing = false
             await muteGuard?.restore()
@@ -669,6 +671,7 @@ public final class QuickRecordingViewModel: ObservableObject {
             let didPostPaste = try await clipboardService.simulatePaste(
                 beforePost: { @MainActor [weak self] in
                     guard let self else { return false }
+                    guard self.requiresFocusedApplicationValidation else { return true }
                     guard self.frontmostApplication != nil,
                           self.accessibilityService?.focusedApplicationIdentity() == self.frontmostApplication,
                           let expected = await self.accessibilityService?.focusedContextSnapshot() else {
