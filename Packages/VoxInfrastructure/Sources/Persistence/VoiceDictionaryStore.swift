@@ -29,6 +29,7 @@ public protocol VoiceDictionaryRepository: Sendable {
     func remove(id: UUID) async
     func suppress(source: String) async
     func isSuppressed(source: String) async -> Bool
+    func topMatches(in text: String, limit: Int) async -> [VoiceDictionaryEntry]
     func clear() async
 }
 

@@ -13,10 +13,10 @@ public protocol VoiceDictionaryUseCase: Sendable {
 }
 
 public actor DefaultVoiceDictionaryUseCase: VoiceDictionaryUseCase {
-    private let store: VoiceDictionaryStore
+    private let store: any VoiceDictionaryRepository
     private let preferences: any PreferencesStore
 
-    public init(store: VoiceDictionaryStore, preferences: any PreferencesStore) {
+    public init(store: any VoiceDictionaryRepository, preferences: any PreferencesStore) {
         self.store = store
         self.preferences = preferences
     }
@@ -42,6 +42,6 @@ public actor DefaultVoiceDictionaryUseCase: VoiceDictionaryUseCase {
     public func suppress(source: String) async { await store.suppress(source: source) }
     public func topMatches(in text: String) async -> [VoiceDictionaryEntry] {
         guard await isLearningEnabled() else { return [] }
-        return await store.topMatches(in: text)
+        return await store.topMatches(in: text, limit: 12)
     }
 }

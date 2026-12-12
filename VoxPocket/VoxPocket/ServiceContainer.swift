@@ -276,7 +276,7 @@ public final class ServiceContainer: ObservableObject {
             }; quickEditingUseCase = DefaultEditingUseCase()
         quickRecordingUseCase = DefaultRecordingUseCase(coordinator: quickTranscriber, telemetry: telemetryService); quickTranscriptionUseCase = DefaultTranscriptionUseCase(coordinator: quickTranscriber, editing: quickEditingUseCase, telemetry: telemetryService); quickRefinementUseCase = DefaultRefinementUseCase(runner: quickRefinementRunner, editing: quickEditingUseCase, telemetry: telemetryService)
         quickStreamingInputCoordinator = DefaultStreamingInputCoordinator(editing: quickEditingUseCase, transcription: quickTranscriptionUseCase, refinement: quickRefinementUseCase)
-        voiceDictionaryStore = VoiceDictionaryStore()
+        voiceDictionaryStore = VoiceDictionaryStore.shared
         voiceDictionaryUseCase = DefaultVoiceDictionaryUseCase(store: voiceDictionaryStore, preferences: preferencesStore)
         systemAudioMuteGuard = SystemAudioMuteGuard.shared
 #endif

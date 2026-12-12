@@ -23,7 +23,7 @@ public struct MacOSSettingsView: View {
     @State private var aiRunnerConfigSavedMessage: String?
     @State private var dictionaryLearningEnabled = true
     @State private var dictionaryStore: VoiceDictionaryUseCase = DefaultVoiceDictionaryUseCase(
-        store: .shared, preferences: UserDefaultsPreferencesStore.shared
+        store: VoiceDictionaryStore.shared, preferences: UserDefaultsPreferencesStore.shared
     )
     let localModelLoadingStatus: LocalModelLoadingStatus?
     enum Section: Hashable { case shortcuts, text, aiRunner, dictionary, privacy }
@@ -43,7 +43,7 @@ public struct MacOSSettingsView: View {
         loadShortcuts = nil
         self.localModelLoadingStatus = localModelLoadingStatus
         _dictionaryStore = State(initialValue: dictionaryUseCase ?? DefaultVoiceDictionaryUseCase(
-            store: .shared, preferences: UserDefaultsPreferencesStore.shared
+            store: VoiceDictionaryStore.shared, preferences: UserDefaultsPreferencesStore.shared
         ))
     }
 

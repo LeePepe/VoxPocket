@@ -19,7 +19,10 @@ struct StreamingFreezeReducer: Sendable {
         pendingDelta += delta
         lastSnapshot = snapshot
         let endsSentence = pendingDelta.contains { "。！？.!?\n".contains($0) }
-        guard endsSentence || pendingDelta.count >= 600 else { return refined }
+        guard endsSentence || pendingDelta.count >= 600 else {
+            let liveSuffix = String(refined.suffix(600))
+            return frozenOutput.isEmpty ? refined : frozenOutput + liveSuffix
+        }
 
         let characters = Array(refined)
         let boundary = characters.lastIndex(where: { "。！？.!?\n".contains($0) })

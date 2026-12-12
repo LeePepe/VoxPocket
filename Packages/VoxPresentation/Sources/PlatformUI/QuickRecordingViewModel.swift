@@ -618,13 +618,13 @@ public final class QuickRecordingViewModel: ObservableObject {
         let dictionaryMatches = dictionaryUseCase.map { useCase in
             Task { await useCase.topMatches(in: text) }
         }
+        _ = await dictionaryMatches?.value
         do {
             try await clipboardService.simulatePaste()
             if let dictionaryUseCase, let selected = correctionSnapshot?.selected,
                selected != text, !selected.isEmpty {
                 _ = await dictionaryUseCase.recordCorrection(source: selected, replacement: text)
             }
-            _ = await dictionaryMatches?.value
             logger.log(.debug, "Pasted refined text", context: [
                 "text_length": text.count,
                 "text_changed_from_raw": text != rawTranscription
