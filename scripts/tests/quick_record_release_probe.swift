@@ -9,6 +9,13 @@ struct FocusedApplicationIdentity: Equatable, Sendable {
     }
 }
 
+@MainActor
+final class MacOSAccessibilityService {
+    static let shared = MacOSAccessibilityService()
+    private init() {}
+    func focusedApplicationIdentity() -> FocusedApplicationIdentity? { nil }
+}
+
 // 生产 handlers、会话类型及事件目录原样注入；只替换设备、窗口与存储边界。
 @MainActor
 final class FakeAppDelegate {
