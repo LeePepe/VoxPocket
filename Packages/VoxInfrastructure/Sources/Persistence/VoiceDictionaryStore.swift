@@ -1,0 +1,137 @@
+import Foundation
+
+/// A single user-approved correction retained in the app sandbox.
+public struct VoiceDictionaryEntry: Codable, Equatable, Sendable, Identifiable {
+    public let id: UUID
+    public let source: String
+    public let replacement: String
+    public let occurrences: Int
+    public let updatedAt: Date
+
+    public init(
+        id: UUID = UUID(),
+        source: String,
+        replacement: String,
+        occurrences: Int = 1,
+        updatedAt: Date = Date()
+    ) {
+        self.id = id
+        self.source = source
+        self.replacement = replacement
+        self.occurrences = occurrences
+        self.updatedAt = updatedAt
+    }
+}
+
+public protocol VoiceDictionaryRepository: Sendable {
+    func entries() async -> [VoiceDictionaryEntry]
+    func recordCorrection(source: String, replacement: String) async -> VoiceDictionaryEntry
+    func remove(id: UUID) async
+    func suppress(source: String) async
+    func isSuppressed(source: String) async -> Bool
+    func clear() async
+}
+
+/// Small, actor-isolated JSON store. It never logs or emits dictionary contents.
+public actor VoiceDictionaryStore: VoiceDictionaryRepository {
+    public static let shared = VoiceDictionaryStore()
+
+    private let fileURL: URL?
+    private var loaded = false
+    private var values: [VoiceDictionaryEntry] = []
+    private var suppressed: Set<String> = []
+
+    public init(fileURL: URL? = nil) {
+        self.fileURL = fileURL ?? Self.defaultURL()
+    }
+
+    public func entries() async -> [VoiceDictionaryEntry] {
+        await loadIfNeeded()
+        return values.sorted { $0.updatedAt > $1.updatedAt }
+    }
+
+    public func recordCorrection(source: String, replacement: String) async -> VoiceDictionaryEntry {
+        await loadIfNeeded()
+        let normalizedSource = source.trimmingCharacters(in: .whitespacesAndNewlines)
+        let normalizedReplacement = replacement.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let index = values.firstIndex(where: { $0.source == normalizedSource && $0.replacement == normalizedReplacement }) {
+            let old = values[index]
+            let updated = VoiceDictionaryEntry(id: old.id, source: old.source, replacement: old.replacement,
+                                               occurrences: old.occurrences + 1, updatedAt: Date())
+            values[index] = updated
+            await persist()
+            return updated
+        }
+        let entry = VoiceDictionaryEntry(source: normalizedSource, replacement: normalizedReplacement)
+        values.append(entry)
+        await persist()
+        return entry
+    }
+
+    public func remove(id: UUID) async {
+        await loadIfNeeded()
+        values.removeAll { $0.id == id }
+        await persist()
+    }
+
+    public func suppress(source: String) async {
+        await loadIfNeeded()
+        suppressed.insert(source)
+        values.removeAll { $0.source == source }
+        await persist()
+    }
+
+    public func isSuppressed(source: String) async -> Bool {
+        await loadIfNeeded()
+        return suppressed.contains(source)
+    }
+
+    public func clear() async {
+        values.removeAll()
+        suppressed.removeAll()
+        loaded = true
+        await persist()
+    }
+
+    public func topMatches(in text: String, limit: Int = 12) async -> [VoiceDictionaryEntry] {
+        await loadIfNeeded()
+        let boundedLimit = max(0, min(limit, 12))
+        return values
+            .filter { text.localizedCaseInsensitiveContains($0.source) }
+            .sorted { ($0.source.count, $0.updatedAt) > ($1.source.count, $1.updatedAt) }
+            .prefix(boundedLimit)
+            .map { $0 }
+    }
+
+    private func loadIfNeeded() async {
+        guard !loaded else { return }
+        loaded = true
+        guard let fileURL, let data = try? Data(contentsOf: fileURL),
+              let payload = try? JSONDecoder().decode(Payload.self, from: data) else { return }
+        values = payload.entries
+        suppressed = Set(payload.suppressed)
+    }
+
+    private func persist() async {
+        guard let fileURL else { return }
+        do {
+            try FileManager.default.createDirectory(at: fileURL.deletingLastPathComponent(),
+                                                     withIntermediateDirectories: true)
+            let data = try JSONEncoder().encode(Payload(entries: values, suppressed: Array(suppressed).sorted()))
+            try data.write(to: fileURL, options: .atomic)
+        } catch {
+            // Dictionary learning is best-effort; recording must never fail because persistence is unavailable.
+        }
+    }
+
+    private struct Payload: Codable {
+        let entries: [VoiceDictionaryEntry]
+        let suppressed: [String]
+    }
+
+    private static func defaultURL() -> URL? {
+        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?
+            .appendingPathComponent("VoxPocket", isDirectory: true)
+            .appendingPathComponent("voice-dictionary.json", isDirectory: false)
+    }
+}

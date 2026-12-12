@@ -1,6 +1,30 @@
 import Foundation
 
 /// 辅助功能权限状态
+public struct FocusedApplicationIdentity: Equatable, Sendable {
+    public let bundleID: String
+    public let appName: String
+
+    public init(bundleID: String, appName: String) {
+        self.bundleID = bundleID
+        self.appName = appName
+    }
+}
+
+public struct FocusedContextSnapshot: Equatable, Sendable {
+    public let application: FocusedApplicationIdentity
+    public let prefix: String
+    public let selected: String
+    public let suffix: String
+
+    public init(application: FocusedApplicationIdentity, prefix: String, selected: String, suffix: String) {
+        self.application = application
+        self.prefix = prefix
+        self.selected = selected
+        self.suffix = suffix
+    }
+}
+
 public enum AccessibilityPermissionStatus: Sendable {
     /// 已授权
     case authorized
@@ -54,4 +78,10 @@ public protocol AccessibilityService: AnyObject, Sendable {
     /// - Parameter text: 替换文本
     /// - Throws: 权限或无聚焦元素错误
     func replaceSelectedTextInFocusedElement(_ text: String) async throws
+
+    /// Synchronously captures the press-time frontmost application identity.
+    func focusedApplicationIdentity() -> FocusedApplicationIdentity?
+
+    /// Captures only bounded non-secure focused context using parameterized ranges.
+    func focusedContextSnapshot() async -> FocusedContextSnapshot?
 }

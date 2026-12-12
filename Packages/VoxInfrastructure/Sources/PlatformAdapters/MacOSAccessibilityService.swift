@@ -7,6 +7,7 @@ import LokiKit
 /// macOS 辅助功能服务实现
 ///
 /// 使用 AXUIElement API 操作其他应用的 UI 元素。
+// SAFETY: AppKit/ApplicationServices calls are serialized by the main-actor caller; the service is immutable after construction.
 public final class MacOSAccessibilityService: AccessibilityService, @unchecked Sendable {
 
     // MARK: - 单例
@@ -158,7 +159,56 @@ public final class MacOSAccessibilityService: AccessibilityService, @unchecked S
         ])
     }
 
+    public func focusedApplicationIdentity() -> FocusedApplicationIdentity? {
+        guard let application = NSWorkspace.shared.frontmostApplication,
+              let bundleID = application.bundleIdentifier, !bundleID.isEmpty else { return nil }
+        return FocusedApplicationIdentity(bundleID: bundleID, appName: application.localizedName ?? bundleID)
+    }
+
+    public func focusedContextSnapshot() async -> FocusedContextSnapshot? {
+        guard AXIsProcessTrusted(), let application = focusedApplicationIdentity() else { return nil }
+        guard let element = try? getFocusedTextElement() else { return nil }
+        guard !isSecure(element), let selectedRange = copyRange(element, attribute: kAXSelectedTextRangeAttribute as CFString) else { return nil }
+        let selected = copyParameterizedString(element, range: selectedRange) ?? ""
+        let prefixRange = CFRange(location: max(0, selectedRange.location - 200), length: min(200, selectedRange.location))
+        let suffixStart = selectedRange.location + selectedRange.length
+        let suffixRange = CFRange(location: suffixStart, length: 100)
+        return FocusedContextSnapshot(application: application,
+                                      prefix: copyParameterizedString(element, range: prefixRange) ?? "",
+                                      selected: String(selected.prefix(1200)),
+                                      suffix: copyParameterizedString(element, range: suffixRange) ?? "")
+    }
+
     // MARK: - 私有方法
+
+    private func isSecure(_ element: AXUIElement) -> Bool {
+        var role: AnyObject?
+        var subrole: AnyObject?
+        AXUIElementCopyAttributeValue(element, kAXRoleAttribute as CFString, &role)
+        AXUIElementCopyAttributeValue(element, kAXSubroleAttribute as CFString, &subrole)
+        let roleValue = role as? String
+        let subroleValue = subrole as? String
+        return roleValue == kAXTextFieldRole as String && (subroleValue == kAXSecureTextFieldSubrole as String
+            || subroleValue == "AXPasswordField")
+    }
+
+    private func copyRange(_ element: AXUIElement, attribute: CFString) -> CFRange? {
+        var value: AnyObject?
+        guard AXUIElementCopyAttributeValue(element, attribute, &value) == .success,
+              let value, CFGetTypeID(value) == AXValueGetTypeID() else { return nil }
+        var range = CFRange()
+        guard AXValueGetValue(value as! AXValue, .cfRange, &range), range.location >= 0, range.length >= 0 else { return nil }
+        return range
+    }
+
+    private func copyParameterizedString(_ element: AXUIElement, range: CFRange) -> String? {
+        var rangeValue = range
+        guard let axRange = AXValueCreate(.cfRange, &rangeValue) else { return nil }
+        var result: AnyObject?
+        let status = AXUIElementCopyParameterizedAttributeValue(element,
+            kAXStringForRangeParameterizedAttribute as CFString, axRange, &result)
+        return status == .success ? result as? String : nil
+    }
 
     /// 获取当前聚焦的文本元素
     private func getFocusedTextElement() throws -> AXUIElement? {

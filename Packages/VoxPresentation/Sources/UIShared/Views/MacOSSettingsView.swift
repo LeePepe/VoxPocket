@@ -4,6 +4,8 @@ import Carbon
 import SwiftUI
 import CoreModels
 import Preferences
+import Persistence
+import UseCases
 
 /// 原生设置复用「我的」的偏好模型，不创建编辑器、会话或录音服务。
 @MainActor
@@ -19,8 +21,12 @@ public struct MacOSSettingsView: View {
     @State private var selection: Section = .shortcuts
     @State private var aiRunnerConfig: UserAIRunnerConfig = UserAIRunnerConfig()
     @State private var aiRunnerConfigSavedMessage: String?
+    @State private var dictionaryLearningEnabled = true
+    @State private var dictionaryStore: VoiceDictionaryUseCase = DefaultVoiceDictionaryUseCase(
+        store: .shared, preferences: UserDefaultsPreferencesStore.shared
+    )
     let localModelLoadingStatus: LocalModelLoadingStatus?
-    enum Section: Hashable { case shortcuts, text, aiRunner, privacy }
+    enum Section: Hashable { case shortcuts, text, aiRunner, dictionary, privacy }
 
     public init(
         providerSettings: LLMProviderSettingsViewModel = LLMProviderSettingsViewModel(),
@@ -109,6 +115,9 @@ public struct MacOSSettingsView: View {
             aiRunnerSettingsPane
                 .tag(Section.aiRunner)
                 .tabItem { Label("AI 自动接单", systemImage: "sparkles") }
+            dictionarySettings
+                .tag(Section.dictionary)
+                .tabItem { Label("个人词典", systemImage: "book") }
             productTelemetrySettings
                 .tag(Section.privacy)
                 .tabItem { Label("隐私", systemImage: "hand.raised") }
@@ -157,6 +166,29 @@ public struct MacOSSettingsView: View {
             if let loaded: UserAIRunnerConfig = await UserDefaultsPreferencesStore.shared.getValue(for: .userAIRunnerConfig) {
                 aiRunnerConfig = loaded
             }
+        }
+    }
+
+    private var dictionarySettings: some View {
+        Form {
+            SwiftUI.Section("个人词典") {
+                Toggle("学习语音纠正", isOn: $dictionaryLearningEnabled)
+                    .accessibilityIdentifier("vox.settings.dictionary.learning")
+                    .onChange(of: dictionaryLearningEnabled) { _, value in
+                        Task { await dictionaryStore.setLearningEnabled(value) }
+                    }
+                Button("清除全部词典") {
+                    Task { await dictionaryStore.clearAll() }
+                }
+                .accessibilityIdentifier("vox.settings.dictionary.clear")
+                Text("仅在启用学习且满足重复纠正条件时记录；词典内容只保存在本机。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .formStyle(.grouped)
+        .task {
+            dictionaryLearningEnabled = await dictionaryStore.isLearningEnabled()
         }
     }
 

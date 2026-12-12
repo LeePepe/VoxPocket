@@ -27,6 +27,10 @@ public final class QuickRecordingViewModel: ObservableObject {
     private let streamingCoordinator: (any StreamingInputCoordinator)?
     private let logger: Logger
     private let telemetryService: (any TelemetryService)?
+    private let accessibilityService: (any AccessibilityService)?
+    private let dictionaryUseCase: (any VoiceDictionaryUseCase)?
+    private let muteGuard: (any SystemAudioMuteGuarding)?
+    private var frontmostApplication: FocusedApplicationIdentity?
 
     private var cancellables = Set<AnyCancellable>()
     private var streamingTask: Task<Void, Never>?
@@ -105,6 +109,10 @@ public final class QuickRecordingViewModel: ObservableObject {
         return max(0, (recordingStopTime ?? date).timeIntervalSince(sessionStartTime))
     }
 
+    public func setPressTimeApplication(_ application: FocusedApplicationIdentity?) {
+        frontmostApplication = application
+    }
+
     public func copyRecognizedText() {
         guard !isDiscardingRelease, !liveTranscription.isEmpty else { return }
         clipboardService.copy(liveTranscription)
@@ -125,7 +133,11 @@ public final class QuickRecordingViewModel: ObservableObject {
         clipboardService: ClipboardService,
         streamingCoordinator: (any StreamingInputCoordinator)? = nil,
         logger: Logger? = nil,
-        telemetryService: (any TelemetryService)? = nil
+        telemetryService: (any TelemetryService)? = nil,
+        accessibilityService: (any AccessibilityService)? = nil,
+        dictionaryUseCase: (any VoiceDictionaryUseCase)? = nil,
+        muteGuard: (any SystemAudioMuteGuarding)? = nil,
+        frontmostApplication: FocusedApplicationIdentity? = nil
     ) {
         self.recordingUseCase = recordingUseCase
         self.transcriptionUseCase = transcriptionUseCase
@@ -134,6 +146,10 @@ public final class QuickRecordingViewModel: ObservableObject {
         self.streamingCoordinator = streamingCoordinator
         self.logger = logger ?? PrintLogger(subsystem: "QuickRecordingVM")
         self.telemetryService = telemetryService
+        self.accessibilityService = accessibilityService
+        self.dictionaryUseCase = dictionaryUseCase
+        self.muteGuard = muteGuard
+        self.frontmostApplication = frontmostApplication
 
         bindUseCases()
     }
@@ -248,6 +264,7 @@ public final class QuickRecordingViewModel: ObservableObject {
             publisher: transcriptionUseCase.finalResultPublisher, armImmediately: false
         )
         try await recordingUseCase.startRecording()
+        await muteGuard?.muteAfterCueCompletion()
         recorderStatus = .listening
         sessionStartTime = Date()
         logger.debug("Recording started")
@@ -332,6 +349,7 @@ public final class QuickRecordingViewModel: ObservableObject {
     private func discardEmptyRecording(_ snapshot: QuickRecordingReleaseSnapshot) async throws {
         guard let control = recordingUseCase as? any QuickRecordingUseCase else { return }
         try await control.completeQuickRecordingRelease(snapshot)
+        await muteGuard?.restore()
         recorderStatus = .idle
         isProcessing = false
         logger.debug("Quick recording discarded without Apple speech")
@@ -354,6 +372,7 @@ public final class QuickRecordingViewModel: ObservableObject {
         recordTranscriptionCompletion()
         guard !rawTranscription.isEmpty else {
             streamingCoordinator?.cancel()
+            await muteGuard?.restore()
             recorderStatus = .idle
             isProcessing = false
             onNoResult?()
@@ -407,6 +426,7 @@ public final class QuickRecordingViewModel: ObservableObject {
         streamingTask = nil
         streamingCoordinator?.cancel()
         refinementUseCase.cancel()
+        await muteGuard?.restore()
 
         if recorderStatus == .listening, let control = recordingUseCase as? any QuickRecordingUseCase,
            let snapshot = try? control.freezeQuickRecordingRelease() {
@@ -583,6 +603,14 @@ public final class QuickRecordingViewModel: ObservableObject {
 
         clipboardService.copy(text)
 
+        let canPaste = frontmostApplication == nil || accessibilityService?.focusedApplicationIdentity() == frontmostApplication
+        guard canPaste else {
+            isProcessing = false
+            await muteGuard?.restore()
+            onComplete?(text)
+            return
+        }
+
         do {
             try await clipboardService.simulatePaste()
             logger.log(.debug, "Pasted refined text", context: [
@@ -596,6 +624,7 @@ public final class QuickRecordingViewModel: ObservableObject {
         }
 
         isProcessing = false
+        await muteGuard?.restore()
         onComplete?(text)
     }
 }

@@ -105,6 +105,9 @@ public final class ServiceContainer: ObservableObject {
     public let quickRefinementUseCase: DefaultRefinementUseCase
     public let quickStreamingInputCoordinator: DefaultStreamingInputCoordinator
     public let quickRefinementRunner: RefineWorkflowRunner
+    public let voiceDictionaryStore: VoiceDictionaryStore
+    public let voiceDictionaryUseCase: DefaultVoiceDictionaryUseCase
+    public let systemAudioMuteGuard: SystemAudioMuteGuard
 #endif
 
     // MARK: - 遥测
@@ -273,6 +276,9 @@ public final class ServiceContainer: ObservableObject {
             }; quickEditingUseCase = DefaultEditingUseCase()
         quickRecordingUseCase = DefaultRecordingUseCase(coordinator: quickTranscriber, telemetry: telemetryService); quickTranscriptionUseCase = DefaultTranscriptionUseCase(coordinator: quickTranscriber, editing: quickEditingUseCase, telemetry: telemetryService); quickRefinementUseCase = DefaultRefinementUseCase(runner: quickRefinementRunner, editing: quickEditingUseCase, telemetry: telemetryService)
         quickStreamingInputCoordinator = DefaultStreamingInputCoordinator(editing: quickEditingUseCase, transcription: quickTranscriptionUseCase, refinement: quickRefinementUseCase)
+        voiceDictionaryStore = VoiceDictionaryStore()
+        voiceDictionaryUseCase = DefaultVoiceDictionaryUseCase(store: voiceDictionaryStore, preferences: preferencesStore)
+        systemAudioMuteGuard = SystemAudioMuteGuard.shared
 #endif
         #if os(iOS)
         if let storageDirectory {
@@ -1157,7 +1163,10 @@ public final class ServiceContainer: ObservableObject {
             refinementUseCase: quickRefinementUseCase,
             clipboardService: clipboardService,
             streamingCoordinator: quickStreamingInputCoordinator,
-            telemetryService: telemetryService
+            telemetryService: telemetryService,
+            accessibilityService: accessibilityService,
+            dictionaryUseCase: voiceDictionaryUseCase,
+            muteGuard: systemAudioMuteGuard
         )
     }
 #endif

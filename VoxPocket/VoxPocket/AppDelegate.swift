@@ -60,6 +60,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     var quickRecordRecognitionTimeout = QuickRecordingReleaseLifecycle.recognitionTimeout
     private(set) var activeQuickCaptureMode: CaptureMode = .text
     private var quickRecordingSession: QuickRecordingSession?
+    private var pendingPressTimeApplication: FocusedApplicationIdentity?
     private struct QuickRecordingSession {
         let id: UUID
         let viewModel: QuickRecordingViewModel
@@ -308,6 +309,8 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func handleLongPressQuickRecordStart(mode: CaptureMode = .text) async {
+        // Capture focused app synchronously before any permission await.
+        pendingPressTimeApplication = serviceContainer?.accessibilityService.focusedApplicationIdentity()
         guard await ensureQuickRecordingPermissions(mode: mode) else { return }
         if quickRecordingSession == nil {
             activeQuickCaptureMode = mode
@@ -435,6 +438,8 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         quickRecordStartCount += 1
         logger.log(.debug, "Quick record start triggered", context: ["call_count": quickRecordStartCount])
         guard claimQuickRecording() else { return }
+        let pressTimeApplication = pendingPressTimeApplication ?? serviceContainer?.accessibilityService.focusedApplicationIdentity()
+        pendingPressTimeApplication = nil
         showQuickRecordingWindow()
         guard let viewModel = currentQuickRecordingViewModel() else {
             closeQuickRecordingWindow()
@@ -447,6 +452,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         )
         quickRecordingSession = session
         installQuickRecordingCallbacks(session)
+        viewModel.setPressTimeApplication(pressTimeApplication)
         await viewModel.startRecording()
         if viewModel.recorderStatus == .error {
             finishQuickRecording(session.id)
