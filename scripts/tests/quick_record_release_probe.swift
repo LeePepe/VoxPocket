@@ -20,6 +20,7 @@ final class FakeAppDelegate {
     let quickRecordTrack: (@MainActor @Sendable (String, [String: String]) -> Void)? = nil
     var quickRecordRecognitionTimeout = QuickRecordingReleaseLifecycle.recognitionTimeout
     private var quickRecordingSession: QuickRecordingSession?
+    private var pendingPressTimeApplication: FocusedApplicationIdentity?
     // PRODUCTION_SESSION
     func press() async { await handleQuickRecordStart() }
     func release() async { await handleQuickRecordStop() }
@@ -148,6 +149,7 @@ final class FakeQuickRecordingViewModel {
     var pasteCount = 0
     var noResultCount = 0
     var callbacksReadyAtStart = false
+    func setPressTimeApplication(_ application: FocusedApplicationIdentity?) {}
 
     func startRecording() async {
         callbacksReadyAtStart = onComplete != nil && onNoResult != nil && onRecognitionEnded != nil
