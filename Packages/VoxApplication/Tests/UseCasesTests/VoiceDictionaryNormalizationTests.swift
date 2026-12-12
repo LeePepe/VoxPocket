@@ -14,5 +14,10 @@ final class VoiceDictionaryNormalizationTests: XCTestCase {
         XCTAssertNil(whitespace)
         XCTAssertNil(noOp)
         XCTAssertTrue(matches.isEmpty)
+
+        let provisionalSource = "provisional-\(UUID().uuidString)"
+        _ = await useCase.recordCorrection(source: provisionalSource, replacement: "replacement")
+        let provisionalMatches = await useCase.topMatches(in: provisionalSource)
+        XCTAssertTrue(provisionalMatches.isEmpty)
     }
 }

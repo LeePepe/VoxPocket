@@ -15,7 +15,17 @@ struct StreamingFreezeReducer: Sendable {
 
     mutating func reduce(snapshot: String, refined: String) -> String {
         guard !refined.isEmpty else { return snapshot }
-        let delta = snapshot.count >= lastSnapshot.count ? String(snapshot.dropFirst(lastSnapshot.count)) : snapshot
+        let delta: String
+        if snapshot.hasPrefix(lastSnapshot) {
+            delta = String(snapshot.dropFirst(lastSnapshot.count))
+        } else if lastSnapshot.hasPrefix(snapshot) {
+            delta = snapshot
+        } else {
+            let oldCharacters = Array(lastSnapshot)
+            let newCharacters = Array(snapshot)
+            let commonLength = zip(oldCharacters, newCharacters).prefix(while: ==).count
+            delta = String(newCharacters.dropFirst(commonLength))
+        }
         pendingDelta += delta
         lastSnapshot = snapshot
         let endsSentence = pendingDelta.contains { "。！？.!?\n".contains($0) }

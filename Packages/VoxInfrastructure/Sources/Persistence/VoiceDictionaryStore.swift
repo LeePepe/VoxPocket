@@ -98,7 +98,7 @@ public actor VoiceDictionaryStore: VoiceDictionaryRepository {
         await loadIfNeeded()
         let boundedLimit = max(0, min(limit, 12))
         return values
-            .filter { text.localizedCaseInsensitiveContains($0.source) }
+            .filter { $0.occurrences >= 2 && text.localizedCaseInsensitiveContains($0.source) }
             .sorted { ($0.source.count, $0.updatedAt) > ($1.source.count, $1.updatedAt) }
             .prefix(boundedLimit)
             .map { $0 }
