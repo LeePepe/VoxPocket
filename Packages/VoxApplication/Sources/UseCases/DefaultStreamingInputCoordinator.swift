@@ -25,6 +25,7 @@ public final class DefaultStreamingInputCoordinator: @unchecked Sendable {
     private let refinementUseCase: RefinementUseCase
     private let logger: Logger
     private let stopTimeout: Duration
+    private let dictionaryUseCase: (any VoiceDictionaryUseCase)?
 
     // MARK: - 状态
 
@@ -59,13 +60,15 @@ public final class DefaultStreamingInputCoordinator: @unchecked Sendable {
         transcription: TranscriptionUseCase,
         refinement: RefinementUseCase,
         logger: Logger? = nil,
-        stopTimeout: Duration = .seconds(5)
+        stopTimeout: Duration = .seconds(5),
+        dictionaryUseCase: (any VoiceDictionaryUseCase)? = nil
     ) {
         self.editingUseCase = editing
         self.transcriptionUseCase = transcription
         self.refinementUseCase = refinement
         self.logger = logger ?? PrintLogger(subsystem: "StreamingInputCoordinator")
         self.stopTimeout = stopTimeout
+        self.dictionaryUseCase = dictionaryUseCase
     }
 }
 
@@ -212,8 +215,11 @@ private extension DefaultStreamingInputCoordinator {
         guard state.withLock({ $0.currentGeneration }) == generation,
               !Task.isCancelled else { return }
         var refinedText = ""
+        let dictionaryMatches = await dictionaryUseCase?.topMatches(in: snapshot) ?? []
+        let customPrompt = dictionaryMatches.isEmpty ? nil : "Apply only these local learned corrections when unambiguous: " +
+            dictionaryMatches.map { "\($0.source)=>\($0.replacement)" }.joined(separator: "; ")
         do {
-            for try await event in refinementUseCase.refineText(snapshot, customPrompt: nil) {
+            for try await event in refinementUseCase.refineText(snapshot, customPrompt: customPrompt) {
                 guard state.withLock({ $0.currentGeneration }) == generation,
                       !Task.isCancelled else { return }
                 if case .chunk(let text) = event {

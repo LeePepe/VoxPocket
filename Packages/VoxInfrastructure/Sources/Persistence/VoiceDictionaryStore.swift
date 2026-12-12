@@ -42,7 +42,11 @@ public actor VoiceDictionaryStore: VoiceDictionaryRepository {
     private var values: [VoiceDictionaryEntry] = []
     private var suppressed: Set<String> = []
 
-    public init(fileURL: URL? = nil) {
+    public init() {
+        self.fileURL = Self.defaultURL()
+    }
+
+    public init(fileURL: URL?) {
         self.fileURL = fileURL
     }
 
