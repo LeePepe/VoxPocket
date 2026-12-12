@@ -215,21 +215,22 @@ private extension DefaultStreamingInputCoordinator {
         guard state.withLock({ $0.currentGeneration }) == generation,
               !Task.isCancelled else { return }
         var refinedText = ""
-        let dictionaryMatches = await dictionaryUseCase?.topMatches(in: snapshot) ?? []
-        let customPrompt = dictionaryMatches.isEmpty ? nil : "Apply only these local learned corrections when unambiguous: " +
-            dictionaryMatches.map { "\($0.source)=>\($0.replacement)" }.joined(separator: "; ")
         guard state.withLock({ $0.currentGeneration }) == generation, !Task.isCancelled else { return }
         do {
-            for try await event in refinementUseCase.refineText(snapshot, customPrompt: customPrompt) {
+            // Dictionary values remain local; remote refinement receives no dictionary prompt.
+            for try await event in refinementUseCase.refineText(snapshot, customPrompt: nil) {
                 guard state.withLock({ $0.currentGeneration }) == generation,
                       !Task.isCancelled else { return }
                 if case .chunk(let text) = event {
-                    try editingUseCase.replaceVoiceZone(with: text)
-                    refinedText = text
+                    let rendered = state.withLock { state in
+                        state.freezeReducer.reduce(snapshot: snapshot, refined: text)
+                    }
+                    try editingUseCase.replaceVoiceZone(with: rendered)
+                    refinedText = rendered
                     await MainActor.run {
                         guard self.state.withLock({ $0.currentGeneration }) == generation,
                               !Task.isCancelled else { return }
-                        self.refinedVoiceTextSubject.send(text)
+                        self.refinedVoiceTextSubject.send(rendered)
                     }
                 }
             }
