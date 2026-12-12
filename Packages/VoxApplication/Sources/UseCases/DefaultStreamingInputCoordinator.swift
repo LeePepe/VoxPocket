@@ -38,8 +38,7 @@ public final class DefaultStreamingInputCoordinator: @unchecked Sendable {
         var currentTaskCompletion: AsyncStream<Void>? = nil
         var lastRefinedText: String = ""
         var lastRefinedSnapshotText: String = ""
-        var frozenPrefix: String = ""
-        var pendingDelta: String = ""
+        var freezeReducer = StreamingFreezeReducer()
         var chunkCancellable: AnyCancellable? = nil
     }
 
@@ -83,8 +82,7 @@ extension DefaultStreamingInputCoordinator: StreamingInputCoordinator {
             s.currentGeneration = 0
             s.lastRefinedText = ""
             s.lastRefinedSnapshotText = ""
-            s.frozenPrefix = ""
-            s.pendingDelta = ""
+            s.freezeReducer.reset()
             return true
         }
         guard shouldStart else {
@@ -230,7 +228,7 @@ private extension DefaultStreamingInputCoordinator {
             }
             state.withLock { s in
                 guard s.currentGeneration == generation, !Task.isCancelled else { return }
-                let rendered = refineWithFrozenContext(snapshot: snapshot, refined: refinedText, state: &s)
+                let rendered = s.freezeReducer.reduce(snapshot: snapshot, refined: refinedText)
                 s.lastRefinedText = rendered
                 s.lastRefinedSnapshotText = snapshot
             }
@@ -257,29 +255,6 @@ private extension DefaultStreamingInputCoordinator {
             group.cancelAll()
             return finished
         }
-    }
-
-    private func refineWithFrozenContext(snapshot: String, refined: String, state: inout CoordinatorState) -> String {
-        guard !refined.isEmpty else { return snapshot }
-        let sentenceEnds = CharacterSet(charactersIn: "。！？.!?\\n")
-        let delta = snapshot.count > state.lastRefinedSnapshotText.count
-            ? String(snapshot.dropFirst(state.lastRefinedSnapshotText.count)) : snapshot
-        state.pendingDelta += delta
-        let shouldFreeze = state.pendingDelta.count >= 600 || state.pendingDelta.unicodeScalars.contains(where: sentenceEnds.contains)
-        guard shouldFreeze else { return refined }
-        let prefix = refined
-        let context = String(prefix.suffix(240))
-        state.frozenPrefix = overlapDeduplicated(state.frozenPrefix + context)
-        state.pendingDelta = ""
-        return state.frozenPrefix + String(refined.suffix(600))
-    }
-
-    func overlapDeduplicated(_ text: String) -> String {
-        var result = text
-        while result.count > 240 {
-            result.removeFirst()
-        }
-        return result
     }
 
     func voiceZoneReflects(_ text: String) -> Bool {

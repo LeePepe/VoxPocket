@@ -340,6 +340,7 @@ public final class QuickRecordingViewModel: ObservableObject {
         } catch {
             notifyRecognitionEnded()
             cancelPendingProcessing()
+            await muteGuard?.restore()
             errorMessage = error.localizedDescription
             recorderStatus = .error
             isProcessing = false
@@ -543,6 +544,7 @@ public final class QuickRecordingViewModel: ObservableObject {
                 }
             } catch {
                 if !Task.isCancelled {
+                    await self.muteGuard?.restore()
                     // 优化失败，使用原始转录
                     let outputText = self.ensureSentenceTerminator(self.rawTranscription)
                     self.logger.log(.debug, "Refinement failed, fallback to raw transcription", context: [
@@ -593,6 +595,7 @@ public final class QuickRecordingViewModel: ObservableObject {
             "text_length": text.count
         ])
         guard !text.isEmpty else {
+            await muteGuard?.restore()
             recorderStatus = .idle
             isProcessing = false
             return
@@ -613,6 +616,10 @@ public final class QuickRecordingViewModel: ObservableObject {
 
         do {
             try await clipboardService.simulatePaste()
+            if let dictionaryUseCase, let snapshot = await accessibilityService?.focusedContextSnapshot(),
+               snapshot.selected != text, !snapshot.selected.isEmpty {
+                _ = await dictionaryUseCase.recordCorrection(source: snapshot.selected, replacement: text)
+            }
             logger.log(.debug, "Pasted refined text", context: [
                 "text_length": text.count,
                 "text_changed_from_raw": text != rawTranscription

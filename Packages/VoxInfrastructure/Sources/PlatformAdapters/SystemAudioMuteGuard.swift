@@ -41,10 +41,9 @@ public final class SystemAudioMuteGuard: SystemAudioMuteGuarding, @unchecked Sen
             value.forcedDevice = nil
             return snapshot
         }
-        guard let snapshot, let current = defaultOutputDevice(), current == snapshot.deviceID,
-              let currentMute = muteState(current), currentMute == true || snapshot.wasMuted else { return }
-        guard currentMute == true else { return }
-        _ = setMute(current, muted: snapshot.wasMuted)
+        guard let snapshot, let currentMute = muteState(snapshot.deviceID) else { return }
+        guard currentMute == true, !snapshot.wasMuted else { return }
+        _ = setMute(snapshot.deviceID, muted: false)
     }
 
     private func defaultOutputDevice() -> AudioDeviceID? {
