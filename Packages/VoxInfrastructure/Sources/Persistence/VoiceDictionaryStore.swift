@@ -108,7 +108,8 @@ public actor VoiceDictionaryStore: VoiceDictionaryRepository {
         let boundedLimit = max(0, min(limit, 12))
         return values
             .filter { entry in
-                guard entry.occurrences >= 2, text.localizedCaseInsensitiveContains(entry.source) else { return false }
+                guard !entry.source.isEmpty, !entry.replacement.isEmpty,
+                      entry.occurrences >= 2, text.localizedCaseInsensitiveContains(entry.source) else { return false }
                 return !values.contains { other in
                     other.source == entry.source && other.replacement != entry.replacement && other.occurrences >= entry.occurrences
                 }
@@ -123,8 +124,11 @@ public actor VoiceDictionaryStore: VoiceDictionaryRepository {
         loaded = true
         guard let fileURL, let data = try? Data(contentsOf: fileURL),
               let payload = try? JSONDecoder().decode(Payload.self, from: data) else { return }
-        values = payload.entries
-        suppressed = Set(payload.suppressed)
+        values = payload.entries.filter {
+            !$0.source.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                && !$0.replacement.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }
+        suppressed = Set(payload.suppressed.filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty })
     }
 
     private func persist() async {
