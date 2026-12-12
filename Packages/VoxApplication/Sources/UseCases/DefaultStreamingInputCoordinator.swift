@@ -217,23 +217,23 @@ private extension DefaultStreamingInputCoordinator {
               !Task.isCancelled else { return }
         var refinedText = ""
         let localMatches = await dictionaryUseCase?.topMatches(in: snapshot) ?? []
-        let locallyAppliedSnapshot = applyLocalMatches(snapshot, matches: localMatches)
         guard state.withLock({ $0.currentGeneration }) == generation, !Task.isCancelled else { return }
         do {
-            // Learned values are applied locally; remote refinement receives no dictionary text.
-            for try await event in refinementUseCase.refineText(locallyAppliedSnapshot, customPrompt: nil) {
+            // Learned values are retained for local post-processing; remote refinement receives original text only.
+            for try await event in refinementUseCase.refineText(snapshot, customPrompt: nil) {
                 guard state.withLock({ $0.currentGeneration }) == generation,
                       !Task.isCancelled else { return }
                 if case .chunk(let text) = event {
                     let rendered = state.withLock { state in
                         state.freezeReducer.reduce(snapshot: snapshot, refined: text)
                     }
-                    try editingUseCase.replaceVoiceZone(with: rendered)
-                    refinedText = rendered
+                    let locallyRendered = applyLocalMatches(rendered, matches: localMatches)
+                    try editingUseCase.replaceVoiceZone(with: locallyRendered)
+                    refinedText = locallyRendered
                     await MainActor.run {
                         guard self.state.withLock({ $0.currentGeneration }) == generation,
                               !Task.isCancelled else { return }
-                        self.refinedVoiceTextSubject.send(rendered)
+                        self.refinedVoiceTextSubject.send(locallyRendered)
                     }
                 }
             }
@@ -255,11 +255,12 @@ private extension DefaultStreamingInputCoordinator {
         for match in matches {
             let source = match.source
             let replacement = match.replacement
-            var searchStart = result.startIndex
-            while let range = result.range(of: source, options: [.caseInsensitive], range: searchStart..<result.endIndex, locale: nil) {
+            var searchOffset = 0
+            while searchOffset < result.count,
+                  let range = result.range(of: source, options: [.caseInsensitive], range: result.index(result.startIndex, offsetBy: searchOffset)..<result.endIndex, locale: nil) {
+                let lowerOffset = result.distance(from: result.startIndex, to: range.lowerBound)
                 result.replaceSubrange(range, with: replacement)
-                searchStart = result.index(result.startIndex, offsetBy: min(result.distance(from: result.startIndex, to: range.lowerBound) + replacement.count, result.count))
-                if searchStart >= result.endIndex { break }
+                searchOffset = lowerOffset + replacement.count
             }
         }
         return result
