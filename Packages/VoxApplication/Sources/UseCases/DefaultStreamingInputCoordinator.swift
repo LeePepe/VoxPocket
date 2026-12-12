@@ -256,13 +256,16 @@ private extension DefaultStreamingInputCoordinator {
             let source = match.source
             let replacement = match.replacement
             let wordLike = source.allSatisfy { $0.isLetter || $0.isNumber }
+            && !source.unicodeScalars.contains { $0.value >= 0x3400 && $0.value <= 0x9FFF }
             var searchOffset = 0
             while searchOffset < result.count,
                   let range = result.range(of: source, options: [.caseInsensitive], range: result.index(result.startIndex, offsetBy: searchOffset)..<result.endIndex, locale: nil) {
                 let lowerOffset = result.distance(from: result.startIndex, to: range.lowerBound)
-                if wordLike,
-                   (range.lowerBound != result.startIndex && result[result.index(before: range.lowerBound)].isLetter || result[result.index(before: range.lowerBound)].isNumber)
-                    || (range.upperBound != result.endIndex && result[range.upperBound].isLetter || result[range.upperBound].isNumber) {
+                let hasWordLikePrefix = range.lowerBound != result.startIndex
+                    && (result[result.index(before: range.lowerBound)].isLetter || result[result.index(before: range.lowerBound)].isNumber)
+                let hasWordLikeSuffix = range.upperBound != result.endIndex
+                    && (result[range.upperBound].isLetter || result[range.upperBound].isNumber)
+                if wordLike && (hasWordLikePrefix || hasWordLikeSuffix) {
                     searchOffset = lowerOffset + source.count
                     continue
                 }

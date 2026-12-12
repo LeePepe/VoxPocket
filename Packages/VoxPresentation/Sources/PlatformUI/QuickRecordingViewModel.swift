@@ -526,9 +526,7 @@ public final class QuickRecordingViewModel: ObservableObject {
 
                 if !Task.isCancelled {
                     let matches = await self.dictionaryUseCase?.topMatches(in: self.refinedText) ?? []
-                    let locallyCorrected = matches.reduce(self.refinedText) { text, match in
-                        text.replacingOccurrences(of: match.source, with: match.replacement, options: [.caseInsensitive])
-                    }
+                    let locallyCorrected = self.applyDictionaryMatches(self.refinedText, matches: matches)
                     let outputText = self.ensureSentenceTerminator(locallyCorrected)
                     let refinementMs = Int(Date().timeIntervalSince(refinementStart) * 1000)
                     self.logger.log(.debug, "Refinement completed", context: [
