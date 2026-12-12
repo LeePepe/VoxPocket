@@ -268,27 +268,32 @@ private extension DefaultStreamingInputCoordinator {
     }
 
     func applyLocalMatches(_ text: String, matches: [VoiceDictionaryEntry]) -> String {
-        var result = text
+        var replacements: [(Int, Int, String)] = []
         for match in matches {
             let source = match.source
-            let replacement = match.replacement
             let wordLike = source.allSatisfy { $0.isLetter || $0.isNumber }
             && !source.unicodeScalars.contains { $0.value >= 0x3400 && $0.value <= 0x9FFF }
             var searchOffset = 0
-            while searchOffset < result.count,
-                  let range = result.range(of: source, options: [.caseInsensitive], range: result.index(result.startIndex, offsetBy: searchOffset)..<result.endIndex, locale: nil) {
-                let lowerOffset = result.distance(from: result.startIndex, to: range.lowerBound)
-                let hasWordLikePrefix = range.lowerBound != result.startIndex
-                    && (result[result.index(before: range.lowerBound)].isLetter || result[result.index(before: range.lowerBound)].isNumber)
-                let hasWordLikeSuffix = range.upperBound != result.endIndex
-                    && (result[range.upperBound].isLetter || result[range.upperBound].isNumber)
-                if wordLike && (hasWordLikePrefix || hasWordLikeSuffix) {
-                    searchOffset = lowerOffset + source.count
-                    continue
+            while searchOffset < text.count,
+              let range = text.range(of: source, options: [.caseInsensitive], range: text.index(text.startIndex, offsetBy: searchOffset)..<text.endIndex, locale: nil) {
+            let lower = text.distance(from: text.startIndex, to: range.lowerBound)
+            let upper = text.distance(from: text.startIndex, to: range.upperBound)
+            let prefix = lower > 0 ? text[text.index(text.startIndex, offsetBy: lower - 1)] : nil
+            let suffix = upper < text.count ? text[text.index(text.startIndex, offsetBy: upper)] : nil
+            if !wordLike || !((prefix?.isLetter == true || prefix?.isNumber == true) || (suffix?.isLetter == true || suffix?.isNumber == true)) {
+                replacements.append((lower, upper, match.replacement))
                 }
-                result.replaceSubrange(range, with: replacement)
-                searchOffset = lowerOffset + replacement.count
+            searchOffset = upper
             }
+        }
+        var result = text
+        var accepted: [(Int, Int, String)] = []
+        for replacement in replacements.sorted(by: { $0.0 < $1.0 }) {
+            guard accepted.last?.1 ?? -1 <= replacement.0 else { continue }
+            accepted.append(replacement)
+        }
+        for (lower, upper, replacement) in accepted.reversed() {
+            result.replaceSubrange(text.index(text.startIndex, offsetBy: lower)..<text.index(text.startIndex, offsetBy: upper), with: replacement)
         }
         return result
     }
