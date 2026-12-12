@@ -16,8 +16,9 @@ public final class SystemAudioMuteGuard: SystemAudioMuteGuarding, @unchecked Sen
     private struct State: Sendable {
         var saved: (deviceID: AudioDeviceID, wasMuted: Bool)?
         var forcedDevice: AudioDeviceID?
+        var forcedMute: Bool?
     }
-    private let state = Mutex(State(saved: nil, forcedDevice: nil))
+    private let state = Mutex(State(saved: nil, forcedDevice: nil, forcedMute: nil))
 
     private init() {}
 
@@ -27,6 +28,7 @@ public final class SystemAudioMuteGuard: SystemAudioMuteGuarding, @unchecked Sen
             guard value.saved == nil else { return false }
             value.saved = (device, wasMuted)
             value.forcedDevice = device
+            value.forcedMute = true
             return true
         }
         guard shouldMute else { return }
@@ -39,6 +41,7 @@ public final class SystemAudioMuteGuard: SystemAudioMuteGuarding, @unchecked Sen
             let snapshot = value.saved
             value.saved = nil
             value.forcedDevice = nil
+            value.forcedMute = nil
             return snapshot
         }
         guard let snapshot, let currentMute = muteState(snapshot.deviceID) else { return }

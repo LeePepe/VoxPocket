@@ -45,8 +45,8 @@ struct StreamingFreezeReducer: Sendable {
         } else if preceding.hasPrefix(frozenOutput) {
             frozenOutput = preceding
         } else {
-            let overlap = commonOverlap(left: overlapContext, right: String(preceding.prefix(240)))
-            frozenOutput += String(preceding.dropFirst(overlap.count))
+            // Refinement may revise an earlier prefix; reconcile the cumulative text instead of appending it twice.
+            frozenOutput = preceding
         }
         overlapContext = String(frozenOutput.suffix(240))
     }

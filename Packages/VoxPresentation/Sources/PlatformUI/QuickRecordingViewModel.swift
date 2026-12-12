@@ -615,11 +615,13 @@ public final class QuickRecordingViewModel: ObservableObject {
         }
 
         let correctionSnapshot = await accessibilityService?.focusedContextSnapshot()
-        let dictionaryMatches = dictionaryUseCase.map { useCase in
-            Task { await useCase.topMatches(in: text) }
-        }
-        let localDictionaryContext = await dictionaryMatches?.value ?? []
         do {
+            guard frontmostApplication == nil || accessibilityService?.focusedApplicationIdentity() == frontmostApplication else {
+                isProcessing = false
+                await muteGuard?.restore()
+                onComplete?(text)
+                return
+            }
             try await clipboardService.simulatePaste()
             if let dictionaryUseCase, let selected = correctionSnapshot?.selected,
                selected != text, !selected.isEmpty {
@@ -637,7 +639,6 @@ public final class QuickRecordingViewModel: ObservableObject {
 
         isProcessing = false
         await muteGuard?.restore()
-        _ = localDictionaryContext
         onComplete?(text)
     }
 }
