@@ -579,9 +579,11 @@ public final class QuickRecordingViewModel: ObservableObject {
             while searchOffset < result.count,
                   let range = result.range(of: source, options: [.caseInsensitive], range: result.index(result.startIndex, offsetBy: searchOffset)..<result.endIndex, locale: nil) {
                 let lowerOffset = result.distance(from: result.startIndex, to: range.lowerBound)
-                if wordLike,
-                   (range.lowerBound != result.startIndex && result[result.index(before: range.lowerBound)].isLetter)
-                    || (range.upperBound != result.endIndex && result[range.upperBound].isLetter) {
+                let hasWordLikePrefix = range.lowerBound != result.startIndex
+                    && (result[result.index(before: range.lowerBound)].isLetter || result[result.index(before: range.lowerBound)].isNumber)
+                let hasWordLikeSuffix = range.upperBound != result.endIndex
+                    && (result[range.upperBound].isLetter || result[range.upperBound].isNumber)
+                if wordLike && (hasWordLikePrefix || hasWordLikeSuffix) {
                     searchOffset = lowerOffset + source.count
                     continue
                 }

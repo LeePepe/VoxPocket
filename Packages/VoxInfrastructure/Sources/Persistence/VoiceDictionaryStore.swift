@@ -114,7 +114,8 @@ public actor VoiceDictionaryStore: VoiceDictionaryRepository {
                 guard !entry.source.isEmpty, !entry.replacement.isEmpty,
                       entry.occurrences >= 2, text.localizedCaseInsensitiveContains(entry.source) else { return false }
                 return !values.contains { other in
-                    other.source == entry.source && other.replacement != entry.replacement && other.occurrences >= entry.occurrences
+                    other.source.caseInsensitiveCompare(entry.source) == .orderedSame
+                        && other.replacement != entry.replacement && other.occurrences >= entry.occurrences
                 }
             }
             .sorted { ($0.source.count, $0.updatedAt) > ($1.source.count, $1.updatedAt) }
