@@ -689,6 +689,34 @@ final class QuickRecordingViewModelTests: XCTestCase {
         XCTAssertTrue(corrections.isEmpty)
     }
 
+    func testAutoPasteIsSkippedWhenFocusedContextIsUnavailable() async {
+        let application = FocusedApplicationIdentity(bundleID: "example.editor", appName: "Editor")
+        let recording = FakeRecordingUseCase()
+        let transcription = FakeTranscriptionUseCase()
+        let accessibility = FakeAccessibilityService(application: application, context: nil)
+        let clipboard = FakeClipboardService()
+        recording.onStop = { transcription.sendFinalText("alpha") }
+        let viewModel = QuickRecordingViewModel(
+            recordingUseCase: recording,
+            transcriptionUseCase: transcription,
+            refinementUseCase: FakeRefinementUseCase(streamedChunks: ["alpha"]),
+            clipboardService: clipboard,
+            accessibilityService: accessibility,
+            frontmostApplication: application
+        )
+        let completed = AsyncTestSignal()
+        viewModel.onComplete = { _ in completed.signal() }
+        await viewModel.startRecording()
+        recording.recognizeApple("eligible")
+        await viewModel.stopRecording()
+        await completed.wait()
+
+        XCTAssertEqual(clipboard.copiedText, "alpha。")
+        XCTAssertEqual(clipboard.postedPasteCount, 0)
+        XCTAssertFalse(accessibility.observationStarted)
+        XCTAssertEqual(accessibility.directSnapshotCallCount, 1)
+    }
+
     func testAutoPasteIsSkippedWhenSelectionChangesBeforePosting() async {
         let application = FocusedApplicationIdentity(bundleID: "example.editor", appName: "Editor")
         let before = snapshot(application, prefix: "before ", selected: "target", suffix: " after")

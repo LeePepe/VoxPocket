@@ -706,7 +706,8 @@ public final class QuickRecordingViewModel: ObservableObject {
 
         let canPaste = allowPaste && (!requiresFocusedApplicationValidation || (frontmostApplication != nil
             && accessibilityService?.focusedApplicationIdentity() == frontmostApplication
-            && (prePasteContext == nil || prePasteContext?.application == frontmostApplication)))
+            && prePasteContext != nil
+            && prePasteContext?.application == frontmostApplication))
         guard canPaste else {
             isProcessing = false
             if restoreMuteBeforeCallback {
