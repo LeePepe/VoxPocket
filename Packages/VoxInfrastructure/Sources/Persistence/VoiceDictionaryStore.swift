@@ -114,14 +114,14 @@ public actor VoiceDictionaryStore: VoiceDictionaryRepository {
             .filter { entry in
                 guard !entry.source.isEmpty, !entry.replacement.isEmpty,
                       entry.occurrences >= 2, text.localizedCaseInsensitiveContains(entry.source) else { return false }
-                let competing = values.filter {
+                let sameSource = values.filter {
                     $0.source.caseInsensitiveCompare(entry.source) == .orderedSame
-                        && $0.replacement != entry.replacement && $0.occurrences >= entry.occurrences
                 }
-                guard !competing.isEmpty else { return true }
-                return competing.allSatisfy {
-                    ($0.occurrences, $0.replacement) < (entry.occurrences, entry.replacement)
-                }
+                guard let winner = sameSource.max(by: {
+                    if $0.occurrences != $1.occurrences { return $0.occurrences < $1.occurrences }
+                    return $0.replacement > $1.replacement
+                }) else { return false }
+                return winner.id == entry.id
             }
             .sorted { ($0.source.count, $0.updatedAt) > ($1.source.count, $1.updatedAt) }
             .prefix(boundedLimit)
