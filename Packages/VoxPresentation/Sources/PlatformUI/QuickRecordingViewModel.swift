@@ -618,7 +618,7 @@ public final class QuickRecordingViewModel: ObservableObject {
         let dictionaryMatches = dictionaryUseCase.map { useCase in
             Task { await useCase.topMatches(in: text) }
         }
-        _ = await dictionaryMatches?.value
+        let localDictionaryContext = await dictionaryMatches?.value ?? []
         do {
             try await clipboardService.simulatePaste()
             if let dictionaryUseCase, let selected = correctionSnapshot?.selected,
@@ -637,6 +637,7 @@ public final class QuickRecordingViewModel: ObservableObject {
 
         isProcessing = false
         await muteGuard?.restore()
+        _ = localDictionaryContext
         onComplete?(text)
     }
 }

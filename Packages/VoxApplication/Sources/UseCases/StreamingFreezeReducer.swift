@@ -20,7 +20,7 @@ struct StreamingFreezeReducer: Sendable {
         lastSnapshot = snapshot
         let endsSentence = pendingDelta.contains { "。！？.!?\n".contains($0) }
         guard endsSentence || pendingDelta.count >= 600 else {
-            let liveSuffix = String(refined.suffix(600))
+            let liveSuffix = unfrozenTail(of: refined)
             return frozenOutput.isEmpty ? refined : frozenOutput + liveSuffix
         }
 
@@ -33,11 +33,17 @@ struct StreamingFreezeReducer: Sendable {
         return frozenOutput + liveSuffix
     }
 
+    private func unfrozenTail(of refined: String) -> String {
+        guard !frozenOutput.isEmpty else { return refined }
+        guard refined.hasPrefix(frozenOutput) else { return refined }
+        return String(refined.dropFirst(frozenOutput.count))
+    }
+
     private mutating func appendFinalized(_ preceding: String) {
         if frozenOutput.isEmpty {
             frozenOutput = preceding
         } else if preceding.hasPrefix(frozenOutput) {
-            frozenOutput += String(preceding.dropFirst(frozenOutput.count))
+            frozenOutput = preceding
         } else {
             let overlap = commonOverlap(left: overlapContext, right: String(preceding.prefix(240)))
             frozenOutput += String(preceding.dropFirst(overlap.count))

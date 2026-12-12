@@ -32,9 +32,12 @@ public actor DefaultVoiceDictionaryUseCase: VoiceDictionaryUseCase {
     public func clearAll() async { await store.clear() }
 
     public func recordCorrection(source: String, replacement: String) async -> VoiceDictionaryEntry? {
-        guard await isLearningEnabled(), !source.isEmpty, !replacement.isEmpty,
-              source != replacement, !(await store.isSuppressed(source: source)) else { return nil }
-        let entry = await store.recordCorrection(source: source, replacement: replacement)
+        let normalizedSource = source.trimmingCharacters(in: .whitespacesAndNewlines)
+        let normalizedReplacement = replacement.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard await isLearningEnabled(), !normalizedSource.isEmpty, !normalizedReplacement.isEmpty,
+              normalizedSource != normalizedReplacement,
+              !(await store.isSuppressed(source: normalizedSource)) else { return nil }
+        let entry = await store.recordCorrection(source: normalizedSource, replacement: normalizedReplacement)
         return entry.occurrences >= 2 ? entry : nil
     }
 
