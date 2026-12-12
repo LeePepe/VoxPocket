@@ -570,27 +570,25 @@ public final class QuickRecordingViewModel: ObservableObject {
     }
 
     private func applyDictionaryMatches(_ text: String, matches: [VoiceDictionaryEntry]) -> String {
-        var result = text
+        let original = text
+        var result = original
+        var replacements: [(Int, Int, String)] = []
         for match in matches {
             let source = match.source
-            let replacement = match.replacement
             let wordLike = source.allSatisfy { $0.isLetter || $0.isNumber }
                 && !source.unicodeScalars.contains { $0.value >= 0x3400 && $0.value <= 0x9FFF }
-            var searchOffset = 0
-            while searchOffset < result.count,
-                  let range = result.range(of: source, options: [.caseInsensitive], range: result.index(result.startIndex, offsetBy: searchOffset)..<result.endIndex, locale: nil) {
-                let lowerOffset = result.distance(from: result.startIndex, to: range.lowerBound)
-                let hasWordLikePrefix = range.lowerBound != result.startIndex
-                    && (result[result.index(before: range.lowerBound)].isLetter || result[result.index(before: range.lowerBound)].isNumber)
-                let hasWordLikeSuffix = range.upperBound != result.endIndex
-                    && (result[range.upperBound].isLetter || result[range.upperBound].isNumber)
-                if wordLike && (hasWordLikePrefix || hasWordLikeSuffix) {
-                    searchOffset = lowerOffset + source.count
-                    continue
-                }
-                result.replaceSubrange(range, with: replacement)
-                searchOffset = lowerOffset + replacement.count
-            }
+            guard let range = original.range(of: source, options: [.caseInsensitive]) else { continue }
+            let lower = original.distance(from: original.startIndex, to: range.lowerBound)
+            let upper = original.distance(from: original.startIndex, to: range.upperBound)
+            let prefix = lower > 0 ? original[original.index(original.startIndex, offsetBy: lower - 1)] : nil
+            let suffix = upper < original.count ? original[original.index(original.startIndex, offsetBy: upper)] : nil
+            guard !wordLike || !((prefix?.isLetter == true || prefix?.isNumber == true) || (suffix?.isLetter == true || suffix?.isNumber == true)) else { continue }
+            replacements.append((lower, upper, match.replacement))
+        }
+        for (lower, upper, replacement) in replacements.sorted(by: { $0.0 > $1.0 }) {
+            let start = original.index(original.startIndex, offsetBy: lower)
+            let end = original.index(original.startIndex, offsetBy: upper)
+            result.replaceSubrange(start..<end, with: replacement)
         }
         return result
     }
@@ -661,8 +659,7 @@ public final class QuickRecordingViewModel: ObservableObject {
                           self.accessibilityService?.focusedApplicationIdentity() == self.frontmostApplication,
                           let expected = await self.accessibilityService?.focusedContextSnapshot(),
                           let captured = correctionSnapshot,
-                          expected.application == captured.application,
-                          expected.selected == captured.selected else { return false }
+                          expected == captured else { return false }
                     return true
                 }
             )
