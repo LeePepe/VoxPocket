@@ -653,16 +653,19 @@ public final class QuickRecordingViewModel: ObservableObject {
                 onComplete?(text)
                 return
             }
+            guard accessibilityService?.focusedApplicationIdentity() == frontmostApplication else {
+                isProcessing = false
+                await muteGuard?.restore()
+                return
+            }
             try await clipboardService.simulatePaste()
             guard !Task.isCancelled else {
                 isProcessing = false
                 await muteGuard?.restore()
                 return
             }
-            let postPasteSnapshot = await accessibilityService?.focusedContextSnapshot()
             if let dictionaryUseCase, let snapshot = correctionSnapshot,
                snapshot.application == frontmostApplication,
-               postPasteSnapshot?.selected == snapshot.selected,
                snapshot.selected.count <= 1200,
                !snapshot.selected.isEmpty,
                let selected = Optional(snapshot.selected),
