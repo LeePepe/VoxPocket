@@ -261,8 +261,8 @@ private extension DefaultStreamingInputCoordinator {
                   let range = result.range(of: source, options: [.caseInsensitive], range: result.index(result.startIndex, offsetBy: searchOffset)..<result.endIndex, locale: nil) {
                 let lowerOffset = result.distance(from: result.startIndex, to: range.lowerBound)
                 if wordLike,
-                   (range.lowerBound != result.startIndex && result[result.index(before: range.lowerBound)].isLetter)
-                    || (range.upperBound != result.endIndex && result[range.upperBound].isLetter) {
+                   (range.lowerBound != result.startIndex && result[result.index(before: range.lowerBound)].isLetter || result[result.index(before: range.lowerBound)].isNumber)
+                    || (range.upperBound != result.endIndex && result[range.upperBound].isLetter || result[range.upperBound].isNumber) {
                     searchOffset = lowerOffset + source.count
                     continue
                 }
