@@ -552,19 +552,23 @@ public final class QuickRecordingViewModel: ObservableObject {
                     await self.completeWithText(self.ensureSentenceTerminator(locallyCorrectedRaw))
                 }
             } catch {
-                if !Task.isCancelled {
+                guard !Task.isCancelled else {
+                    self.isProcessing = false
                     await self.muteGuard?.restore()
-                    // 优化失败，使用本地词典修正后的原始转录
-                    let localMatches = await self.dictionaryUseCase?.topMatches(in: self.rawTranscription) ?? []
-                    let locallyCorrectedRaw = self.applyDictionaryMatches(self.rawTranscription, matches: localMatches)
-                    let outputText = self.ensureSentenceTerminator(locallyCorrectedRaw)
-                    self.logger.log(.debug, "Refinement failed, fallback to raw transcription", context: [
-                        "raw_length": self.rawTranscription.count,
-                        "output_length": outputText.count,
-                        "text_changed": outputText != self.rawTranscription
-                    ])
-                    await self.completeWithText(outputText)
+                    self.onNoResult?()
+                    return
                 }
+                await self.muteGuard?.restore()
+                // 优化失败，使用本地词典修正后的原始转录
+                let localMatches = await self.dictionaryUseCase?.topMatches(in: self.rawTranscription) ?? []
+                let locallyCorrectedRaw = self.applyDictionaryMatches(self.rawTranscription, matches: localMatches)
+                let outputText = self.ensureSentenceTerminator(locallyCorrectedRaw)
+                self.logger.log(.debug, "Refinement failed, fallback to raw transcription", context: [
+                    "raw_length": self.rawTranscription.count,
+                    "output_length": outputText.count,
+                    "text_changed": outputText != self.rawTranscription
+                ])
+                await self.completeWithText(outputText)
             }
         }
     }
@@ -659,7 +663,8 @@ public final class QuickRecordingViewModel: ObservableObject {
                           self.accessibilityService?.focusedApplicationIdentity() == self.frontmostApplication,
                           let expected = await self.accessibilityService?.focusedContextSnapshot(),
                           let captured = correctionSnapshot,
-                          expected == captured else { return false }
+                          expected.application == captured.application,
+                          expected.selected == captured.selected else { return false }
                     return true
                 }
             )
