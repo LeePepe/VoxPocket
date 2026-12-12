@@ -81,8 +81,10 @@ public actor VoiceDictionaryStore: VoiceDictionaryRepository {
 
     public func suppress(source: String) async {
         await loadIfNeeded()
-        suppressed.insert(source)
-        values.removeAll { $0.source == source }
+        let normalizedSource = source.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !normalizedSource.isEmpty else { return }
+        suppressed.insert(normalizedSource)
+        values.removeAll { $0.source == normalizedSource }
         await persist()
     }
 

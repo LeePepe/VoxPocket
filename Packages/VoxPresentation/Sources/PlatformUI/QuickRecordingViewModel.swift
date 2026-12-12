@@ -546,8 +546,12 @@ public final class QuickRecordingViewModel: ObservableObject {
             } catch {
                 if !Task.isCancelled {
                     await self.muteGuard?.restore()
-                    // 优化失败，使用原始转录
-                    let outputText = self.ensureSentenceTerminator(self.rawTranscription)
+                    // 优化失败，使用本地词典修正后的原始转录
+                    let localMatches = await self.dictionaryUseCase?.topMatches(in: self.rawTranscription) ?? []
+                    let locallyCorrectedRaw = localMatches.reduce(self.rawTranscription) { text, match in
+                        text.replacingOccurrences(of: match.source, with: match.replacement, options: [.caseInsensitive])
+                    }
+                    let outputText = self.ensureSentenceTerminator(locallyCorrectedRaw)
                     self.logger.log(.debug, "Refinement failed, fallback to raw transcription", context: [
                         "raw_length": self.rawTranscription.count,
                         "output_length": outputText.count,
@@ -626,6 +630,11 @@ public final class QuickRecordingViewModel: ObservableObject {
                 return
             }
             try await clipboardService.simulatePaste()
+            guard !Task.isCancelled else {
+                isProcessing = false
+                await muteGuard?.restore()
+                return
+            }
             if let dictionaryUseCase, let snapshot = correctionSnapshot,
                snapshot.application == frontmostApplication,
                snapshot.selected.count <= 1200,
