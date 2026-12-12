@@ -672,10 +672,11 @@ public final class QuickRecordingViewModel: ObservableObject {
                     guard self.frontmostApplication != nil,
                           self.accessibilityService?.focusedApplicationIdentity() == self.frontmostApplication,
                           let expected = await self.accessibilityService?.focusedContextSnapshot() else {
-                        return correctionSnapshot == nil
+                        return false
                     }
                     if let captured = correctionSnapshot {
                         guard expected.application == captured.application,
+                              expected.elementIdentifier == captured.elementIdentifier,
                               expected.prefix == captured.prefix,
                               expected.selected == captured.selected,
                               expected.suffix == captured.suffix else { return false }

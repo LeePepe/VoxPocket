@@ -13,12 +13,14 @@ public struct FocusedApplicationIdentity: Equatable, Sendable {
 
 public struct FocusedContextSnapshot: Equatable, Sendable {
     public let application: FocusedApplicationIdentity
+    public let elementIdentifier: String?
     public let prefix: String
     public let selected: String
     public let suffix: String
 
-    public init(application: FocusedApplicationIdentity, prefix: String, selected: String, suffix: String) {
+    public init(application: FocusedApplicationIdentity, elementIdentifier: String? = nil, prefix: String, selected: String, suffix: String) {
         self.application = application
+        self.elementIdentifier = elementIdentifier
         self.prefix = prefix
         self.selected = selected
         self.suffix = suffix

@@ -178,7 +178,10 @@ public final class MacOSAccessibilityService: AccessibilityService, @unchecked S
         let (suffixEnd, endOverflow) = suffixStart.addingReportingOverflow(100)
         guard !endOverflow else { return nil }
         let suffixRange = CFRange(location: suffixStart, length: suffixEnd - suffixStart)
+        var identifier: AnyObject?
+        AXUIElementCopyAttributeValue(element, kAXIdentifierAttribute as CFString, &identifier)
         return FocusedContextSnapshot(application: application,
+                                      elementIdentifier: identifier as? String,
                                       prefix: copyParameterizedString(element, range: prefixRange) ?? "",
                                       selected: String(selected.prefix(1200)),
                                       suffix: copyParameterizedString(element, range: suffixRange) ?? "")
