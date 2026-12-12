@@ -661,6 +661,7 @@ public final class QuickRecordingViewModel: ObservableObject {
             guard accessibilityService?.focusedApplicationIdentity() == frontmostApplication else {
                 isProcessing = false
                 await muteGuard?.restore()
+                onComplete?(text)
                 return
             }
             try await clipboardService.simulatePaste()
