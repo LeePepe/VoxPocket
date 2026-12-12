@@ -677,7 +677,7 @@ public final class QuickRecordingViewModel: ObservableObject {
                         return false
                     }
                     guard let captured = correctionSnapshot else { return true }
-                    guard let expected = await self.accessibilityService?.focusedContextSnapshot() else { return true }
+                    guard let expected = await self.accessibilityService?.focusedContextSnapshot() else { return false }
                     guard expected.application == captured.application,
                           expected.elementIdentifier == captured.elementIdentifier,
                           expected.prefix == captured.prefix,
