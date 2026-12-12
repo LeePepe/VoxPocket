@@ -232,7 +232,7 @@ private extension DefaultStreamingInputCoordinator {
                     }
                     let locallyRendered = applyLocalMatches(rendered, matches: localMatches)
                     try editingUseCase.replaceVoiceZone(with: locallyRendered)
-                    refinedText = rendered
+                    refinedText = locallyRendered
                     await MainActor.run {
                         guard self.state.withLock({ $0.currentGeneration }) == generation,
                               !Task.isCancelled else { return }

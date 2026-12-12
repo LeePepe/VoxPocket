@@ -26,3 +26,9 @@ public protocol ClipboardService: AnyObject, Sendable {
     /// 剪贴板是否包含文本
     var hasText: Bool { get }
 }
+
+public extension ClipboardService {
+    func simulatePaste(beforePost: (@MainActor @Sendable () -> Bool)?) async throws {
+        try await simulatePaste()
+    }
+}
