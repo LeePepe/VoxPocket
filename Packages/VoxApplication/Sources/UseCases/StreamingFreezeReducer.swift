@@ -20,6 +20,11 @@ struct StreamingFreezeReducer: Sendable {
         lastSnapshot = snapshot
         let endsSentence = pendingDelta.contains { "。！？.!?\n".contains($0) }
         guard endsSentence || pendingDelta.count >= 600 else {
+            if !frozenOutput.isEmpty && !refined.hasPrefix(frozenOutput) {
+                frozenOutput = ""
+                overlapContext = ""
+                return refined
+            }
             let liveSuffix = unfrozenTail(of: refined)
             return frozenOutput.isEmpty ? refined : frozenOutput + liveSuffix
         }
