@@ -101,7 +101,8 @@ public actor VoiceDictionaryStore: VoiceDictionaryRepository {
         do {
             try await persist(to: fileURL)
         } catch {
-            loaded = false
+            // Keep the cleared in-memory state authoritative; do not reload stale disk data.
+            loaded = true
         }
     }
 
