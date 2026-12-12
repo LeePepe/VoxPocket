@@ -1,5 +1,14 @@
 import Foundation
 
+struct FocusedApplicationIdentity: Equatable, Sendable {
+    let bundleID: String
+    let appName: String
+    init(bundleID: String = "probe.bundle", appName: String = "Probe") {
+        self.bundleID = bundleID
+        self.appName = appName
+    }
+}
+
 // 生产 handlers、会话类型及事件目录原样注入；只替换设备、窗口与存储边界。
 @MainActor
 final class FakeAppDelegate {
