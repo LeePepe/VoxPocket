@@ -288,7 +288,10 @@ private extension DefaultStreamingInputCoordinator {
         }
         var result = text
         var accepted: [(Int, Int, String)] = []
-        for replacement in replacements.sorted(by: { $0.0 < $1.0 }) {
+        for replacement in replacements.sorted(by: {
+            if $0.0 != $1.0 { return $0.0 < $1.0 }
+            return ($0.1 - $0.0) > ($1.1 - $1.0)
+        }) {
             guard accepted.last?.1 ?? -1 <= replacement.0 else { continue }
             accepted.append(replacement)
         }

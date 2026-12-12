@@ -306,6 +306,7 @@ public final class WindowManager: ObservableObject {
         showWindow(.quickRecording)
 
         if let viewModel = viewModels[.quickRecording] as? QuickRecordingViewModel {
+            viewModel.setPressTimeApplication(MacOSAccessibilityService.shared.focusedApplicationIdentity())
             await viewModel.startRecording()
         }
     }
