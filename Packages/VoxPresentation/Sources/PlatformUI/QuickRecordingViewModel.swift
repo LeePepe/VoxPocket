@@ -687,8 +687,9 @@ public final class QuickRecordingViewModel: ObservableObject {
                selected != text, !selected.isEmpty,
                selected.trimmingCharacters(in: .punctuationCharacters) != text.trimmingCharacters(in: .punctuationCharacters) {
                 let replacement = text.trimmingCharacters(in: .punctuationCharacters)
-                guard !replacement.isEmpty else { return }
-                _ = await dictionaryUseCase.recordCorrection(source: selected, replacement: replacement)
+                if !replacement.isEmpty {
+                    _ = await dictionaryUseCase.recordCorrection(source: selected, replacement: replacement)
+                }
             }
             logger.log(.debug, "Pasted refined text", context: [
                 "text_length": text.count,

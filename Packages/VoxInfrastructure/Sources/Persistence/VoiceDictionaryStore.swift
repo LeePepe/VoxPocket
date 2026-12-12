@@ -69,7 +69,6 @@ public actor VoiceDictionaryStore: VoiceDictionaryRepository {
         }
         let entry = VoiceDictionaryEntry(source: normalizedSource, replacement: normalizedReplacement)
         values.append(entry)
-        await persist()
         return entry
     }
 
