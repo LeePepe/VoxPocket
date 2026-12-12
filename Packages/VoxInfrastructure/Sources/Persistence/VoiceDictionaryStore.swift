@@ -69,7 +69,6 @@ public actor VoiceDictionaryStore: VoiceDictionaryRepository {
         }
         let entry = VoiceDictionaryEntry(source: normalizedSource, replacement: normalizedReplacement)
         values.append(entry)
-        await persist()
         return entry
     }
 
@@ -114,9 +113,13 @@ public actor VoiceDictionaryStore: VoiceDictionaryRepository {
             .filter { entry in
                 guard !entry.source.isEmpty, !entry.replacement.isEmpty,
                       entry.occurrences >= 2, text.localizedCaseInsensitiveContains(entry.source) else { return false }
-                return !values.contains { other in
-                    other.source.caseInsensitiveCompare(entry.source) == .orderedSame
-                        && other.replacement != entry.replacement && other.occurrences >= entry.occurrences
+                let competing = values.filter {
+                    $0.source.caseInsensitiveCompare(entry.source) == .orderedSame
+                        && $0.replacement != entry.replacement && $0.occurrences >= entry.occurrences
+                }
+                guard !competing.isEmpty else { return true }
+                return competing.allSatisfy {
+                    ($0.occurrences, $0.replacement) < (entry.occurrences, entry.replacement)
                 }
             }
             .sorted { ($0.source.count, $0.updatedAt) > ($1.source.count, $1.updatedAt) }
