@@ -579,7 +579,7 @@ public final class QuickRecordingViewModel: ObservableObject {
         let original = text
         var result = original
         var replacements: [(Int, Int, String)] = []
-        for match in matches {
+        for match in matches.sorted(by: { $0.source.count > $1.source.count }) {
             let source = match.source
             let wordLike = source.allSatisfy { $0.isLetter || $0.isNumber }
                 && !source.unicodeScalars.contains { $0.value >= 0x3400 && $0.value <= 0x9FFF }
@@ -673,17 +673,16 @@ public final class QuickRecordingViewModel: ObservableObject {
                     guard let self else { return false }
                     guard self.requiresFocusedApplicationValidation else { return true }
                     guard self.frontmostApplication != nil,
-                          self.accessibilityService?.focusedApplicationIdentity() == self.frontmostApplication,
-                          let expected = await self.accessibilityService?.focusedContextSnapshot() else {
+                          self.accessibilityService?.focusedApplicationIdentity() == self.frontmostApplication else {
                         return false
                     }
-                    if let captured = correctionSnapshot {
-                        guard expected.application == captured.application,
-                              expected.elementIdentifier == captured.elementIdentifier,
-                              expected.prefix == captured.prefix,
-                              expected.selected == captured.selected,
-                              expected.suffix == captured.suffix else { return false }
-                    }
+                    guard let captured = correctionSnapshot else { return true }
+                    guard let expected = await self.accessibilityService?.focusedContextSnapshot() else { return true }
+                    guard expected.application == captured.application,
+                          expected.elementIdentifier == captured.elementIdentifier,
+                          expected.prefix == captured.prefix,
+                          expected.selected == captured.selected,
+                          expected.suffix == captured.suffix else { return false }
                     return true
                 }
             )

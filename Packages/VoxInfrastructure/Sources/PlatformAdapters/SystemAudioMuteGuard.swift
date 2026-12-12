@@ -38,8 +38,15 @@ public final class SystemAudioMuteGuard: SystemAudioMuteGuarding, @unchecked Sen
         }
         guard shouldMute else { return }
         guard !wasMuted else { return }
+        guard setMute(device, muted: true) else {
+            state.withLock {
+                $0.saved = nil
+                $0.forcedDevice = nil
+                $0.forcedMute = nil
+            }
+            return
+        }
         installMuteListener(for: device)
-        _ = setMute(device, muted: true)
     }
 
     public func restoreSynchronously() {
