@@ -10,6 +10,7 @@ import PlatformAdapters
 import UIShared
 import LokiKit
 import VoxSpeech
+import Persistence
 
 /// 快速录音 ViewModel
 ///
@@ -524,7 +525,11 @@ public final class QuickRecordingViewModel: ObservableObject {
                 }
 
                 if !Task.isCancelled {
-                    let outputText = self.ensureSentenceTerminator(self.refinedText)
+                    let matches = await self.dictionaryUseCase?.topMatches(in: self.refinedText) ?? []
+                    let locallyCorrected = matches.reduce(self.refinedText) { text, match in
+                        text.replacingOccurrences(of: match.source, with: match.replacement, options: [.caseInsensitive])
+                    }
+                    let outputText = self.ensureSentenceTerminator(locallyCorrected)
                     let refinementMs = Int(Date().timeIntervalSince(refinementStart) * 1000)
                     self.logger.log(.debug, "Refinement completed", context: [
                         "raw_length": self.rawTranscription.count,
@@ -548,9 +553,7 @@ public final class QuickRecordingViewModel: ObservableObject {
                     await self.muteGuard?.restore()
                     // 优化失败，使用本地词典修正后的原始转录
                     let localMatches = await self.dictionaryUseCase?.topMatches(in: self.rawTranscription) ?? []
-                    let locallyCorrectedRaw = localMatches.reduce(self.rawTranscription) { text, match in
-                        text.replacingOccurrences(of: match.source, with: match.replacement, options: [.caseInsensitive])
-                    }
+                    let locallyCorrectedRaw = self.applyDictionaryMatches(self.rawTranscription, matches: localMatches)
                     let outputText = self.ensureSentenceTerminator(locallyCorrectedRaw)
                     self.logger.log(.debug, "Refinement failed, fallback to raw transcription", context: [
                         "raw_length": self.rawTranscription.count,
@@ -561,6 +564,29 @@ public final class QuickRecordingViewModel: ObservableObject {
                 }
             }
         }
+    }
+
+    private func applyDictionaryMatches(_ text: String, matches: [VoiceDictionaryEntry]) -> String {
+        var result = text
+        for match in matches {
+            let source = match.source
+            let replacement = match.replacement
+            let wordLike = source.allSatisfy { $0.isLetter || $0.isNumber }
+            var searchOffset = 0
+            while searchOffset < result.count,
+                  let range = result.range(of: source, options: [.caseInsensitive], range: result.index(result.startIndex, offsetBy: searchOffset)..<result.endIndex, locale: nil) {
+                let lowerOffset = result.distance(from: result.startIndex, to: range.lowerBound)
+                if wordLike,
+                   (range.lowerBound != result.startIndex && result[result.index(before: range.lowerBound)].isLetter)
+                    || (range.upperBound != result.endIndex && result[range.upperBound].isLetter) {
+                    searchOffset = lowerOffset + source.count
+                    continue
+                }
+                result.replaceSubrange(range, with: replacement)
+                searchOffset = lowerOffset + replacement.count
+            }
+        }
+        return result
     }
 
     private static let sentenceTerminators = CharacterSet(charactersIn: ".!?。！？")
