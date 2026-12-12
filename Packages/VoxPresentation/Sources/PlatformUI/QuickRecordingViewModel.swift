@@ -363,6 +363,7 @@ public final class QuickRecordingViewModel: ObservableObject {
         guard let finalResult = finalResultCapture else { throw CancellationError() }
         defer { cancelFinalResultCapture() }
         try await control.completeQuickRecordingRelease(snapshot)
+        await muteGuard?.restore()
         try Task.checkCancellation()
         let captured = finalResult.capturedText ?? ""
         rawTranscription = captured.isEmpty
@@ -628,6 +629,7 @@ public final class QuickRecordingViewModel: ObservableObject {
             if let dictionaryUseCase, let snapshot = correctionSnapshot,
                snapshot.application == frontmostApplication,
                snapshot.selected.count <= 1200,
+               !snapshot.selected.isEmpty,
                let selected = Optional(snapshot.selected),
                selected != text, !selected.isEmpty {
                 _ = await dictionaryUseCase.recordCorrection(source: selected, replacement: text)
