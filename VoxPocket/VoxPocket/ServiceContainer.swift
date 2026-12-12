@@ -275,7 +275,7 @@ public final class ServiceContainer: ObservableObject {
                                                  azureTextConfigured: availability.textConfigured)
             }; quickEditingUseCase = DefaultEditingUseCase()
         quickRecordingUseCase = DefaultRecordingUseCase(coordinator: quickTranscriber, telemetry: telemetryService); quickTranscriptionUseCase = DefaultTranscriptionUseCase(coordinator: quickTranscriber, editing: quickEditingUseCase, telemetry: telemetryService); quickRefinementUseCase = DefaultRefinementUseCase(runner: quickRefinementRunner, editing: quickEditingUseCase, telemetry: telemetryService)
-        voiceDictionaryStore = VoiceDictionaryStore()
+        voiceDictionaryStore = VoiceDictionaryStore.shared
         voiceDictionaryUseCase = DefaultVoiceDictionaryUseCase(store: voiceDictionaryStore, preferences: preferencesStore)
         quickStreamingInputCoordinator = DefaultStreamingInputCoordinator(editing: quickEditingUseCase, transcription: quickTranscriptionUseCase, refinement: quickRefinementUseCase, dictionaryUseCase: voiceDictionaryUseCase)
         systemAudioMuteGuard = SystemAudioMuteGuard.shared
