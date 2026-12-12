@@ -625,7 +625,9 @@ public final class QuickRecordingViewModel: ObservableObject {
                 return
             }
             try await clipboardService.simulatePaste()
-            if let dictionaryUseCase, let selected = correctionSnapshot?.selected,
+            if let dictionaryUseCase, let snapshot = correctionSnapshot,
+               snapshot.application == frontmostApplication,
+               let selected = Optional(snapshot.selected),
                selected != text, !selected.isEmpty {
                 _ = await dictionaryUseCase.recordCorrection(source: selected, replacement: text)
             }

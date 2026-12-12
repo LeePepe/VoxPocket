@@ -255,9 +255,11 @@ private extension DefaultStreamingInputCoordinator {
         for match in matches {
             let source = match.source
             let replacement = match.replacement
-            let ranges = result.ranges(of: source).reversed()
-            for range in ranges {
+            var searchStart = result.startIndex
+            while let range = result.range(of: source, options: [.caseInsensitive], range: searchStart..<result.endIndex, locale: nil) {
                 result.replaceSubrange(range, with: replacement)
+                searchStart = result.index(result.startIndex, offsetBy: min(result.distance(from: result.startIndex, to: range.lowerBound) + replacement.count, result.count))
+                if searchStart >= result.endIndex { break }
             }
         }
         return result
