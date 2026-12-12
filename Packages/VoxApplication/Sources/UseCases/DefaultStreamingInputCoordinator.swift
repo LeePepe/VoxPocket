@@ -39,6 +39,7 @@ public final class DefaultStreamingInputCoordinator: @unchecked Sendable {
         var currentTask: Task<Void, Never>? = nil
         var currentTaskCompletion: AsyncStream<Void>? = nil
         var lastRefinedText: String = ""
+        var lastModelRefinedText: String = ""
         var lastRefinedSnapshotText: String = ""
         var freezeReducer = StreamingFreezeReducer()
         var chunkCancellable: AnyCancellable? = nil
@@ -85,6 +86,7 @@ extension DefaultStreamingInputCoordinator: StreamingInputCoordinator {
             s.currentSnapshotText = ""
             s.currentGeneration = 0
             s.lastRefinedText = ""
+            s.lastModelRefinedText = ""
             s.lastRefinedSnapshotText = ""
             s.freezeReducer.reset()
             return true
@@ -138,9 +140,7 @@ extension DefaultStreamingInputCoordinator: StreamingInputCoordinator {
             finished = await waitForRefinement(completion)
         }
 
-        let timeoutSnapshot = state.withLock { $0.currentSnapshotText }
-        let timeoutMatches = await dictionaryUseCase?.topMatches(in: timeoutSnapshot) ?? []
-        let (finalText, shouldCancel) = state.withLock { s in
+        let (candidateText, shouldCancel, fellBackToRaw) = state.withLock { s in
             let hasLatestRefinement = finished && !s.lastRefinedText.isEmpty
                 && s.lastRefinedSnapshotText == s.currentSnapshotText
             if !hasLatestRefinement {
@@ -149,10 +149,18 @@ extension DefaultStreamingInputCoordinator: StreamingInputCoordinator {
             }
             s.currentTask = nil
             s.currentTaskCompletion = nil
-            let raw = hasLatestRefinement ? s.lastRefinedText : s.currentSnapshotText
-            return (hasLatestRefinement ? raw : applyLocalMatches(raw, matches: timeoutMatches),
-                    !hasLatestRefinement && !s.currentSnapshotText.isEmpty)
+            if hasLatestRefinement {
+                let finalized = s.freezeReducer.finalize(
+                    snapshot: s.currentSnapshotText,
+                    refined: s.lastModelRefinedText
+                )
+                return (finalized, false, s.freezeReducer.shouldUseRawFallback)
+            }
+            return (s.currentSnapshotText, !s.currentSnapshotText.isEmpty, true)
         }
+        let finalText = fellBackToRaw
+            ? await dictionaryUseCase?.applyLocally(to: candidateText) ?? candidateText
+            : candidateText
         if shouldCancel { refinementUseCase.cancel() }
         if !finalText.isEmpty {
             if !voiceZoneReflects(finalText) {
@@ -174,6 +182,7 @@ extension DefaultStreamingInputCoordinator: StreamingInputCoordinator {
             s.currentTaskCompletion = nil
             s.currentSnapshotText = ""
             s.lastRefinedText = ""
+            s.lastModelRefinedText = ""
             s.lastRefinedSnapshotText = ""
             s.isStreaming = false
         }
@@ -219,7 +228,6 @@ private extension DefaultStreamingInputCoordinator {
         guard state.withLock({ $0.currentGeneration }) == generation,
               !Task.isCancelled else { return }
         var refinedText = ""
-        let localMatches = await dictionaryUseCase?.topMatches(in: snapshot) ?? []
         guard state.withLock({ $0.currentGeneration }) == generation, !Task.isCancelled else { return }
         do {
             // Learned values are retained for local post-processing; remote refinement receives original text only.
@@ -227,31 +235,54 @@ private extension DefaultStreamingInputCoordinator {
                 guard state.withLock({ $0.currentGeneration }) == generation,
                       !Task.isCancelled else { return }
                 if case .chunk(let text) = event {
-                    let rendered = state.withLock { state in
-                        state.freezeReducer.reduce(snapshot: snapshot, refined: text)
+                    refinedText = text
+                    let (rendered, useRaw) = state.withLock { state -> (String, Bool) in
+                        let output = state.freezeReducer.reduce(snapshot: snapshot, refined: text)
+                        return (output, state.freezeReducer.shouldUseRawFallback)
                     }
-                    let locallyRendered = applyLocalMatches(rendered, matches: localMatches)
+                    let localSource = useRaw ? snapshot : rendered
+                    let locallyRendered = await dictionaryUseCase?.applyLocally(to: localSource) ?? localSource
+                    guard state.withLock({ $0.currentGeneration }) == generation, !Task.isCancelled else { return }
                     try editingUseCase.replaceVoiceZone(with: locallyRendered)
-                    refinedText = locallyRendered
                     await MainActor.run {
                         guard self.state.withLock({ $0.currentGeneration }) == generation,
                               !Task.isCancelled else { return }
                         self.refinedVoiceTextSubject.send(locallyRendered)
                     }
+                    if useRaw { break }
                 }
             }
-            state.withLock { s in
-                guard s.currentGeneration == generation, !Task.isCancelled else { return }
-                let rendered = s.freezeReducer.reduce(snapshot: snapshot, refined: refinedText)
-                s.lastRefinedText = rendered
+            guard state.withLock({ $0.currentGeneration == generation }), !Task.isCancelled else { return }
+            let (modelOutput, useRaw) = state.withLock { s -> (String, Bool) in
+                let output = refinedText.isEmpty
+                    ? snapshot
+                    : s.freezeReducer.reduce(snapshot: snapshot, refined: refinedText, pauseBoundary: true)
+                return (output, s.freezeReducer.shouldUseRawFallback)
+            }
+            let finalSource = useRaw ? snapshot : modelOutput
+            let finalOutput = await dictionaryUseCase?.applyLocally(to: finalSource) ?? finalSource
+            guard state.withLock({ $0.currentGeneration == generation }), !Task.isCancelled else { return }
+            let shouldPublish = state.withLock { s -> Bool in
+                guard s.currentGeneration == generation else { return false }
+                s.lastModelRefinedText = finalSource
+                s.lastRefinedText = finalOutput
                 s.lastRefinedSnapshotText = snapshot
+                return finalOutput != refinedText
+            }
+            if shouldPublish {
+                try editingUseCase.replaceVoiceZone(with: finalOutput)
+                await MainActor.run {
+                    guard self.state.withLock({ $0.currentGeneration == generation }), !Task.isCancelled else { return }
+                    self.refinedVoiceTextSubject.send(finalOutput)
+                }
             }
         } catch {
             if !Task.isCancelled {
-                let fallback = applyLocalMatches(snapshot, matches: localMatches)
+                let fallback = await dictionaryUseCase?.applyLocally(to: snapshot) ?? snapshot
                 let isCurrent = state.withLock { state -> Bool in
                     guard state.currentGeneration == generation else { return false }
                     state.lastRefinedText = fallback
+                    state.lastModelRefinedText = snapshot
                     state.lastRefinedSnapshotText = snapshot
                     return true
                 }
@@ -265,40 +296,6 @@ private extension DefaultStreamingInputCoordinator {
                 logger.error("refineText stream error (gen=\(generation)): \(error.localizedDescription)")
             }
         }
-    }
-
-    func applyLocalMatches(_ text: String, matches: [VoiceDictionaryEntry]) -> String {
-        var replacements: [(Int, Int, String)] = []
-        for match in matches.sorted(by: { $0.source.count > $1.source.count }) {
-            let source = match.source
-            let wordLike = source.allSatisfy { $0.isLetter || $0.isNumber }
-            && !source.unicodeScalars.contains { $0.value >= 0x3400 && $0.value <= 0x9FFF }
-            var searchOffset = 0
-            while searchOffset < text.count,
-              let range = text.range(of: source, options: [.caseInsensitive], range: text.index(text.startIndex, offsetBy: searchOffset)..<text.endIndex, locale: nil) {
-            let lower = text.distance(from: text.startIndex, to: range.lowerBound)
-            let upper = text.distance(from: text.startIndex, to: range.upperBound)
-            let prefix = lower > 0 ? text[text.index(text.startIndex, offsetBy: lower - 1)] : nil
-            let suffix = upper < text.count ? text[text.index(text.startIndex, offsetBy: upper)] : nil
-            if !wordLike || !((prefix?.isLetter == true || prefix?.isNumber == true) || (suffix?.isLetter == true || suffix?.isNumber == true)) {
-                replacements.append((lower, upper, match.replacement))
-                }
-            searchOffset = upper
-            }
-        }
-        var result = text
-        var accepted: [(Int, Int, String)] = []
-        for replacement in replacements.sorted(by: {
-            if $0.0 != $1.0 { return $0.0 < $1.0 }
-            return ($0.1 - $0.0) > ($1.1 - $1.0)
-        }) {
-            guard accepted.last?.1 ?? -1 <= replacement.0 else { continue }
-            accepted.append(replacement)
-        }
-        for (lower, upper, replacement) in accepted.reversed() {
-            result.replaceSubrange(text.index(text.startIndex, offsetBy: lower)..<text.index(text.startIndex, offsetBy: upper), with: replacement)
-        }
-        return result
     }
 
     func waitForRefinement(_ completion: AsyncStream<Void>) async -> Bool {

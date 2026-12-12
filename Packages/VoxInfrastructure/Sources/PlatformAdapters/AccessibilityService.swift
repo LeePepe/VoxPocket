@@ -86,4 +86,31 @@ public protocol AccessibilityService: AnyObject, Sendable {
 
     /// Captures only bounded non-secure focused context using parameterized ranges.
     func focusedContextSnapshot() async -> FocusedContextSnapshot?
+
+    /// Emits bounded focused-context snapshots for the requested interval.
+    func observeFocusedContext(for duration: Duration, pollInterval: Duration) -> AsyncStream<FocusedContextSnapshot?>
+}
+
+public extension AccessibilityService {
+    func observeFocusedContext(
+        for duration: Duration,
+        pollInterval: Duration = .milliseconds(150)
+    ) -> AsyncStream<FocusedContextSnapshot?> {
+        AsyncStream { continuation in
+            let task = Task {
+                let clock = ContinuousClock()
+                let deadline = clock.now.advanced(by: duration)
+                while !Task.isCancelled, clock.now < deadline {
+                    continuation.yield(await focusedContextSnapshot())
+                    do {
+                        try await Task.sleep(for: pollInterval)
+                    } catch {
+                        break
+                    }
+                }
+                continuation.finish()
+            }
+            continuation.onTermination = { _ in task.cancel() }
+        }
+    }
 }

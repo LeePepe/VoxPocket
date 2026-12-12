@@ -41,7 +41,9 @@ public struct MacOSSettingsView: View {
         loadShortcuts = nil
         self.localModelLoadingStatus = localModelLoadingStatus
         _dictionaryStore = State(initialValue: dictionaryUseCase ?? DefaultVoiceDictionaryUseCase(
-            store: VoiceDictionaryStore.shared, preferences: UserDefaultsPreferencesStore.shared
+            store: VoiceDictionaryStore.shared,
+            preferences: UserDefaultsPreferencesStore.shared,
+            matchingPolicy: VoiceDictionaryStore.defaultMatchingPolicy
         ))
     }
 
@@ -59,7 +61,9 @@ public struct MacOSSettingsView: View {
         self.loadProviderSettings = loadProviderSettings
         self.loadShortcuts = loadShortcuts
         _dictionaryStore = State(initialValue: DefaultVoiceDictionaryUseCase(
-            store: VoiceDictionaryStore.shared, preferences: UserDefaultsPreferencesStore.shared
+            store: VoiceDictionaryStore.shared,
+            preferences: UserDefaultsPreferencesStore.shared,
+            matchingPolicy: VoiceDictionaryStore.defaultMatchingPolicy
         ))
         _selection = State(initialValue: initialSection)
     }

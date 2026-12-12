@@ -31,11 +31,14 @@ public final class QuickRecordingViewModel: ObservableObject {
     private let accessibilityService: (any AccessibilityService)?
     private let dictionaryUseCase: (any VoiceDictionaryUseCase)?
     private let muteGuard: (any SystemAudioMuteGuarding)?
+    private let deadlineScheduler: any QuickRecordingDeadlineScheduling
+    private let releaseTimeout: Duration
     private var frontmostApplication: FocusedApplicationIdentity?
     private let requiresFocusedApplicationValidation: Bool
 
     private var cancellables = Set<AnyCancellable>()
     private var streamingTask: Task<Void, Never>?
+    private var postPasteObservationTask: Task<Void, Never>?
 
     // MARK: - 计时
 
@@ -76,9 +79,30 @@ public final class QuickRecordingViewModel: ObservableObject {
     private var finalResultCapture: QuickRecordingFinalResultWaiter?
     private var releasePreparationError: Error?
     private var recognitionEnded = false
+    private var releaseDeadlineJob: (any QuickRecordingDeadlineJob)?
+    private var releaseCompletionTask: Task<Void, Error>?
+    private var releaseCompletionTaskID: UUID?
+    private var sessionGeneration: UInt64 = 0
+    private var releaseDeadlineExpired = false
+    private var hasCompletedOutput = false
+    private var releaseStage: ReleaseStage = .inactive
+
+    private enum ReleaseStage {
+        case inactive
+        case rawFinalization
+        case refinement
+        case completed
+    }
 
     public var isStartingRecording: Bool {
         isStartingRecordingInternal
+    }
+
+    deinit {
+        muteGuard?.restoreSynchronously()
+        releaseDeadlineJob?.cancel()
+        releaseCompletionTask?.cancel()
+        postPasteObservationTask?.cancel()
     }
 
     public var showsLiveTranscription: Bool {
@@ -139,7 +163,9 @@ public final class QuickRecordingViewModel: ObservableObject {
         accessibilityService: (any AccessibilityService)? = nil,
         dictionaryUseCase: (any VoiceDictionaryUseCase)? = nil,
         muteGuard: (any SystemAudioMuteGuarding)? = nil,
-        frontmostApplication: FocusedApplicationIdentity? = nil
+        frontmostApplication: FocusedApplicationIdentity? = nil,
+        deadlineScheduler: any QuickRecordingDeadlineScheduling = ContinuousQuickRecordingDeadlineScheduler(),
+        releaseTimeout: Duration = QuickRecordingReleaseLifecycle.recognitionTimeout
     ) {
         self.recordingUseCase = recordingUseCase
         self.transcriptionUseCase = transcriptionUseCase
@@ -151,6 +177,8 @@ public final class QuickRecordingViewModel: ObservableObject {
         self.accessibilityService = accessibilityService
         self.dictionaryUseCase = dictionaryUseCase
         self.muteGuard = muteGuard
+        self.deadlineScheduler = deadlineScheduler
+        self.releaseTimeout = releaseTimeout
         self.frontmostApplication = frontmostApplication
         self.requiresFocusedApplicationValidation = accessibilityService != nil
 
@@ -163,7 +191,7 @@ public final class QuickRecordingViewModel: ObservableObject {
         recordingUseCase.statePublisher
             .receive(on: DispatchQueue.main)
             .sink { [weak self] state in
-                guard let self else { return }
+                guard let self, !self.hasCompletedOutput else { return }
                 if state.isActive {
                     self.recorderStatus = .listening
                 } else if !self.isProcessing {
@@ -225,6 +253,14 @@ public final class QuickRecordingViewModel: ObservableObject {
             return
         }
         isStartingRecordingInternal = true
+        sessionGeneration &+= 1
+        cancelReleaseDeadline()
+        releaseDeadlineExpired = false
+        hasCompletedOutput = false
+        releaseStage = .inactive
+        cancelReleaseCompletionTask()
+        postPasteObservationTask?.cancel()
+        postPasteObservationTask = nil
         shouldStopAfterStart = false
         releaseSnapshot = nil
         releasePreparationError = nil
@@ -266,8 +302,8 @@ public final class QuickRecordingViewModel: ObservableObject {
         finalResultCapture = QuickRecordingFinalResultWaiter(
             publisher: transcriptionUseCase.finalResultPublisher, armImmediately: false
         )
-        try await recordingUseCase.startRecording()
         await muteGuard?.muteAfterCueCompletion()
+        try await recordingUseCase.startRecording()
         recorderStatus = .listening
         sessionStartTime = Date()
         logger.debug("Recording started")
@@ -278,6 +314,7 @@ public final class QuickRecordingViewModel: ObservableObject {
     }
 
     private func cleanupFailedStart() async {
+        await muteGuard?.restore()
         cancelPendingProcessing()
         guard let control = recordingUseCase as? any QuickRecordingUseCase,
               let snapshot = releaseSnapshot ?? (try? control.freezeQuickRecordingRelease()) else { return }
@@ -309,9 +346,13 @@ public final class QuickRecordingViewModel: ObservableObject {
             let snapshot = try control.freezeQuickRecordingRelease()
             releaseSnapshot = snapshot
             if snapshot.hasRecognizedSpeech {
+                releaseStage = .rawFinalization
+                scheduleReleaseDeadline(for: sessionGeneration)
                 finalResultCapture?.armDeadline()
             } else {
                 isDiscardingRelease = true
+                releaseStage = .inactive
+                cancelReleaseDeadline()
                 cancelPendingProcessing()
             }
             return snapshot.hasRecognizedSpeech
@@ -341,6 +382,7 @@ public final class QuickRecordingViewModel: ObservableObject {
                 try await discardEmptyRecording(snapshot)
             }
         } catch {
+            guard !hasCompletedOutput else { return }
             notifyRecognitionEnded()
             cancelPendingProcessing()
             await muteGuard?.restore()
@@ -361,12 +403,15 @@ public final class QuickRecordingViewModel: ObservableObject {
     }
 
     private func finishEligibleRecording(_ snapshot: QuickRecordingReleaseSnapshot) async throws {
+        let generation = sessionGeneration
         guard let control = recordingUseCase as? any QuickRecordingUseCase else { return }
         let liveSnapshot = liveTranscription
         guard let finalResult = finalResultCapture else { throw CancellationError() }
         defer { cancelFinalResultCapture() }
-        try await control.completeQuickRecordingRelease(snapshot)
+        try await completeQuickRecordingRelease(snapshot, using: control)
+        guard generation == sessionGeneration, !hasCompletedOutput else { return }
         await muteGuard?.restore()
+        guard generation == sessionGeneration, !hasCompletedOutput else { return }
         try Task.checkCancellation()
         let captured = finalResult.capturedText ?? ""
         rawTranscription = captured.isEmpty
@@ -383,13 +428,20 @@ public final class QuickRecordingViewModel: ObservableObject {
             onNoResult?()
             return
         }
+        if releaseDeadlineExpired {
+            await completeWithText(ensureSentenceTerminator(rawTranscription), generation: generation)
+            return
+        }
+        releaseStage = .refinement
         recorderStatus = .refining
         if let coordinator = streamingCoordinator {
             await coordinator.stopStreaming()
-            await completeWithText(ensureSentenceTerminator(refinedText.isEmpty ? rawTranscription : refinedText))
+            guard generation == sessionGeneration else { return }
+            await completeWithText(ensureSentenceTerminator(refinedText.isEmpty ? rawTranscription : refinedText), generation: generation)
         } else {
             try await transcriptionUseCase.commitCurrentTranscription()
-            await performRefinement()
+            guard generation == sessionGeneration else { return }
+            await performRefinement(generation: generation)
         }
     }
 
@@ -418,19 +470,29 @@ public final class QuickRecordingViewModel: ObservableObject {
     }
 
     private func cancelPendingProcessing() {
+        cancelReleaseDeadline()
+        cancelReleaseCompletionTask()
         cancelFinalResultCapture()
         streamingTask?.cancel()
         streamingTask = nil
         streamingCoordinator?.cancel()
         refinementUseCase.cancel()
+        postPasteObservationTask?.cancel()
+        postPasteObservationTask = nil
     }
 
     public func cancelRecording() async {
+        sessionGeneration &+= 1
+        releaseStage = .inactive
+        cancelReleaseDeadline()
+        cancelReleaseCompletionTask()
         notifyRecognitionEnded()
         streamingTask?.cancel()
         streamingTask = nil
         streamingCoordinator?.cancel()
         refinementUseCase.cancel()
+        postPasteObservationTask?.cancel()
+        postPasteObservationTask = nil
         await muteGuard?.restore()
 
         if recorderStatus == .listening, let control = recordingUseCase as? any QuickRecordingUseCase,
@@ -464,6 +526,12 @@ public final class QuickRecordingViewModel: ObservableObject {
             return finalText
         }
 
+        if releaseDeadlineExpired {
+            let captured = finalResultCapture?.capturedText ?? ""
+            if !captured.isEmpty { return captured }
+            return liveTranscription.isEmpty ? liveSnapshot : liveTranscription
+        }
+
         logger.debug("waitForCompletedTranscription: finalResultTask timed out, falling back to settle (liveTranscription length=\(self.liveTranscription.count))")
         let settled = await waitForTranscriptionToSettle(maxWait: settleMaxWait)
         if !settled.isEmpty { return settled }
@@ -484,7 +552,9 @@ public final class QuickRecordingViewModel: ObservableObject {
 
         while Date() < deadline {
             guard !Task.isCancelled else { return "" }
+            if releaseDeadlineExpired { return liveTranscription.isEmpty ? lastSnapshot : liveTranscription }
             try? await Task.sleep(for: .seconds(pollInterval))
+            if releaseDeadlineExpired { return liveTranscription.isEmpty ? lastSnapshot : liveTranscription }
 
             if liveTranscription != lastSnapshot {
                 lastSnapshot = liveTranscription
@@ -500,7 +570,7 @@ public final class QuickRecordingViewModel: ObservableObject {
         return liveTranscription
     }
 
-    private func performRefinement() async {
+    private func performRefinement(generation: UInt64) async {
         let refinementStart = Date()
         let metadata = TranscriptionMetadata(
             type: .final,
@@ -527,8 +597,10 @@ public final class QuickRecordingViewModel: ObservableObject {
                 }
 
                 if !Task.isCancelled {
-                    let matches = await self.dictionaryUseCase?.topMatches(in: self.refinedText) ?? []
-                    let locallyCorrected = self.applyDictionaryMatches(self.refinedText, matches: matches)
+                    guard self.sessionGeneration == generation else { return }
+                    let currentRefinedText = self.refinedText
+                    let locallyCorrected = await self.dictionaryUseCase?.applyLocally(to: currentRefinedText) ?? currentRefinedText
+                    guard !Task.isCancelled, self.sessionGeneration == generation else { return }
                     let outputText = self.ensureSentenceTerminator(locallyCorrected)
                     let refinementMs = Int(Date().timeIntervalSince(refinementStart) * 1000)
                     self.logger.log(.debug, "Refinement completed", context: [
@@ -546,70 +618,33 @@ public final class QuickRecordingViewModel: ObservableObject {
                             "source": "quick"
                         ]
                     )
-                    await self.completeWithText(outputText)
-                } else if !self.rawTranscription.isEmpty && !Task.isCancelled {
-                    let matches = await self.dictionaryUseCase?.topMatches(in: self.rawTranscription) ?? []
-                    let locallyCorrectedRaw = self.applyDictionaryMatches(self.rawTranscription, matches: matches)
+                    await self.completeWithText(outputText, generation: generation)
+                } else if !self.rawTranscription.isEmpty && !Task.isCancelled && self.sessionGeneration == generation {
+                    let locallyCorrectedRaw = await self.dictionaryUseCase?.applyLocally(to: self.rawTranscription) ?? self.rawTranscription
                     self.isProcessing = false
-                    await self.completeWithText(self.ensureSentenceTerminator(locallyCorrectedRaw))
+                    await self.completeWithText(self.ensureSentenceTerminator(locallyCorrectedRaw), generation: generation)
                 }
             } catch {
                 guard !Task.isCancelled else {
+                    guard self.sessionGeneration == generation else { return }
                     self.isProcessing = false
                     await self.muteGuard?.restore()
-                    self.onNoResult?()
+                    if !self.releaseDeadlineExpired { self.onNoResult?() }
                     return
                 }
+                guard self.sessionGeneration == generation else { return }
                 await self.muteGuard?.restore()
                 // 优化失败，使用本地词典修正后的原始转录
-                let localMatches = await self.dictionaryUseCase?.topMatches(in: self.rawTranscription) ?? []
-                let locallyCorrectedRaw = self.applyDictionaryMatches(self.rawTranscription, matches: localMatches)
+                let locallyCorrectedRaw = await self.dictionaryUseCase?.applyLocally(to: self.rawTranscription) ?? self.rawTranscription
                 let outputText = self.ensureSentenceTerminator(locallyCorrectedRaw)
                 self.logger.log(.debug, "Refinement failed, fallback to raw transcription", context: [
                     "raw_length": self.rawTranscription.count,
                     "output_length": outputText.count,
                     "text_changed": outputText != self.rawTranscription
                 ])
-                await self.completeWithText(outputText)
+                await self.completeWithText(outputText, generation: generation)
             }
         }
-    }
-
-    private func applyDictionaryMatches(_ text: String, matches: [VoiceDictionaryEntry]) -> String {
-        let original = text
-        var result = original
-        var replacements: [(Int, Int, String)] = []
-        for match in matches.sorted(by: { $0.source.count > $1.source.count }) {
-            let source = match.source
-            let wordLike = source.allSatisfy { $0.isLetter || $0.isNumber }
-                && !source.unicodeScalars.contains { $0.value >= 0x3400 && $0.value <= 0x9FFF }
-            var searchOffset = 0
-            while searchOffset < original.count,
-                  let range = original.range(of: source, options: [.caseInsensitive], range: original.index(original.startIndex, offsetBy: searchOffset)..<original.endIndex, locale: nil) {
-                let lower = original.distance(from: original.startIndex, to: range.lowerBound)
-                let upper = original.distance(from: original.startIndex, to: range.upperBound)
-                let prefix = lower > 0 ? original[original.index(original.startIndex, offsetBy: lower - 1)] : nil
-                let suffix = upper < original.count ? original[original.index(original.startIndex, offsetBy: upper)] : nil
-                if !wordLike || !((prefix?.isLetter == true || prefix?.isNumber == true) || (suffix?.isLetter == true || suffix?.isNumber == true)) {
-                    replacements.append((lower, upper, match.replacement))
-                }
-                searchOffset = upper
-            }
-        }
-        var accepted: [(Int, Int, String)] = []
-        for replacement in replacements.sorted(by: {
-            if $0.0 != $1.0 { return $0.0 < $1.0 }
-            return ($0.1 - $0.0) > ($1.1 - $1.0)
-        }) {
-            guard accepted.last?.1 ?? -1 <= replacement.0 else { continue }
-            accepted.append(replacement)
-        }
-        for (lower, upper, replacement) in accepted.reversed() {
-            let start = original.index(original.startIndex, offsetBy: lower)
-            let end = original.index(original.startIndex, offsetBy: upper)
-            result.replaceSubrange(start..<end, with: replacement)
-        }
-        return result
     }
 
     private static let sentenceTerminators = CharacterSet(charactersIn: ".!?。！？")
@@ -641,8 +676,18 @@ public final class QuickRecordingViewModel: ObservableObject {
     private var completeCallCount = 0
 
     /// 复制到剪贴板、模拟粘贴、触发完成回调
-    private func completeWithText(_ text: String) async {
-        guard !isDiscardingRelease else { return }
+    private func completeWithText(
+        _ text: String,
+        generation: UInt64? = nil,
+        allowPaste: Bool = true,
+        restoreMuteBeforeCallback: Bool = true
+    ) async {
+        guard !isDiscardingRelease,
+              generation == nil || generation == sessionGeneration,
+              !hasCompletedOutput else { return }
+        hasCompletedOutput = true
+        releaseStage = .completed
+        cancelReleaseDeadline()
         completeCallCount += 1
         logger.log(.debug, "completeWithText called", context: [
             "call_count": completeCallCount,
@@ -659,17 +704,26 @@ public final class QuickRecordingViewModel: ObservableObject {
         recorderStatus = .done
 
         clipboardService.copy(text)
+        let prePasteContext = allowPaste && requiresFocusedApplicationValidation
+            ? await accessibilityService?.focusedContextSnapshot()
+            : nil
 
-        let canPaste = !requiresFocusedApplicationValidation || (frontmostApplication != nil
-            && accessibilityService?.focusedApplicationIdentity() == frontmostApplication)
+        let canPaste = allowPaste && (!requiresFocusedApplicationValidation || (frontmostApplication != nil
+            && accessibilityService?.focusedApplicationIdentity() == frontmostApplication
+            && (prePasteContext == nil || prePasteContext?.application == frontmostApplication)))
         guard canPaste else {
             isProcessing = false
-            await muteGuard?.restore()
-            onComplete?(text)
+            if restoreMuteBeforeCallback {
+                await muteGuard?.restore()
+                onComplete?(text)
+            } else {
+                onComplete?(text)
+                let muteGuard = self.muteGuard
+                Task { await muteGuard?.restore() }
+            }
             return
         }
 
-        let correctionSnapshot = await accessibilityService?.focusedContextSnapshot()
         do {
             let didPostPaste = try await clipboardService.simulatePaste(
                 beforePost: { @MainActor [weak self] in
@@ -679,13 +733,13 @@ public final class QuickRecordingViewModel: ObservableObject {
                           self.accessibilityService?.focusedApplicationIdentity() == self.frontmostApplication else {
                         return false
                     }
-                    guard let captured = correctionSnapshot else { return true }
-                    guard let expected = await self.accessibilityService?.focusedContextSnapshot() else { return false }
-                    guard expected.application == captured.application,
-                          expected.elementIdentifier == captured.elementIdentifier,
-                          expected.prefix == captured.prefix,
-                          expected.selected == captured.selected,
-                          expected.suffix == captured.suffix else { return false }
+                    if let prePasteContext {
+                        guard let currentContext = await self.accessibilityService?.focusedContextSnapshot(),
+                              currentContext == prePasteContext,
+                              self.accessibilityService?.focusedApplicationIdentity() == self.frontmostApplication else {
+                            return false
+                        }
+                    }
                     return true
                 }
             )
@@ -694,17 +748,12 @@ public final class QuickRecordingViewModel: ObservableObject {
                 await muteGuard?.restore()
                 return
             }
-            if didPostPaste, let dictionaryUseCase, let snapshot = correctionSnapshot,
-               snapshot.application == frontmostApplication,
-               snapshot.selected.count <= 1200,
-               !snapshot.selected.isEmpty,
-               let selected = Optional(snapshot.selected),
-               selected != text, !selected.isEmpty,
-               selected.trimmingCharacters(in: .punctuationCharacters) != text.trimmingCharacters(in: .punctuationCharacters) {
-                let replacement = text.trimmingCharacters(in: .punctuationCharacters)
-                if !replacement.isEmpty {
-                    _ = await dictionaryUseCase.recordCorrection(source: selected, replacement: replacement)
-                }
+            if didPostPaste, let accessibilityService, let application = frontmostApplication {
+                await beginPostPasteLearning(
+                    pastedText: text,
+                    application: application,
+                    service: accessibilityService
+                )
             }
             logger.log(.debug, "Pasted refined text", context: [
                 "text_length": text.count,
@@ -719,6 +768,175 @@ public final class QuickRecordingViewModel: ObservableObject {
         isProcessing = false
         await muteGuard?.restore()
         onComplete?(text)
+    }
+
+    private func scheduleReleaseDeadline(for generation: UInt64) {
+        cancelReleaseDeadline()
+        releaseDeadlineJob = deadlineScheduler.schedule(after: releaseTimeout) { [weak self] in
+            Task { @MainActor [weak self] in
+                await self?.releaseDeadlineReached(generation: generation)
+            }
+        }
+    }
+
+    private func cancelReleaseDeadline() {
+        releaseDeadlineJob?.cancel()
+        releaseDeadlineJob = nil
+    }
+
+    private func releaseDeadlineReached(generation: UInt64) async {
+        guard generation == sessionGeneration, !hasCompletedOutput else { return }
+        releaseDeadlineExpired = true
+        switch releaseStage {
+        case .rawFinalization:
+            let captured = finalResultCapture?.capturedText ?? ""
+            cancelReleaseCompletionTask()
+            finalResultCapture?.cancel()
+            streamingTask?.cancel()
+            streamingTask = nil
+            streamingCoordinator?.cancel()
+            let raw = !rawTranscription.isEmpty ? rawTranscription : (!captured.isEmpty ? captured : liveTranscription)
+            guard !raw.isEmpty else {
+                notifyRecognitionEnded()
+                recorderStatus = .idle
+                isProcessing = false
+                await muteGuard?.restore()
+                onNoResult?()
+                return
+            }
+            rawTranscription = raw
+            notifyRecognitionEnded()
+            recordTranscriptionCompletion()
+            await completeWithText(
+                ensureSentenceTerminator(raw),
+                generation: generation,
+                allowPaste: false,
+                restoreMuteBeforeCallback: false
+            )
+        case .refinement:
+            streamingTask?.cancel()
+            streamingTask = nil
+            streamingCoordinator?.cancel()
+            refinementUseCase.cancel()
+            let raw = rawTranscription.isEmpty ? liveTranscription : rawTranscription
+            await completeWithText(
+                ensureSentenceTerminator(raw),
+                generation: generation,
+                allowPaste: false,
+                restoreMuteBeforeCallback: false
+            )
+        case .inactive, .completed:
+            return
+        }
+    }
+
+    private func completeQuickRecordingRelease(
+        _ snapshot: QuickRecordingReleaseSnapshot,
+        using control: any QuickRecordingUseCase
+    ) async throws {
+        let taskID = UUID()
+        let task = Task { try await control.completeQuickRecordingRelease(snapshot) }
+        releaseCompletionTask = task
+        releaseCompletionTaskID = taskID
+        defer {
+            if releaseCompletionTaskID == taskID {
+                releaseCompletionTask = nil
+                releaseCompletionTaskID = nil
+            }
+        }
+        try await task.value
+    }
+
+    private func cancelReleaseCompletionTask() {
+        releaseCompletionTask?.cancel()
+        releaseCompletionTask = nil
+        releaseCompletionTaskID = nil
+    }
+
+    private func beginPostPasteLearning(
+        pastedText: String,
+        application: FocusedApplicationIdentity,
+        service: any AccessibilityService
+    ) async {
+        guard let dictionaryUseCase,
+              await dictionaryUseCase.isLearningEnabled(),
+              !pastedText.isEmpty else { return }
+        let generation = sessionGeneration
+        postPasteObservationTask?.cancel()
+        let observation = service.observeFocusedContext(for: .seconds(15), pollInterval: .milliseconds(150))
+        postPasteObservationTask = Task { [weak self] in
+            var previous: FocusedContextSnapshot?
+            var selectedContext: FocusedContextSnapshot?
+            for await snapshot in observation {
+                guard !Task.isCancelled, let self, self.sessionGeneration == generation else { return }
+                guard let snapshot, snapshot.application == application else { return }
+                guard let lastContext = previous else {
+                    previous = snapshot
+                    continue
+                }
+                guard lastContext.elementIdentifier == snapshot.elementIdentifier else { return }
+                if let selectedContext, snapshot.selected.isEmpty,
+                   let correction = Self.replacement(from: selectedContext, to: snapshot, in: pastedText) {
+                    _ = await dictionaryUseCase.recordCorrection(source: correction.source, replacement: correction.replacement)
+                    return
+                }
+                selectedContext = snapshot.selected.isEmpty ? nil : snapshot
+                previous = snapshot
+            }
+        }
+    }
+
+    private static func replacement(
+        from selected: FocusedContextSnapshot,
+        to current: FocusedContextSnapshot,
+        in pastedText: String
+    ) -> (source: String, replacement: String)? {
+        let source = selected.selected.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard isToken(source), pastedTextContains(source, in: pastedText) else { return nil }
+        let oldWindow = Array(selected.prefix + selected.selected + selected.suffix)
+        let newWindow = Array(current.prefix + current.selected + current.suffix)
+        let commonPrefix = min(
+            zip(oldWindow, newWindow).prefix(while: ==).count,
+            selected.prefix.count
+        )
+        let remaining = min(oldWindow.count, newWindow.count) - commonPrefix
+        guard remaining >= 0 else { return nil }
+        var commonSuffix = 0
+        let suffixLimit = min(remaining, selected.suffix.count)
+        while commonSuffix < suffixLimit,
+              oldWindow[oldWindow.count - commonSuffix - 1] == newWindow[newWindow.count - commonSuffix - 1] {
+            commonSuffix += 1
+        }
+        let oldEnd = oldWindow.count - commonSuffix
+        let newEnd = newWindow.count - commonSuffix
+        let changedSource = String(oldWindow[commonPrefix..<oldEnd]).trimmingCharacters(in: .whitespacesAndNewlines)
+        let replacement = String(newWindow[commonPrefix..<newEnd]).trimmingCharacters(in: .whitespacesAndNewlines)
+            .trimmingCharacters(in: .punctuationCharacters)
+        guard normalizedToken(changedSource) == normalizedToken(source),
+              isToken(replacement), normalizedToken(replacement) != normalizedToken(source) else { return nil }
+        return (source, replacement)
+    }
+
+    private static func pastedTextContains(_ token: String, in text: String) -> Bool {
+        guard let range = text.range(of: token, options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive]) else { return false }
+        guard isWordToken(token) else { return true }
+        let prefix = range.lowerBound > text.startIndex ? text[text.index(before: range.lowerBound)] : nil
+        let suffix = range.upperBound < text.endIndex ? text[range.upperBound] : nil
+        return !(prefix.map { $0.isLetter || $0.isNumber } ?? false)
+            && !(suffix.map { $0.isLetter || $0.isNumber } ?? false)
+    }
+
+    private static func isToken(_ text: String) -> Bool {
+        !text.isEmpty && text.count <= 64 && text.allSatisfy { $0.isLetter || $0.isNumber }
+    }
+
+    private static func isWordToken(_ text: String) -> Bool {
+        text.allSatisfy { ($0.isLetter || $0.isNumber) && !$0.unicodeScalars.contains { $0.value >= 0x3400 && $0.value <= 0x9FFF } }
+    }
+
+    private static func normalizedToken(_ text: String) -> String {
+        text.precomposedStringWithCompatibilityMapping
+            .folding(options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive], locale: Locale(identifier: "en_US_POSIX"))
     }
 }
 #endif

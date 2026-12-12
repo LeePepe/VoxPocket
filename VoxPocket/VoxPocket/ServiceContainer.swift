@@ -105,6 +105,7 @@ public final class ServiceContainer: ObservableObject {
     public let quickRefinementUseCase: DefaultRefinementUseCase
     public let quickStreamingInputCoordinator: DefaultStreamingInputCoordinator
     public let quickRefinementRunner: RefineWorkflowRunner
+    public let voiceDictionaryMatchingPolicy: DefaultVoiceDictionaryMatchingPolicy
     public let voiceDictionaryStore: VoiceDictionaryStore
     public let voiceDictionaryUseCase: DefaultVoiceDictionaryUseCase
     public let systemAudioMuteGuard: SystemAudioMuteGuard
@@ -275,8 +276,13 @@ public final class ServiceContainer: ObservableObject {
                                                  azureTextConfigured: availability.textConfigured)
             }; quickEditingUseCase = DefaultEditingUseCase()
         quickRecordingUseCase = DefaultRecordingUseCase(coordinator: quickTranscriber, telemetry: telemetryService); quickTranscriptionUseCase = DefaultTranscriptionUseCase(coordinator: quickTranscriber, editing: quickEditingUseCase, telemetry: telemetryService); quickRefinementUseCase = DefaultRefinementUseCase(runner: quickRefinementRunner, editing: quickEditingUseCase, telemetry: telemetryService)
+        voiceDictionaryMatchingPolicy = VoiceDictionaryStore.defaultMatchingPolicy
         voiceDictionaryStore = VoiceDictionaryStore.shared
-        voiceDictionaryUseCase = DefaultVoiceDictionaryUseCase(store: voiceDictionaryStore, preferences: preferencesStore)
+        voiceDictionaryUseCase = DefaultVoiceDictionaryUseCase(
+            store: voiceDictionaryStore,
+            preferences: preferencesStore,
+            matchingPolicy: voiceDictionaryMatchingPolicy
+        )
         quickStreamingInputCoordinator = DefaultStreamingInputCoordinator(editing: quickEditingUseCase, transcription: quickTranscriptionUseCase, refinement: quickRefinementUseCase, dictionaryUseCase: voiceDictionaryUseCase)
         systemAudioMuteGuard = SystemAudioMuteGuard.shared
 #endif

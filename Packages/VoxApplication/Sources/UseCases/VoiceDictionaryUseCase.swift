@@ -10,15 +10,22 @@ public protocol VoiceDictionaryUseCase: Sendable {
     func undo(_ entry: VoiceDictionaryEntry) async
     func suppress(source: String) async
     func topMatches(in text: String) async -> [VoiceDictionaryEntry]
+    func applyLocally(to text: String) async -> String
 }
 
 public actor DefaultVoiceDictionaryUseCase: VoiceDictionaryUseCase {
     private let store: any VoiceDictionaryRepository
     private let preferences: any PreferencesStore
+    private let matchingPolicy: any VoiceDictionaryMatchingPolicy
 
-    public init(store: any VoiceDictionaryRepository, preferences: any PreferencesStore) {
+    public init(
+        store: any VoiceDictionaryRepository,
+        preferences: any PreferencesStore,
+        matchingPolicy: any VoiceDictionaryMatchingPolicy = DefaultVoiceDictionaryMatchingPolicy.shared
+    ) {
         self.store = store
         self.preferences = preferences
+        self.matchingPolicy = matchingPolicy
     }
 
     public func isLearningEnabled() async -> Bool {
@@ -35,7 +42,8 @@ public actor DefaultVoiceDictionaryUseCase: VoiceDictionaryUseCase {
         let normalizedSource = source.trimmingCharacters(in: .whitespacesAndNewlines)
         let normalizedReplacement = replacement.trimmingCharacters(in: .whitespacesAndNewlines)
         guard await isLearningEnabled(), !normalizedSource.isEmpty, !normalizedReplacement.isEmpty,
-              normalizedSource != normalizedReplacement,
+              normalizedSource.count <= 64, normalizedReplacement.count <= 256,
+              normalizedKey(normalizedSource) != normalizedKey(normalizedReplacement),
               !(await store.isSuppressed(source: normalizedSource)) else { return nil }
         let entry = await store.recordCorrection(source: normalizedSource, replacement: normalizedReplacement)
         return entry.occurrences >= 2 ? entry : nil
@@ -46,5 +54,16 @@ public actor DefaultVoiceDictionaryUseCase: VoiceDictionaryUseCase {
     public func topMatches(in text: String) async -> [VoiceDictionaryEntry] {
         guard await isLearningEnabled() else { return [] }
         return await store.topMatches(in: text, limit: 12)
+    }
+
+    public func applyLocally(to text: String) async -> String {
+        guard await isLearningEnabled() else { return text }
+        let matches = await store.topMatches(in: text, limit: 12)
+        return matchingPolicy.applying(matches, to: text)
+    }
+
+    private func normalizedKey(_ text: String) -> String {
+        text.precomposedStringWithCompatibilityMapping
+            .folding(options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive], locale: Locale(identifier: "en_US_POSIX"))
     }
 }

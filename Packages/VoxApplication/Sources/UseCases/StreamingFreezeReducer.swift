@@ -5,73 +5,192 @@ struct StreamingFreezeReducer: Sendable {
     private(set) var overlapContext = ""
     private(set) var lastSnapshot = ""
     private(set) var pendingDelta = ""
+    private(set) var shouldUseRawFallback = false
+    private var frozenRawPrefix = ""
+    private var finalizedOutput: String?
+    private var lastRenderedOutput = ""
+
+    private static let maximumDelta = 600
+    private static let maximumContext = 240
+    private static let terminators = Set("。！？.!?\n")
 
     mutating func reset() {
         frozenOutput = ""
         overlapContext = ""
         lastSnapshot = ""
         pendingDelta = ""
+        shouldUseRawFallback = false
+        frozenRawPrefix = ""
+        finalizedOutput = nil
+        lastRenderedOutput = ""
     }
 
-    mutating func reduce(snapshot: String, refined: String) -> String {
-        guard !refined.isEmpty else { return snapshot }
-        let delta: String
-        if snapshot.hasPrefix(lastSnapshot) {
-            delta = String(snapshot.dropFirst(lastSnapshot.count))
-        } else if lastSnapshot.hasPrefix(snapshot) {
-            delta = snapshot
+    mutating func reduce(snapshot: String, refined: String, pauseBoundary: Bool = false) -> String {
+        if let finalizedOutput { return finalizedOutput }
+        guard !refined.isEmpty else {
+            return shouldUseRawFallback || lastRenderedOutput.isEmpty ? snapshot : lastRenderedOutput
+        }
+        let reconciledRefinement = deduplicateRepeatedSentences(refined, raw: snapshot)
+        guard !shouldUseRawFallback else {
+            lastSnapshot = snapshot
+            lastRenderedOutput = snapshot
+            return snapshot
+        }
+        guard !isExtremeDivergence(raw: snapshot, refined: reconciledRefinement) else {
+            shouldUseRawFallback = true
+            lastSnapshot = snapshot
+            pendingDelta = String(snapshot.suffix(Self.maximumDelta))
+            lastRenderedOutput = snapshot
+            return snapshot
+        }
+
+        reconcileRawRevision(snapshot)
+        reconcileRefinedRevision(reconciledRefinement)
+        let unfrozenRaw = String(snapshot.dropFirst(frozenRawPrefix.count))
+        let rawWindow = String(unfrozenRaw.prefix(Self.maximumDelta))
+        pendingDelta = rawWindow
+        let rawCharacters = Array(rawWindow)
+        let sentenceBoundary = rawCharacters.lastIndex(where: Self.terminators.contains).map { $0 + 1 }
+        let shouldFreeze = sentenceBoundary != nil || unfrozenRaw.count >= Self.maximumDelta
+            || (pauseBoundary && !unfrozenRaw.isEmpty)
+        guard shouldFreeze else {
+            lastSnapshot = snapshot
+            lastRenderedOutput = rendered(reconciledRefinement)
+            return lastRenderedOutput
+        }
+
+        let rawFreezeCount = min(sentenceBoundary ?? Self.maximumDelta, rawWindow.count)
+        let candidateTail = unfrozenRefinedTail(reconciledRefinement)
+        let boundedRefinedTail = String(candidateTail.prefix(Self.maximumDelta))
+        let refinedCharacters = Array(boundedRefinedTail)
+        let refinedBoundary = refinedCharacters.lastIndex(where: Self.terminators.contains).map { $0 + 1 }
+            ?? boundedRefinedTail.count
+        let frozenTail = String(refinedCharacters.prefix(refinedBoundary))
+        if frozenOutput.isEmpty || !reconciledRefinement.hasPrefix(frozenOutput) {
+            frozenOutput = frozenTail
         } else {
-            let oldCharacters = Array(lastSnapshot)
-            let newCharacters = Array(snapshot)
-            let commonLength = zip(oldCharacters, newCharacters).prefix(while: ==).count
-            delta = String(newCharacters.dropFirst(commonLength))
+            frozenOutput += frozenTail
         }
-        pendingDelta += delta
+        frozenRawPrefix = String(snapshot.prefix(frozenRawPrefix.count + rawFreezeCount))
+        pendingDelta = String(snapshot.dropFirst(frozenRawPrefix.count).prefix(Self.maximumDelta))
+        overlapContext = trailingSentenceContext(frozenOutput)
         lastSnapshot = snapshot
-        let endsSentence = pendingDelta.contains { "。！？.!?\n".contains($0) }
-        guard endsSentence || pendingDelta.count >= 600 else {
-            if !frozenOutput.isEmpty && !refined.hasPrefix(frozenOutput) {
-                frozenOutput = ""
-                overlapContext = ""
-                return refined
-            }
-            let liveSuffix = unfrozenTail(of: refined)
-            return frozenOutput.isEmpty ? refined : frozenOutput + liveSuffix
-        }
-
-        let characters = Array(refined)
-        let boundary = characters.lastIndex(where: { "。！？.!?\n".contains($0) })
-        let preceding = boundary.map { String(characters[...$0]) } ?? String(refined.dropLast(min(600, refined.count)))
-        let liveSuffix = boundary.map { String(characters.dropFirst($0 + 1)) } ?? String(refined.suffix(600))
-        appendFinalized(preceding)
-        pendingDelta = ""
-        return frozenOutput + liveSuffix
+        lastRenderedOutput = rendered(reconciledRefinement)
+        return lastRenderedOutput
     }
 
-    private func unfrozenTail(of refined: String) -> String {
-        guard !frozenOutput.isEmpty else { return refined }
-        guard refined.hasPrefix(frozenOutput) else { return refined }
+    mutating func finalize(snapshot: String, refined: String) -> String {
+        if let finalizedOutput { return finalizedOutput }
+        guard !shouldUseRawFallback else {
+            finalizedOutput = snapshot
+            return snapshot
+        }
+        let output = reduce(snapshot: snapshot, refined: refined, pauseBoundary: true)
+        finalizedOutput = shouldUseRawFallback ? snapshot : output
+        return finalizedOutput ?? output
+    }
+
+    private mutating func reconcileRawRevision(_ snapshot: String) {
+        guard !frozenRawPrefix.isEmpty, !snapshot.hasPrefix(frozenRawPrefix) else { return }
+        frozenOutput = ""
+        overlapContext = ""
+        frozenRawPrefix = ""
+        pendingDelta = String(snapshot.suffix(Self.maximumDelta))
+    }
+
+    private mutating func reconcileRefinedRevision(_ refined: String) {
+        guard !frozenOutput.isEmpty, !refined.hasPrefix(frozenOutput) else { return }
+        frozenOutput = ""
+        overlapContext = ""
+        frozenRawPrefix = ""
+        pendingDelta = String(lastSnapshot.suffix(Self.maximumDelta))
+    }
+
+    private func unfrozenRefinedTail(_ refined: String) -> String {
+        guard !frozenOutput.isEmpty, refined.hasPrefix(frozenOutput) else { return refined }
         return String(refined.dropFirst(frozenOutput.count))
     }
 
-    private mutating func appendFinalized(_ preceding: String) {
-        if frozenOutput.isEmpty {
-            frozenOutput = preceding
-        } else if preceding.hasPrefix(frozenOutput) {
-            frozenOutput = preceding
-        } else {
-            // A revised model prefix invalidates the old frozen branch; adopt the new cumulative prefix.
-            frozenOutput = preceding
-        }
-        overlapContext = String(frozenOutput.suffix(240))
+    private func rendered(_ refined: String) -> String {
+        guard !shouldUseRawFallback else { return lastSnapshot }
+        guard !frozenOutput.isEmpty else { return refined }
+        let tail = unfrozenRefinedTail(refined)
+        return frozenOutput + removeOverlap(from: tail)
     }
 
-    private func commonOverlap(left: String, right: String) -> String {
-        let maxLength = min(left.count, right.count)
-        guard maxLength > 0 else { return "" }
-        for length in stride(from: maxLength, through: 1, by: -1) {
-            if left.suffix(length) == right.prefix(length) { return String(right.prefix(length)) }
+    private func removeOverlap(from tail: String) -> String {
+        let frozen = Array(overlapContext)
+        let next = Array(tail)
+        let maximum = min(frozen.count, next.count)
+        guard maximum > 1 else { return tail }
+        for count in stride(from: maximum, through: 2, by: -1) {
+            let left = normalizedOverlap(String(frozen.suffix(count)))
+            let right = normalizedOverlap(String(next.prefix(count)))
+            guard left.count >= 2, left == right else { continue }
+            return String(next.dropFirst(count))
         }
-        return ""
+        return tail
+    }
+
+    private func trailingSentenceContext(_ text: String) -> String {
+        let characters = Array(text)
+        let boundaries = characters.indices.filter { Self.terminators.contains(characters[$0]) }
+        let start = boundaries.count >= 3 ? boundaries[boundaries.count - 3] + 1 : 0
+        return String(characters[start...].suffix(Self.maximumContext))
+    }
+
+    private func normalizedOverlap(_ text: String) -> String {
+        String(text.filter { $0.isLetter || $0.isNumber })
+            .precomposedStringWithCompatibilityMapping
+            .folding(options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive], locale: Locale(identifier: "en_US_POSIX"))
+    }
+
+    private func deduplicateRepeatedSentences(_ text: String, raw: String) -> String {
+        let rawSentenceCounts = sentenceCounts(in: raw)
+        let characters = Array(text)
+        var result = ""
+        var segmentStart = 0
+        var previousSentence: String?
+        var emittedCounts: [String: Int] = [:]
+        for index in characters.indices where Self.terminators.contains(characters[index]) {
+            let segment = String(characters[segmentStart..<index])
+            let normalized = normalizedOverlap(segment)
+            let emittedCount = emittedCounts[normalized, default: 0]
+            if normalized.isEmpty || normalized != previousSentence
+                || emittedCount < rawSentenceCounts[normalized, default: 0] {
+                result += segment + String(characters[index])
+            }
+            if !normalized.isEmpty {
+                previousSentence = normalized
+                emittedCounts[normalized] = emittedCount + 1
+            }
+            segmentStart = index + 1
+        }
+        result += String(characters[segmentStart...])
+        return result
+    }
+
+    private func sentenceCounts(in text: String) -> [String: Int] {
+        let characters = Array(text)
+        var counts: [String: Int] = [:]
+        var segmentStart = 0
+        for index in characters.indices where Self.terminators.contains(characters[index]) {
+            let normalized = normalizedOverlap(String(characters[segmentStart..<index]))
+            if !normalized.isEmpty { counts[normalized, default: 0] += 1 }
+            segmentStart = index + 1
+        }
+        let trailing = normalizedOverlap(String(characters[segmentStart...]))
+        if !trailing.isEmpty { counts[trailing, default: 0] += 1 }
+        return counts
+    }
+
+    private func isExtremeDivergence(raw: String, refined: String) -> Bool {
+        let rawCount = raw.count
+        let refinedCount = refined.count
+        let difference = abs(rawCount - refinedCount)
+        guard difference >= 48 else { return false }
+        let larger = max(rawCount, refinedCount)
+        let smaller = min(rawCount, refinedCount)
+        return Double(larger) > 3 * Double(smaller)
     }
 }

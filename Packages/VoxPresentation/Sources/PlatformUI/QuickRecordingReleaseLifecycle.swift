@@ -1,6 +1,41 @@
 #if os(macOS)
 import Foundation
 
+public protocol QuickRecordingDeadlineJob: Sendable {
+    func cancel()
+}
+
+public protocol QuickRecordingDeadlineScheduling: Sendable {
+    func schedule(after delay: Duration, action: @escaping @Sendable () -> Void) -> any QuickRecordingDeadlineJob
+}
+
+public struct ContinuousQuickRecordingDeadlineScheduler: QuickRecordingDeadlineScheduling {
+    public init() {}
+
+    public func schedule(after delay: Duration, action: @escaping @Sendable () -> Void) -> any QuickRecordingDeadlineJob {
+        TaskDeadlineJob(delay: delay, action: action)
+    }
+}
+
+private final class TaskDeadlineJob: QuickRecordingDeadlineJob {
+    private let task: Task<Void, Never>
+
+    init(delay: Duration, action: @escaping @Sendable () -> Void) {
+        task = Task {
+            do {
+                try await Task.sleep(for: delay)
+            } catch {
+                return
+            }
+            action()
+        }
+    }
+
+    func cancel() {
+        task.cancel()
+    }
+}
+
 /// 只管理 release 后的视觉生命周期；不取消识别或提前释放后台所有权。
 @MainActor
 public final class QuickRecordingReleaseLifecycle {

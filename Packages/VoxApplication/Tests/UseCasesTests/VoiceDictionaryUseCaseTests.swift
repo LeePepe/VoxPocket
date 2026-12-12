@@ -24,6 +24,52 @@ final class VoiceDictionaryUseCaseTests: XCTestCase {
         XCTAssertEqual(matches.map(\.source), ["alpha"])
     }
 
+    func testFuzzyAndNormalizedMatchesAreAppliedLocally() async {
+        let repository = VoiceDictionaryStore(fileURL: nil)
+        let preferences = UserDefaultsPreferencesStore(defaults: UserDefaults(suiteName: "VoiceDictionaryFuzzyTests.\(UUID())")!)
+        let useCase = DefaultVoiceDictionaryUseCase(store: repository, preferences: preferences)
+        _ = await useCase.recordCorrection(source: "café", replacement: "coffee shop")
+        _ = await useCase.recordCorrection(source: "café", replacement: "coffee shop")
+
+        let matches = await useCase.topMatches(in: "CAFE")
+        let applied = await useCase.applyLocally(to: "Visit CAFE.")
+        XCTAssertEqual(matches.map(\.source), ["café"])
+        XCTAssertEqual(applied, "Visit coffee shop.")
+    }
+
+    func testTopMatchesAreBoundedToTwelve() async {
+        let repository = VoiceDictionaryStore(fileURL: nil)
+        let preferences = UserDefaultsPreferencesStore(defaults: UserDefaults(suiteName: "VoiceDictionaryTop12Tests.\(UUID())")!)
+        let useCase = DefaultVoiceDictionaryUseCase(store: repository, preferences: preferences)
+        let sources = (0..<13).map { "token\($0)" }
+        for source in sources {
+            _ = await useCase.recordCorrection(source: source, replacement: "replacement-\(source)")
+            _ = await useCase.recordCorrection(source: source, replacement: "replacement-\(source)")
+        }
+
+        let matches = await useCase.topMatches(in: sources.joined(separator: " "))
+        XCTAssertEqual(matches.count, 12)
+    }
+
+    func testUndoAndSuppressionPreventFuturePromotion() async {
+        let repository = VoiceDictionaryStore(fileURL: nil)
+        let preferences = UserDefaultsPreferencesStore(defaults: UserDefaults(suiteName: "VoiceDictionaryUndoTests.\(UUID())")!)
+        let useCase = DefaultVoiceDictionaryUseCase(store: repository, preferences: preferences)
+        _ = await useCase.recordCorrection(source: "alpha", replacement: "beta")
+        let promoted = await useCase.recordCorrection(source: "alpha", replacement: "beta")
+        XCTAssertNotNil(promoted)
+        await useCase.undo(promoted!)
+        let afterUndo = await useCase.topMatches(in: "alpha")
+        XCTAssertTrue(afterUndo.isEmpty)
+
+        _ = await useCase.recordCorrection(source: "alpha", replacement: "beta")
+        await useCase.suppress(source: "ALPHA")
+        let suppressedCorrection = await useCase.recordCorrection(source: "alpha", replacement: "beta")
+        let afterSuppression = await useCase.topMatches(in: "alpha")
+        XCTAssertNil(suppressedCorrection)
+        XCTAssertTrue(afterSuppression.isEmpty)
+    }
+
     private actor InMemoryDictionaryRepository: VoiceDictionaryRepository {
         private var values: [VoiceDictionaryEntry] = []
         private var suppressed: Set<String> = []
@@ -45,6 +91,7 @@ final class VoiceDictionaryUseCaseTests: XCTestCase {
         func topMatches(in text: String, limit: Int) async -> [VoiceDictionaryEntry] {
             values.filter { text.contains($0.source) && $0.occurrences >= 2 }.prefix(limit).map { $0 }
         }
+        func applyLocally(to text: String) async -> String { text }
         func clear() async { values.removeAll(); suppressed.removeAll() }
     }
 }
