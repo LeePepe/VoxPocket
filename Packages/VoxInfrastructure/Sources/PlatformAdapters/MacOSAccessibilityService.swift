@@ -185,10 +185,11 @@ public final class MacOSAccessibilityService: AccessibilityService, @unchecked S
     private func isSecure(_ element: AXUIElement) -> Bool {
         var role: AnyObject?
         var subrole: AnyObject?
-        AXUIElementCopyAttributeValue(element, kAXRoleAttribute as CFString, &role)
-        AXUIElementCopyAttributeValue(element, kAXSubroleAttribute as CFString, &subrole)
-        let roleValue = role as? String
-        let subroleValue = subrole as? String
+        guard AXUIElementCopyAttributeValue(element, kAXRoleAttribute as CFString, &role) == .success,
+              AXUIElementCopyAttributeValue(element, kAXSubroleAttribute as CFString, &subrole) == .success,
+              let roleValue = role as? String, let subroleValue = subrole as? String else {
+            return true
+        }
         return roleValue == kAXTextFieldRole as String && (subroleValue == kAXSecureTextFieldSubrole as String
             || subroleValue == "AXPasswordField")
     }
