@@ -172,8 +172,11 @@ public final class MacOSAccessibilityService: AccessibilityService, @unchecked S
         let selectedRange = CFRange(location: rawSelectedRange.location, length: min(rawSelectedRange.length, 1200))
         let selected = copyParameterizedString(element, range: selectedRange) ?? ""
         let prefixRange = CFRange(location: max(0, selectedRange.location - 200), length: min(200, selectedRange.location))
-        let suffixStart = selectedRange.location + selectedRange.length
-        let suffixRange = CFRange(location: suffixStart, length: 100)
+        let (suffixStart, suffixOverflow) = selectedRange.location.addingReportingOverflow(selectedRange.length)
+        guard !suffixOverflow else { return nil }
+        let (suffixEnd, endOverflow) = suffixStart.addingReportingOverflow(100)
+        guard !endOverflow else { return nil }
+        let suffixRange = CFRange(location: suffixStart, length: suffixEnd - suffixStart)
         return FocusedContextSnapshot(application: application,
                                       prefix: copyParameterizedString(element, range: prefixRange) ?? "",
                                       selected: String(selected.prefix(1200)),

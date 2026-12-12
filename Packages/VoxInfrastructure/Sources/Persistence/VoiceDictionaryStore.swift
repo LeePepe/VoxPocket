@@ -95,7 +95,12 @@ public actor VoiceDictionaryStore: VoiceDictionaryRepository {
         values.removeAll()
         suppressed.removeAll()
         loaded = true
-        await persist()
+        guard let fileURL else { return }
+        do {
+            try await persist(to: fileURL)
+        } catch {
+            loaded = false
+        }
     }
 
     public func topMatches(in text: String, limit: Int = 12) async -> [VoiceDictionaryEntry] {
@@ -124,14 +129,14 @@ public actor VoiceDictionaryStore: VoiceDictionaryRepository {
 
     private func persist() async {
         guard let fileURL else { return }
-        do {
-            try FileManager.default.createDirectory(at: fileURL.deletingLastPathComponent(),
-                                                     withIntermediateDirectories: true)
-            let data = try JSONEncoder().encode(Payload(entries: values, suppressed: Array(suppressed).sorted()))
-            try data.write(to: fileURL, options: .atomic)
-        } catch {
-            // Dictionary learning is best-effort; recording must never fail because persistence is unavailable.
-        }
+        do { try await persist(to: fileURL) } catch { }
+    }
+
+    private func persist(to fileURL: URL) async throws {
+        try FileManager.default.createDirectory(at: fileURL.deletingLastPathComponent(),
+                                                 withIntermediateDirectories: true)
+        let data = try JSONEncoder().encode(Payload(entries: values, suppressed: Array(suppressed).sorted()))
+        try data.write(to: fileURL, options: .atomic)
     }
 
     private struct Payload: Codable {

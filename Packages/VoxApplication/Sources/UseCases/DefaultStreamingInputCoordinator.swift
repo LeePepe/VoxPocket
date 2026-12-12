@@ -259,6 +259,12 @@ private extension DefaultStreamingInputCoordinator {
             while searchOffset < result.count,
                   let range = result.range(of: source, options: [.caseInsensitive], range: result.index(result.startIndex, offsetBy: searchOffset)..<result.endIndex, locale: nil) {
                 let lowerOffset = result.distance(from: result.startIndex, to: range.lowerBound)
+                if source.count == 1,
+                   (range.lowerBound != result.startIndex && result[result.index(before: range.lowerBound)].isLetter)
+                    || (range.upperBound != result.endIndex && result[range.upperBound].isLetter) {
+                    searchOffset = lowerOffset + source.count
+                    continue
+                }
                 result.replaceSubrange(range, with: replacement)
                 searchOffset = lowerOffset + replacement.count
             }
