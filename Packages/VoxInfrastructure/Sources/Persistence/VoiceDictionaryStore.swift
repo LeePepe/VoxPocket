@@ -101,7 +101,8 @@ public actor VoiceDictionaryStore: VoiceDictionaryRepository {
         do {
             try await persist(to: fileURL)
         } catch {
-            // Keep the cleared in-memory state authoritative; do not reload stale disk data.
+            // Keep cleared state authoritative and remove stale persisted content when possible.
+            try? FileManager.default.removeItem(at: fileURL)
             loaded = true
         }
     }
