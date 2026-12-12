@@ -269,7 +269,7 @@ private extension DefaultStreamingInputCoordinator {
 
     func applyLocalMatches(_ text: String, matches: [VoiceDictionaryEntry]) -> String {
         var replacements: [(Int, Int, String)] = []
-        for match in matches {
+        for match in matches.sorted(by: { $0.source.count > $1.source.count }) {
             let source = match.source
             let wordLike = source.allSatisfy { $0.isLetter || $0.isNumber }
             && !source.unicodeScalars.contains { $0.value >= 0x3400 && $0.value <= 0x9FFF }
