@@ -45,7 +45,7 @@ struct StreamingFreezeReducer: Sendable {
         } else if preceding.hasPrefix(frozenOutput) {
             frozenOutput = preceding
         } else {
-            // Refinement may revise an earlier prefix; reconcile the cumulative text instead of appending it twice.
+            // A revised model prefix invalidates the old frozen branch; adopt the new cumulative prefix.
             frozenOutput = preceding
         }
         overlapContext = String(frozenOutput.suffix(240))
