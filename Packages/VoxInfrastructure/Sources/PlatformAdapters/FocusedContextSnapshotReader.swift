@@ -57,7 +57,8 @@ struct FocusedContextSnapshotReader {
             elementIdentifier: operations.elementIdentifier(),
             prefix: prefix,
             selected: String(selected.prefix(selectedCharacterLimit)),
-            suffix: String(suffixValue.prefix(suffixCharacterLimit))
+            suffix: String(suffixValue.prefix(suffixCharacterLimit)),
+            selectionRange: NSRange(location: selectedRange.location, length: selectedRange.length)
         )
     }
 

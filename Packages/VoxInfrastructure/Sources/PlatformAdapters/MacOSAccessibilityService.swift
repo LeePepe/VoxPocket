@@ -162,23 +162,44 @@ public final class MacOSAccessibilityService: AccessibilityService, @unchecked S
     public func focusedApplicationIdentity() -> FocusedApplicationIdentity? {
         guard let application = NSWorkspace.shared.frontmostApplication,
               let bundleID = application.bundleIdentifier, !bundleID.isEmpty else { return nil }
-        return FocusedApplicationIdentity(bundleID: bundleID, appName: application.localizedName ?? bundleID)
+        return FocusedApplicationIdentity(bundleID: bundleID, appName: application.localizedName ?? bundleID,
+                                          processID: application.processIdentifier)
     }
 
     public func focusedContextSnapshot() async -> FocusedContextSnapshot? {
-        guard AXIsProcessTrusted(), let application = focusedApplicationIdentity() else { return nil }
-        guard let element = focusedUIElement() else { return nil }
-        return FocusedContextSnapshotReader.read(
+        readFocusedContext(matching: nil)
+    }
+
+    public func focusedContextSnapshot(matching target: FocusedContextSnapshot) async -> FocusedContextSnapshot? {
+        guard target.elementIdentity != nil else { return nil }
+        return readFocusedContext(matching: target)
+    }
+
+    private func readFocusedContext(matching target: FocusedContextSnapshot?) -> FocusedContextSnapshot? {
+        guard AXIsProcessTrusted(), let application = focusedApplicationIdentity(),
+              let element = focusedUIElement(), let pid = application.processID else { return nil }
+        let identity = FocusedElementIdentity(element: element)
+        var elementPID: pid_t = 0
+        guard AXUIElementGetPid(element, &elementPID) == .success, elementPID == pid,
+              target == nil || (target?.application == application && target?.elementIdentity == identity) else { return nil }
+        func isSafe() -> Bool {
+            focusedApplicationIdentity() == application && classify(element) == .textInput
+                && focusedUIElement().map { CFEqual($0, element) } == true
+        }
+        var snapshot = FocusedContextSnapshotReader.read(
             application: application,
             operations: FocusedContextSnapshotReader.Operations(
                 classify: { self.classify(element) },
                 selectedRange: {
-                    self.copyRange(element, attribute: kAXSelectedTextRangeAttribute as CFString)
+                    isSafe() ? self.copyRange(element, attribute: kAXSelectedTextRangeAttribute as CFString) : nil
                 },
-                stringForRange: { self.copyParameterizedString(element, range: $0) },
+                stringForRange: { isSafe() ? self.copyParameterizedString(element, range: $0) : nil },
                 elementIdentifier: { self.copyElementIdentifier(element) }
             )
         )
+        guard isSafe() else { return nil }
+        snapshot?.elementIdentity = identity
+        return snapshot
     }
 
     // MARK: - 私有方法

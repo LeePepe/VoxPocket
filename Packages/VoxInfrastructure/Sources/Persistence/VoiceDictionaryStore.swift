@@ -77,15 +77,16 @@ public actor VoiceDictionaryStore: VoiceDictionaryRepository {
     }
 
     public func entries() async -> [VoiceDictionaryEntry] {
-        await loadIfNeeded()
+        loadIfNeeded()
         return values.sorted { $0.updatedAt > $1.updatedAt }
     }
 
     public func recordCorrection(source: String, replacement: String) async -> VoiceDictionaryEntry {
-        await loadIfNeeded()
+        loadIfNeeded()
         let normalizedSource = source.trimmingCharacters(in: .whitespacesAndNewlines)
         let normalizedReplacement = replacement.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !normalizedSource.isEmpty, normalizedSource.count <= 64,
+        guard !suppressed.contains(normalizedKey(normalizedSource)),
+              !normalizedSource.isEmpty, normalizedSource.count <= 64,
               !normalizedReplacement.isEmpty, normalizedReplacement.count <= 256 else {
             return VoiceDictionaryEntry(source: normalizedSource, replacement: normalizedReplacement, occurrences: 0)
         }
@@ -94,32 +95,32 @@ public actor VoiceDictionaryStore: VoiceDictionaryRepository {
             let updated = VoiceDictionaryEntry(id: old.id, source: old.source, replacement: old.replacement,
                                                occurrences: old.occurrences + 1, updatedAt: Date())
             values[index] = updated
-            await persist()
+            persist()
             return updated
         }
         let entry = VoiceDictionaryEntry(source: normalizedSource, replacement: normalizedReplacement)
         values.append(entry)
-        await persist()
+        persist()
         return entry
     }
 
     public func remove(id: UUID) async {
-        await loadIfNeeded()
+        loadIfNeeded()
         values.removeAll { $0.id == id }
-        await persist()
+        persist()
     }
 
     public func suppress(source: String) async {
-        await loadIfNeeded()
+        loadIfNeeded()
         let normalizedSource = normalizedKey(source)
         guard !normalizedSource.isEmpty else { return }
         suppressed.insert(normalizedSource)
         values.removeAll { normalizedKey($0.source) == normalizedSource }
-        await persist()
+        persist()
     }
 
     public func isSuppressed(source: String) async -> Bool {
-        await loadIfNeeded()
+        loadIfNeeded()
         return suppressed.contains(normalizedKey(source))
     }
 
@@ -129,7 +130,7 @@ public actor VoiceDictionaryStore: VoiceDictionaryRepository {
         loaded = true
         guard let fileURL else { return }
         do {
-            try await persist(to: fileURL)
+            try persist(to: fileURL)
         } catch {
             // Keep cleared state authoritative and remove stale persisted content when possible.
             try? FileManager.default.removeItem(at: fileURL)
@@ -138,12 +139,12 @@ public actor VoiceDictionaryStore: VoiceDictionaryRepository {
     }
 
     public func topMatches(in text: String, limit: Int = 12) async -> [VoiceDictionaryEntry] {
-        await loadIfNeeded()
+        loadIfNeeded()
         let boundedLimit = max(0, min(limit, 12))
         return matchingPolicy.topMatches(in: text, entries: values, limit: boundedLimit)
     }
 
-    private func loadIfNeeded() async {
+    private func loadIfNeeded() {
         guard !loaded else { return }
         loaded = true
         guard let fileURL, let data = try? Data(contentsOf: fileURL),
@@ -155,12 +156,12 @@ public actor VoiceDictionaryStore: VoiceDictionaryRepository {
         suppressed = Set(payload.suppressed.map(normalizedKey).filter { !$0.isEmpty })
     }
 
-    private func persist() async {
+    private func persist() {
         guard let fileURL else { return }
-        do { try await persist(to: fileURL) } catch { }
+        do { try persist(to: fileURL) } catch { }
     }
 
-    private func persist(to fileURL: URL) async throws {
+    private func persist(to fileURL: URL) throws {
         try FileManager.default.createDirectory(at: fileURL.deletingLastPathComponent(),
                                                  withIntermediateDirectories: true)
         let data = try JSONEncoder().encode(Payload(entries: values, suppressed: Array(suppressed).sorted()))

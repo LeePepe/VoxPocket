@@ -61,6 +61,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     private(set) var activeQuickCaptureMode: CaptureMode = .text
     private var quickRecordingSession: QuickRecordingSession?
     private var pendingPressTimeApplication: FocusedApplicationIdentity?
+    private var pendingPressTimeContext: FocusedContextSnapshot?
     private struct QuickRecordingSession {
         let id: UUID
         let viewModel: QuickRecordingViewModel
@@ -313,6 +314,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     private func handleLongPressQuickRecordStart(mode: CaptureMode = .text) async {
         // Capture focused app synchronously before any permission await.
         pendingPressTimeApplication = serviceContainer?.accessibilityService.focusedApplicationIdentity()
+        pendingPressTimeContext = await serviceContainer?.accessibilityService.focusedContextSnapshot()
         guard await ensureQuickRecordingPermissions(mode: mode) else { return }
         if quickRecordingSession == nil {
             activeQuickCaptureMode = mode
@@ -442,6 +444,8 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         guard claimQuickRecording() else { return }
         let pressTimeApplication = pendingPressTimeApplication
         pendingPressTimeApplication = nil
+        let pressTimeContext = pendingPressTimeContext
+        pendingPressTimeContext = nil
         showQuickRecordingWindow()
         guard let viewModel = currentQuickRecordingViewModel() else {
             closeQuickRecordingWindow()
@@ -454,7 +458,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         )
         quickRecordingSession = session
         installQuickRecordingCallbacks(session)
-        viewModel.setPressTimeApplication(pressTimeApplication)
+        viewModel.setPressTimeApplication(pressTimeApplication, context: pressTimeContext)
         await viewModel.startRecording()
         if viewModel.recorderStatus == .error {
             finishQuickRecording(session.id)

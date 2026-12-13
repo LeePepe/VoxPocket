@@ -47,11 +47,12 @@ public final class QuickRecordingViewModel: ObservableObject {
     private let deadlineScheduler: any QuickRecordingDeadlineScheduling
     private let releaseTimeout: Duration
     private var frontmostApplication: FocusedApplicationIdentity?
+    private var pressTimeContext: FocusedContextSnapshot?
     private let requiresFocusedApplicationValidation: Bool
 
     private var cancellables = Set<AnyCancellable>()
     private var streamingTask: Task<Void, Never>?
-    private var postPasteObservationTask: Task<Void, Never>?
+    private let postPasteObservation: (any PostPasteEditObservationUseCase)?
 
     // MARK: - 计时
 
@@ -126,7 +127,6 @@ public final class QuickRecordingViewModel: ObservableObject {
         muteGuard?.restoreSynchronously()
         releaseDeadlineJob?.cancel()
         releaseCompletionTask?.cancel()
-        postPasteObservationTask?.cancel()
     }
 
     public var showsLiveTranscription: Bool {
@@ -159,8 +159,9 @@ public final class QuickRecordingViewModel: ObservableObject {
         return max(0, (recordingStopTime ?? date).timeIntervalSince(sessionStartTime))
     }
 
-    public func setPressTimeApplication(_ application: FocusedApplicationIdentity?) {
+    public func setPressTimeApplication(_ application: FocusedApplicationIdentity?, context: FocusedContextSnapshot? = nil) {
         frontmostApplication = application
+        pressTimeContext = context?.application == application ? context : nil
     }
 
     public func copyRecognizedText() {
@@ -186,6 +187,7 @@ public final class QuickRecordingViewModel: ObservableObject {
         telemetryService: (any TelemetryService)? = nil,
         accessibilityService: (any AccessibilityService)? = nil,
         dictionaryUseCase: (any VoiceDictionaryUseCase)? = nil,
+        postPasteObservation: (any PostPasteEditObservationUseCase)? = nil,
         muteGuard: (any SystemAudioMuteGuarding)? = nil,
         cueCompletion: any QuickRecordingCueCompleting = NoopQuickRecordingCueCompletion(),
         frontmostApplication: FocusedApplicationIdentity? = nil,
@@ -201,6 +203,7 @@ public final class QuickRecordingViewModel: ObservableObject {
         self.telemetryService = telemetryService
         self.accessibilityService = accessibilityService
         self.dictionaryUseCase = dictionaryUseCase
+        self.postPasteObservation = postPasteObservation
         self.muteGuard = muteGuard
         self.cueCompletion = cueCompletion
         self.deadlineScheduler = deadlineScheduler
@@ -288,8 +291,6 @@ public final class QuickRecordingViewModel: ObservableObject {
         hasCompletedOutput = false
         pendingOutput = nil
         cancelReleaseCompletionTask()
-        postPasteObservationTask?.cancel()
-        postPasteObservationTask = nil
         shouldStopAfterStart = false
         releaseSnapshot = nil
         releasePreparationError = nil
@@ -531,8 +532,6 @@ public final class QuickRecordingViewModel: ObservableObject {
         streamingTask?.cancel()
         streamingCoordinator?.cancel()
         refinementUseCase.cancel()
-        postPasteObservationTask?.cancel()
-        postPasteObservationTask = nil
     }
 
     public func cancelRecording() async {
@@ -761,8 +760,14 @@ public final class QuickRecordingViewModel: ObservableObject {
     }
 
     private func pasteOutput(_ text: String) async {
-        let prePasteContext = requiresFocusedApplicationValidation
-            ? await accessibilityService?.focusedContextSnapshot() : nil
+        let observationTarget = pressTimeContext
+        let prePasteContext: FocusedContextSnapshot?
+        if let observationTarget {
+            prePasteContext = observationTarget
+        } else {
+            prePasteContext = requiresFocusedApplicationValidation
+                ? await accessibilityService?.focusedContextSnapshot() : nil
+        }
         guard pasteAllowed,
               !requiresFocusedApplicationValidation || (frontmostApplication != nil
                 && accessibilityService?.focusedApplicationIdentity() == frontmostApplication
@@ -787,12 +792,8 @@ public final class QuickRecordingViewModel: ObservableObject {
                 }
             )
             guard !Task.isCancelled, pasteAllowed else { return }
-            if didPostPaste, let accessibilityService, let application = frontmostApplication {
-                await beginPostPasteLearning(
-                    pastedText: text,
-                    application: application,
-                    service: accessibilityService
-                )
+            if didPostPaste, let observationTarget {
+                postPasteObservation?.start(pastedText: text, replacing: observationTarget)
             }
             logger.log(.debug, "Pasted refined text", context: [
                 "text_length": text.count,
@@ -879,94 +880,5 @@ public final class QuickRecordingViewModel: ObservableObject {
         onNoResult?()
     }
 
-    private func beginPostPasteLearning(
-        pastedText: String,
-        application: FocusedApplicationIdentity,
-        service: any AccessibilityService
-    ) async {
-        guard let dictionaryUseCase,
-              await dictionaryUseCase.isLearningEnabled(),
-              !pastedText.isEmpty else { return }
-        let generation = sessionGeneration
-        postPasteObservationTask?.cancel()
-        let observation = service.observeFocusedContext(for: .seconds(15), pollInterval: .milliseconds(150))
-        let matcher = VoiceDictionaryMatcher()
-        postPasteObservationTask = Task { [weak self] in
-            var previous: FocusedContextSnapshot?
-            var selectedContext: FocusedContextSnapshot?
-            for await snapshot in observation {
-                guard !Task.isCancelled, let self, self.sessionGeneration == generation else { return }
-                guard let snapshot, snapshot.application == application else { return }
-                guard let lastContext = previous else {
-                    previous = snapshot
-                    continue
-                }
-                guard lastContext.elementIdentifier == snapshot.elementIdentifier else { return }
-                if let selectedContext, snapshot.selected.isEmpty,
-                   let correction = Self.replacement(from: selectedContext, to: snapshot, in: pastedText, matcher: matcher) {
-                    _ = await dictionaryUseCase.recordCorrection(source: correction.source, replacement: correction.replacement)
-                    return
-                }
-                selectedContext = snapshot.selected.isEmpty ? nil : snapshot
-                previous = snapshot
-            }
-        }
-    }
-
-    private static func replacement(
-        from selected: FocusedContextSnapshot,
-        to current: FocusedContextSnapshot,
-        in pastedText: String,
-        matcher: VoiceDictionaryMatcher
-    ) -> (source: String, replacement: String)? {
-        let source = selected.selected.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard isToken(source), pastedTextContains(source, in: pastedText, matcher: matcher) else { return nil }
-        let oldWindow = Array(selected.prefix + selected.selected + selected.suffix)
-        let newWindow = Array(current.prefix + current.selected + current.suffix)
-        let commonPrefix = min(
-            zip(oldWindow, newWindow).prefix(while: ==).count,
-            selected.prefix.count
-        )
-        let remaining = min(oldWindow.count, newWindow.count) - commonPrefix
-        guard remaining >= 0 else { return nil }
-        var commonSuffix = 0
-        let suffixLimit = min(remaining, selected.suffix.count)
-        while commonSuffix < suffixLimit,
-              oldWindow[oldWindow.count - commonSuffix - 1] == newWindow[newWindow.count - commonSuffix - 1] {
-            commonSuffix += 1
-        }
-        let oldEnd = oldWindow.count - commonSuffix
-        let newEnd = newWindow.count - commonSuffix
-        let changedSource = String(oldWindow[commonPrefix..<oldEnd]).trimmingCharacters(in: .whitespacesAndNewlines)
-        let replacement = String(newWindow[commonPrefix..<newEnd]).trimmingCharacters(in: .whitespacesAndNewlines)
-            .trimmingCharacters(in: .punctuationCharacters)
-        guard normalizedToken(changedSource) == normalizedToken(source),
-              isToken(replacement), normalizedToken(replacement) != normalizedToken(source) else { return nil }
-        return (source, replacement)
-    }
-
-    private static func pastedTextContains(_ token: String, in text: String, matcher: VoiceDictionaryMatcher) -> Bool {
-        guard let range = text.range(of: token, options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive]) else {
-            return matcher.contains(source: token, in: text, allowingBoundedFuzzy: true)
-        }
-        guard isWordToken(token) else { return true }
-        let prefix = range.lowerBound > text.startIndex ? text[text.index(before: range.lowerBound)] : nil
-        let suffix = range.upperBound < text.endIndex ? text[range.upperBound] : nil
-        return !(prefix.map { $0.isLetter || $0.isNumber } ?? false)
-            && !(suffix.map { $0.isLetter || $0.isNumber } ?? false)
-    }
-
-    private static func isToken(_ text: String) -> Bool {
-        !text.isEmpty && text.count <= 64 && text.allSatisfy { $0.isLetter || $0.isNumber }
-    }
-
-    private static func isWordToken(_ text: String) -> Bool {
-        text.allSatisfy { ($0.isLetter || $0.isNumber) && !$0.unicodeScalars.contains { $0.value >= 0x3400 && $0.value <= 0x9FFF } }
-    }
-
-    private static func normalizedToken(_ text: String) -> String {
-        text.precomposedStringWithCompatibilityMapping
-            .folding(options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive], locale: Locale(identifier: "en_US_POSIX"))
-    }
 }
 #endif

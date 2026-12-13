@@ -108,6 +108,7 @@ public final class ServiceContainer: ObservableObject {
     public let voiceDictionaryMatchingPolicy: DefaultVoiceDictionaryMatchingPolicy
     public let voiceDictionaryStore: VoiceDictionaryStore
     public let voiceDictionaryUseCase: DefaultVoiceDictionaryUseCase
+    public let postPasteObservationUseCase: DefaultPostPasteEditObservationUseCase
     public let systemAudioMuteGuard: SystemAudioMuteGuard
 #endif
 
@@ -282,6 +283,9 @@ public final class ServiceContainer: ObservableObject {
             store: voiceDictionaryStore,
             preferences: preferencesStore,
             matchingPolicy: voiceDictionaryMatchingPolicy
+        )
+        postPasteObservationUseCase = DefaultPostPasteEditObservationUseCase(
+            accessibility: accessibilityService, dictionary: voiceDictionaryUseCase
         )
         quickStreamingInputCoordinator = DefaultStreamingInputCoordinator(editing: quickEditingUseCase, transcription: quickTranscriptionUseCase, refinement: quickRefinementUseCase, dictionaryUseCase: voiceDictionaryUseCase)
         systemAudioMuteGuard = SystemAudioMuteGuard.shared
@@ -1172,6 +1176,7 @@ public final class ServiceContainer: ObservableObject {
             telemetryService: telemetryService,
             accessibilityService: accessibilityService,
             dictionaryUseCase: voiceDictionaryUseCase,
+            postPasteObservation: postPasteObservationUseCase,
             muteGuard: systemAudioMuteGuard
         )
     }

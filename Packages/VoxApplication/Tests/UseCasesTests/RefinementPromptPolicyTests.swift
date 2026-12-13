@@ -1,0 +1,47 @@
+import XCTest
+import PlatformAdapters
+import Persistence
+import VoxRefine
+@testable import UseCases
+
+final class RefinementPromptPolicyTests: XCTestCase {
+    private func context(onDevice: Bool, ax: Bool = true, hints: Bool = true) -> RefinementPromptContextPolicy.Context {
+        RefinementPromptContextPolicy.effectiveContext(
+            isOnDevice: onDevice,
+            focusedContext: FocusedContextSnapshot(
+                application: .init(bundleID: "example-editor", appName: "Example"),
+                prefix: String(repeating: "a", count: 900), selected: "AX_CANARY", suffix: ""
+            ),
+            dictionaryEntries: Array(repeating: .init(source: "DICT_CANARY", replacement: "example", occurrences: 2), count: 20),
+            focusedContextEnabled: ax, dictionaryHintsEnabled: hints
+        )
+    }
+
+    func testRemoteProviderStripsFocusedAXContext() {
+        XCTAssertNil(context(onDevice: false).focusedText)
+    }
+
+    func testRemoteProviderStripsPersonalDictionaryHints() {
+        XCTAssertTrue(context(onDevice: false).dictionaryHints.isEmpty)
+    }
+
+    func testOnDeviceProviderPermitsBoundedContextAndDictionaryHints() {
+        let allowed = context(onDevice: true)
+        XCTAssertEqual(allowed.focusedText, String(repeating: "a", count: 256) + "AX_CANARY")
+        XCTAssertEqual(allowed.dictionaryHints, Array(repeating: "DICT_CANARY → example", count: 12))
+        XCTAssertNil(context(onDevice: true, ax: false).focusedText)
+        XCTAssertTrue(context(onDevice: true, hints: false).dictionaryHints.isEmpty)
+    }
+
+    func testCanaryContextAndDictionaryNeverLeakIntoRemotePromptOrLogs() {
+        let remote = context(onDevice: false)
+        let fragments = [remote.focusedText].compactMap { $0 } + remote.dictionaryHints
+        let prompt = RefinementPromptBuilder.build(text: "example transcript", customPrompt: fragments.isEmpty ? nil : fragments.joined(separator: "\n"))
+        // Even a diagnostic description of the policy output contains no denied values.
+        let diagnostic = String(reflecting: remote)
+        for canary in ["AX_CANARY", "DICT_CANARY"] {
+            XCTAssertFalse(prompt.contains(canary))
+            XCTAssertFalse(diagnostic.contains(canary))
+        }
+    }
+}

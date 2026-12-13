@@ -43,8 +43,7 @@ public actor DefaultVoiceDictionaryUseCase: VoiceDictionaryUseCase {
         let normalizedReplacement = replacement.trimmingCharacters(in: .whitespacesAndNewlines)
         guard await isLearningEnabled(), !normalizedSource.isEmpty, !normalizedReplacement.isEmpty,
               normalizedSource.count <= 64, normalizedReplacement.count <= 256,
-              normalizedKey(normalizedSource) != normalizedKey(normalizedReplacement),
-              !(await store.isSuppressed(source: normalizedSource)) else { return nil }
+              normalizedKey(normalizedSource) != normalizedKey(normalizedReplacement) else { return nil }
         let entry = await store.recordCorrection(source: normalizedSource, replacement: normalizedReplacement)
         return entry.occurrences >= 2 ? entry : nil
     }

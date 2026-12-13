@@ -794,9 +794,15 @@ final class QuickRecordingViewModelTests: XCTestCase {
         let application = FocusedApplicationIdentity(bundleID: "example.editor", appName: "Editor")
         let recording = FakeRecordingUseCase()
         let transcription = FakeTranscriptionUseCase()
-        let accessibility = FakeAccessibilityService(application: application)
+        let target = snapshot(application, prefix: "before ", selected: "", suffix: " after")
+        let accessibility = FakeAccessibilityService(application: application, context: target)
         let clipboard = FakeClipboardService(shouldPost: false)
         let dictionary = FakeVoiceDictionaryUseCase()
+        let backend = FakePostPasteObserverBackend()
+        let observation = DefaultPostPasteEditObservationUseCase(
+            accessibility: accessibility, dictionary: dictionary,
+            backend: backend, scheduler: ManualPostPasteScheduler()
+        )
         recording.onStop = { transcription.sendFinalText("alpha") }
         let viewModel = QuickRecordingViewModel(
             recordingUseCase: recording,
@@ -805,8 +811,10 @@ final class QuickRecordingViewModelTests: XCTestCase {
             clipboardService: clipboard,
             accessibilityService: accessibility,
             dictionaryUseCase: dictionary,
+            postPasteObservation: observation,
             frontmostApplication: application
         )
+        viewModel.setPressTimeApplication(application, context: target)
         let completed = AsyncTestSignal()
         viewModel.onComplete = { _ in completed.signal() }
         await viewModel.startRecording()
@@ -815,7 +823,7 @@ final class QuickRecordingViewModelTests: XCTestCase {
         await completed.wait()
 
         XCTAssertEqual(clipboard.postedPasteCount, 0)
-        XCTAssertFalse(accessibility.observationStarted)
+        XCTAssertFalse(backend.started)
         XCTAssertEqual(accessibility.directSnapshotCallCount, 1)
         let corrections = await dictionary.correctionRecords()
         XCTAssertTrue(corrections.isEmpty)
@@ -939,78 +947,92 @@ final class QuickRecordingViewModelTests: XCTestCase {
         XCTAssertEqual(accessibility.directSnapshotCallCount, 1)
     }
 
-    func testPostPasteObserverLearnsBoundedTranscriptionTypoInsidePastedText() async {
-        let application = FocusedApplicationIdentity(bundleID: "example.editor", appName: "Editor")
-        let recording = FakeRecordingUseCase()
-        let transcription = FakeTranscriptionUseCase()
-        let accessibility = FakeAccessibilityService(
-            application: application,
-            context: snapshot(application, prefix: "before ", selected: "", suffix: " after")
-        )
-        let clipboard = FakeClipboardService()
-        let dictionary = FakeVoiceDictionaryUseCase()
-        recording.onStop = { transcription.sendFinalText("alpha") }
-        let viewModel = QuickRecordingViewModel(
-            recordingUseCase: recording,
-            transcriptionUseCase: transcription,
-            refinementUseCase: FakeRefinementUseCase(streamedChunks: ["alhpa"]),
-            clipboardService: clipboard,
-            accessibilityService: accessibility,
-            dictionaryUseCase: dictionary,
-            frontmostApplication: application
-        )
-        await viewModel.startRecording()
-        recording.recognizeApple("eligible")
-        await viewModel.stopRecording()
-        await accessibility.waitForObservationStart()
-
-        accessibility.emit(snapshot(application, prefix: "before alhpa", selected: "", suffix: " after"))
-        accessibility.emit(snapshot(application, prefix: "before ", selected: "alhpa", suffix: " after"))
-        accessibility.emit(snapshot(application, prefix: "before beta", selected: "", suffix: " after"))
-        await dictionary.waitForCorrection()
-
-        let correction = await dictionary.correctionRecords().first
-        XCTAssertEqual(correction?.0, "alhpa")
-        XCTAssertEqual(correction?.1, "beta")
-        accessibility.emit(nil)
+    func testPostPasteObserverLearnsBoundedTranscriptionTypoInsidePastedText() async throws {
+        try await assertPostPasteCorrection(source: "alhpa")
     }
 
-    func testPostPasteObserverLearnsOnlyAReplacementInsidePastedText() async {
+    func testPostPasteObserverLearnsOnlyAReplacementInsidePastedText() async throws {
+        try await assertPostPasteCorrection(source: "alpha", checkOutsideSpan: true)
+    }
+
+    func testViewModelDeallocationDoesNotCancelExternalPostPasteObservationWindow() async throws {
+        try await assertPostPasteCorrection(source: "alpha", releaseViewModel: true)
+    }
+
+    private func assertPostPasteCorrection(
+        source: String, checkOutsideSpan: Bool = false, releaseViewModel: Bool = false
+    ) async throws {
         let application = FocusedApplicationIdentity(bundleID: "example.editor", appName: "Editor")
+        let target = snapshot(application, prefix: "before ", selected: "", suffix: " after")
         let recording = FakeRecordingUseCase()
         let transcription = FakeTranscriptionUseCase()
-        let accessibility = FakeAccessibilityService(
-            application: application,
-            context: snapshot(application, prefix: "before ", selected: "", suffix: " after")
-        )
+        let accessibility = FakeAccessibilityService(application: application, context: target)
         let clipboard = FakeClipboardService()
         let dictionary = FakeVoiceDictionaryUseCase()
+        let backend = FakePostPasteObserverBackend()
+        let scheduler = ManualPostPasteScheduler()
+        let observation = DefaultPostPasteEditObservationUseCase(
+            accessibility: accessibility, dictionary: dictionary, backend: backend, scheduler: scheduler
+        )
+        defer {
+            scheduler.gate.open()
+            withExtendedLifetime(observation) {}
+        }
         recording.onStop = { transcription.sendFinalText("alpha") }
-        let viewModel = QuickRecordingViewModel(
+        var vm: QuickRecordingViewModel? = QuickRecordingViewModel(
             recordingUseCase: recording,
             transcriptionUseCase: transcription,
-            refinementUseCase: FakeRefinementUseCase(streamedChunks: ["alpha"]),
+            refinementUseCase: FakeRefinementUseCase(streamedChunks: [source]),
             clipboardService: clipboard,
             accessibilityService: accessibility,
             dictionaryUseCase: dictionary,
+            postPasteObservation: observation,
             frontmostApplication: application
         )
-        await viewModel.startRecording()
+        vm?.setPressTimeApplication(application, context: target)
+        let completed = expectation(description: "Paste completed")
+        vm?.onComplete = { _ in completed.fulfill() }
+        await vm?.startRecording()
         recording.recognizeApple("eligible")
-        await viewModel.stopRecording()
-        await accessibility.waitForObservationStart()
+        await vm?.stopRecording()
+        await fulfillment(of: [completed], timeout: 2)
 
-        XCTAssertEqual(accessibility.observationDuration, .seconds(15))
-        XCTAssertEqual(accessibility.directSnapshotCallCount, 2)
-        accessibility.emit(snapshot(application, prefix: "before alpha", selected: "", suffix: " after"))
-        accessibility.emit(snapshot(application, prefix: "before ", selected: "alpha", suffix: " after"))
-        accessibility.emit(snapshot(application, prefix: "before beta", selected: "", suffix: " after"))
-        await dictionary.waitForCorrection()
+        XCTAssertEqual(clipboard.postedPasteCount, 1)
+        XCTAssertEqual(accessibility.directSnapshotCallCount, 1)
+        let observerStarted = backend.started
+        XCTAssertTrue(observerStarted)
+        guard observerStarted else { return }
+        await scheduler.gate.waitUntilEntered()
+        if releaseViewModel {
+            weak let releasedVM = vm
+            vm = nil
+            XCTAssertNil(releasedVM)
+        }
 
-        let correction = await dictionary.correctionRecords().first
-        XCTAssertEqual(correction?.0, "alpha")
-        XCTAssertEqual(correction?.1, "beta")
-        accessibility.emit(nil)
+        let pasted = try XCTUnwrap(clipboard.copiedText)
+        XCTAssertTrue(pasted.hasPrefix(source))
+        let suffix = String(pasted.dropFirst(source.count)) + " after"
+        func send(_ context: FocusedContextSnapshot) async {
+            let read = expectation(description: "AX event snapshot read")
+            accessibility.setObservedContext(context, read: read)
+            backend.emit()
+            await fulfillment(of: [read], timeout: 2)
+        }
+        if checkOutsideSpan {
+            await send(snapshot(application, prefix: "", selected: "before", suffix: " \(pasted) after"))
+            await send(snapshot(application, prefix: "outside", selected: "", suffix: " \(pasted) after"))
+        }
+        let finished = expectation(description: "AX observation finished after recording correction")
+        backend.onCancel = { finished.fulfill() }
+        await send(snapshot(application, prefix: "before ", selected: source, suffix: suffix))
+        await send(snapshot(application, prefix: "before beta", selected: "", suffix: suffix))
+        await fulfillment(of: [finished], timeout: 2)
+
+        let corrections = await dictionary.correctionRecords()
+        XCTAssertEqual(corrections.count, 1)
+        XCTAssertEqual(corrections.first?.0, source)
+        XCTAssertEqual(corrections.first?.1, "beta")
+        XCTAssertEqual(scheduler.duration.withLock { $0 }, .seconds(15))
     }
 
     func testCueCompletesBeforeMuteAndRecordingStart() async {
@@ -1092,7 +1114,10 @@ final class QuickRecordingViewModelTests: XCTestCase {
         suffix: String,
         elementIdentifier: String? = "field"
     ) -> FocusedContextSnapshot {
-        FocusedContextSnapshot(application: application, elementIdentifier: elementIdentifier, prefix: prefix, selected: selected, suffix: suffix)
+        FocusedContextSnapshot(
+            application: application, elementIdentifier: elementIdentifier, prefix: prefix, selected: selected,
+            suffix: suffix, selectionRange: NSRange(location: prefix.utf16.count, length: selected.utf16.count)
+        )
     }
 
     func testCompletionKeepsFinalTextVisibleUntilHostClosesAndFreezesDuration() async throws {
@@ -1498,11 +1523,42 @@ final class FakeClipboardService: ClipboardService, @unchecked Sendable {
     }
 }
 
+@MainActor
+private final class FakePostPasteObserverBackend: AccessibilityObserverBackend, AccessibilityObserverToken {
+    private var onEvent: (@Sendable () -> Void)?
+    private(set) var started = false
+    var onCancel: (() -> Void)?
+
+    func start(for target: FocusedContextSnapshot, onEvent: @escaping @Sendable () -> Void) -> any AccessibilityObserverToken {
+        started = true
+        self.onEvent = onEvent
+        return self
+    }
+
+    func emit() { onEvent?() }
+
+    func cancel() {
+        onEvent = nil
+        onCancel?()
+    }
+}
+
+private final class ManualPostPasteScheduler: AccessibilityObservationScheduler {
+    let gate = AsyncTestGate()
+    let duration = Mutex<Duration?>(nil)
+
+    func sleep(for duration: Duration) async throws {
+        self.duration.withLock { $0 = duration }
+        await gate.suspend()
+    }
+}
+
 private final class FakeAccessibilityService: AccessibilityService, @unchecked Sendable {
     private struct State {
         var application: FocusedApplicationIdentity
         var context: FocusedContextSnapshot?
         var directSnapshotCallCount = 0
+        var observedRead: XCTestExpectation?
         var observationStarted = false
         var observationDuration: Duration?
     }
@@ -1539,6 +1595,21 @@ private final class FakeAccessibilityService: AccessibilityService, @unchecked S
             return $0.context
         }
         events?.append("accessibility.snapshot")
+        return context
+    }
+    func setObservedContext(_ context: FocusedContextSnapshot, read: XCTestExpectation) {
+        state.withLock {
+            $0.context = context
+            $0.observedRead = read
+        }
+    }
+    func focusedContextSnapshot(matching target: FocusedContextSnapshot) async -> FocusedContextSnapshot? {
+        let (context, read) = state.withLock {
+            let result = ($0.context, $0.observedRead)
+            $0.observedRead = nil
+            return result
+        }
+        read?.fulfill()
         return context
     }
     func setApplication(_ application: FocusedApplicationIdentity) {

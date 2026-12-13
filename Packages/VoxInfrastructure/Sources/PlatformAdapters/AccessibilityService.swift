@@ -1,15 +1,27 @@
 import Foundation
+#if os(macOS)
+import ApplicationServices
+#endif
 
 /// 辅助功能权限状态
 public struct FocusedApplicationIdentity: Equatable, Sendable {
     public let bundleID: String
     public let appName: String
+    public let processID: Int32?
 
-    public init(bundleID: String, appName: String) {
+    public init(bundleID: String, appName: String, processID: Int32? = nil) {
         self.bundleID = bundleID
         self.appName = appName
+        self.processID = processID
     }
 }
+
+#if os(macOS)
+public struct FocusedElementIdentity: Equatable, @unchecked Sendable {
+    let element: AXUIElement
+    public static func == (lhs: Self, rhs: Self) -> Bool { CFEqual(lhs.element, rhs.element) }
+}
+#endif
 
 public struct FocusedContextSnapshot: Equatable, Sendable {
     public let application: FocusedApplicationIdentity
@@ -18,12 +30,18 @@ public struct FocusedContextSnapshot: Equatable, Sendable {
     public let selected: String
     public let suffix: String
 
-    public init(application: FocusedApplicationIdentity, elementIdentifier: String? = nil, prefix: String, selected: String, suffix: String) {
+    public var selectionRange: NSRange?
+    #if os(macOS)
+    public internal(set) var elementIdentity: FocusedElementIdentity?
+    #endif
+
+    public init(application: FocusedApplicationIdentity, elementIdentifier: String? = nil, prefix: String, selected: String, suffix: String, selectionRange: NSRange? = nil) {
         self.application = application
         self.elementIdentifier = elementIdentifier
         self.prefix = prefix
         self.selected = selected
         self.suffix = suffix
+        self.selectionRange = selectionRange
     }
 }
 
@@ -35,6 +53,28 @@ public enum AccessibilityPermissionStatus: Sendable {
     /// 未确定
     case notDetermined
 }
+
+#if os(macOS)
+public protocol AccessibilityObserverToken: Sendable {
+    @MainActor func cancel()
+}
+
+public protocol AccessibilityObserverBackend: Sendable {
+    @MainActor func start(for target: FocusedContextSnapshot, onEvent: @escaping @Sendable () -> Void) -> any AccessibilityObserverToken
+}
+
+public protocol AccessibilityObservationScheduler: Sendable {
+    func sleep(for duration: Duration) async throws
+}
+
+public struct ContinuousAccessibilityObservationScheduler: AccessibilityObservationScheduler, Sendable {
+    public init() {}
+
+    public func sleep(for duration: Duration) async throws {
+        try await Task.sleep(for: duration)
+    }
+}
+#endif
 
 /// 辅助功能服务协议 (macOS)
 ///
@@ -87,30 +127,20 @@ public protocol AccessibilityService: AnyObject, Sendable {
     /// Captures only bounded non-secure focused context using parameterized ranges.
     func focusedContextSnapshot() async -> FocusedContextSnapshot?
 
-    /// Emits bounded focused-context snapshots for the requested interval.
-    func observeFocusedContext(for duration: Duration, pollInterval: Duration) -> AsyncStream<FocusedContextSnapshot?>
+    #if os(macOS)
+    /// Reads only while the original process and AX element are still focused and non-secure.
+    func focusedContextSnapshot(matching target: FocusedContextSnapshot) async -> FocusedContextSnapshot?
+    #endif
 }
 
 public extension AccessibilityService {
-    func observeFocusedContext(
-        for duration: Duration,
-        pollInterval: Duration = .milliseconds(150)
-    ) -> AsyncStream<FocusedContextSnapshot?> {
-        AsyncStream { continuation in
-            let task = Task {
-                let clock = ContinuousClock()
-                let deadline = clock.now.advanced(by: duration)
-                while !Task.isCancelled, clock.now < deadline {
-                    continuation.yield(await focusedContextSnapshot())
-                    do {
-                        try await Task.sleep(for: pollInterval)
-                    } catch {
-                        break
-                    }
-                }
-                continuation.finish()
-            }
-            continuation.onTermination = { _ in task.cancel() }
-        }
-    }
+    func focusedApplicationIdentity() -> FocusedApplicationIdentity? { nil }
+
+    func focusedContextSnapshot() async -> FocusedContextSnapshot? { nil }
 }
+
+#if os(macOS)
+public extension AccessibilityService {
+    func focusedContextSnapshot(matching target: FocusedContextSnapshot) async -> FocusedContextSnapshot? { nil }
+}
+#endif

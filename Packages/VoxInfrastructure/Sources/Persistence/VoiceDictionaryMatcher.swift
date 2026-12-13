@@ -170,7 +170,7 @@ public struct VoiceDictionaryMatcher: Sendable {
     private func graphemeRanges(for key: String, source: String, in text: String, fuzzy: Bool) -> [LocatedMatch] {
         let graphemes = Array(text.prefix(maximumTextGraphemes))
         let sourceCount = Array(normalized(source)).count
-        guard sourceCount > 0, !graphemes.isEmpty else { return [] }
+        guard sourceCount > (fuzzy ? 2 : 0), !graphemes.isEmpty else { return [] }
         var result: [LocatedMatch] = []
         for start in graphemes.indices {
             let minimumLength = max(1, sourceCount - 1)

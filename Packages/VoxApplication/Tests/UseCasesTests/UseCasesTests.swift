@@ -440,7 +440,7 @@ private final class ControlledStreamingRefinement: RefinementUseCase, @unchecked
         )
         continuation.onTermination = { [weak self] termination in
             if case .cancelled = termination {
-                self?.storage.withLock { $0.cancelledSnapshots.insert(text) }
+                _ = self?.storage.withLock { $0.cancelledSnapshots.insert(text) }
             }
         }
         storage.withLock { $0.continuations[text] = continuation; $0.prompts[text] = customPrompt }
