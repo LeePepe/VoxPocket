@@ -103,6 +103,17 @@ public final class DefaultRecordingUseCase: QuickRecordingUseCase, @unchecked Se
         }
     }
 
+    public func abortUnverifiedQuickRecordingRelease() async {
+        await operationGate.withExclusiveAccess {
+            let coordinator = self.quickSession.withLock { session in
+                defer { session = nil }
+                return session?.coordinator
+            }
+            await coordinator?.stop()
+            self.recordingStartTime = nil
+        }
+    }
+
     public func stopRecording() async throws {
         let coordinator = currentCoordinator()
         await operationGate.withExclusiveAccess { [weak self] in

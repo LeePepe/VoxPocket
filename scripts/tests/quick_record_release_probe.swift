@@ -177,7 +177,9 @@ final class FakeQuickRecordingViewModel {
         if shouldStopAfterStart { await stopRecording() }
     }
     func finishStarting() { startContinuation?.resume(); startContinuation = nil }
-    func prepareQuickRecordingRelease() -> Bool {
+    var hasPendingReleaseResources: Bool { false }
+    func waitForReleaseResources() async {}
+    func prepareQuickRecordingRelease(at releasedAt: ContinuousClock.Instant = .now) -> Bool {
         if let frozen { return frozen }
         frozen = hasResult
         return hasResult

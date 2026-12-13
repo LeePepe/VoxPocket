@@ -22,4 +22,11 @@ public protocol StreamingInputCoordinator: AnyObject, Sendable {
 
     /// 取消流式输入（不等待精炼完成）
     func cancel()
+
+    /// Waits for retired refinement consumers; cancellation alone does not join them.
+    func waitForCleanup() async
+}
+
+public extension StreamingInputCoordinator {
+    func waitForCleanup() async {}
 }

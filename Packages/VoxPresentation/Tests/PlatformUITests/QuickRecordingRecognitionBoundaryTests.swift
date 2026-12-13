@@ -65,7 +65,7 @@ final class QuickRecordingRecognitionBoundaryTests: XCTestCase {
         recording.recognizeApple("Apple qualifies only")
         XCTAssertTrue(model.prepareQuickRecordingRelease())
         let release = Task { await model.stopRecording() }
-        await waitUntil { recording.stopCallCount == 1 }
+        await recording.waitForStopCall()
         XCTAssertEqual(boundaries, 0)
         XCTAssertNil(clipboard.copiedText)
         transcription.sendFinalText("selected provider final")
@@ -90,7 +90,7 @@ final class QuickRecordingRecognitionBoundaryTests: XCTestCase {
         await model.startRecording()
         recording.recognizeApple("synthetic Apple")
         let release = Task { await model.stopRecording() }
-        await waitUntil { recording.stopCallCount == 1 }
+        await recording.waitForStopCall()
         release.cancel()
         await release.value
         XCTAssertEqual(boundaries, 1)
@@ -161,6 +161,30 @@ final class QuickRecordingRecognitionBoundaryTests: XCTestCase {
         XCTAssertEqual(dismissals, 1)
     }
 
+    func testHideRetriesAfterDismissalFailureAndRecordsClosureOnce() {
+        let lifecycle = QuickRecordingReleaseLifecycle()
+        var dismissals = 0
+        lifecycle.release()
+
+        XCTAssertNil(lifecycle.hide {
+            dismissals += 1
+            return false
+        })
+        XCTAssertEqual(dismissals, 1)
+
+        XCTAssertNotNil(lifecycle.hide {
+            dismissals += 1
+            return true
+        })
+        XCTAssertEqual(dismissals, 2)
+
+        XCTAssertNil(lifecycle.hide {
+            dismissals += 1
+            return true
+        })
+        XCTAssertEqual(dismissals, 2)
+    }
+
     func testNormalHideCancelsWatchdogAndDoesNotDelayForBudget() async {
         let lifecycle = QuickRecordingReleaseLifecycle(timeout: .milliseconds(10))
         let deadline = expectation(description: "cancelled watchdog")
@@ -173,12 +197,5 @@ final class QuickRecordingRecognitionBoundaryTests: XCTestCase {
         await fulfillment(of: [deadline], timeout: 0.04)
     }
 
-    private func waitUntil(_ predicate: () -> Bool) async {
-        for _ in 0..<10_000 {
-            if predicate() { return }
-            await Task.yield()
-        }
-        XCTFail("Controlled boundary not reached")
-    }
 }
 #endif

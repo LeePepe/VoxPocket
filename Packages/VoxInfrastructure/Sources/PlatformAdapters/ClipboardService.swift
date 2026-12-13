@@ -8,7 +8,8 @@ public protocol ClipboardService: AnyObject, Sendable {
     /// 复制文本到剪贴板
     ///
     /// - Parameter text: 要复制的文本
-    func copy(_ text: String)
+    @discardableResult
+    func copy(_ text: String) -> Bool
 
     /// 从剪贴板读取文本
     ///
@@ -29,6 +30,7 @@ public protocol ClipboardService: AnyObject, Sendable {
 
 public extension ClipboardService {
     func simulatePaste(beforePost: (@MainActor @Sendable () async -> Bool)?) async throws -> Bool {
+        guard await (beforePost?() ?? true), !Task.isCancelled else { return false }
         try await simulatePaste()
         return true
     }

@@ -37,10 +37,11 @@ public final class DefaultStreamingInputCoordinator: StreamingInputCoordinator, 
         var work: Work?
         var snapshot = ""
         var result: String?
-        var reconciler = StreamingTextReconciler()
+        var windows = StreamingRefinementWindows()
     }
 
     private let state = Mutex(State())
+    private let workers = Mutex<[UUID: Task<Void, Never>]>([:])
     private let refinedVoiceTextSubject = PassthroughSubject<String, Never>()
 
     public var refinedVoiceTextPublisher: AnyPublisher<String, Never> {
@@ -106,8 +107,7 @@ public final class DefaultStreamingInputCoordinator: StreamingInputCoordinator, 
             guard s.phase == .stopping(id) else { return nil }
             s.generation += 1
             s.work = nil
-            guard finished, let result = s.result else { return s.snapshot }
-            return s.reconciler.finalize(snapshot: s.snapshot, refined: result)
+            return finished ? (s.result ?? s.snapshot) : s.snapshot
         }) else { return }
         if !finished {
             work?.cancel()
@@ -149,22 +149,32 @@ public final class DefaultStreamingInputCoordinator: StreamingInputCoordinator, 
         }
     }
 
+    public func waitForCleanup() async {
+        for task in workers.withLock({ Array($0.values) }) { await task.value }
+    }
+
     private func schedule(_ snapshot: String, session id: UUID) {
+        let workerID = UUID()
         let (completion, signal) = AsyncStream<Void>.makeStream()
         let (start, trigger) = AsyncStream<Void>.makeStream()
         guard let previous = state.withLock({ s -> Work?? in
             guard s.phase == .streaming(id) else { return nil }
             let old = s.work
             s.snapshot = snapshot
+            s.windows.begin(snapshot, at: .now)
             s.result = nil
             s.generation += 1
             let generation = s.generation
             let task = Task { [weak self] in
-                defer { signal.finish() }
+                defer {
+                    self?.workers.withLock { $0[workerID] = nil }
+                    signal.finish()
+                }
                 for await _ in start {
                     await self?.refine(snapshot, generation: generation)
                 }
             }
+            workers.withLock { $0[workerID] = task }
             s.work = Work(task: task, completion: completion, signal: signal)
             return .some(old)
         }) else { return }
@@ -175,29 +185,47 @@ public final class DefaultStreamingInputCoordinator: StreamingInputCoordinator, 
     }
 
     private func refine(_ snapshot: String, generation: UInt64) async {
-        guard isCurrent(generation) else { return }
+        guard var windows = state.withLock({ $0.generation == generation ? $0.windows : nil }) else { return }
+        var lastPublished: String?
         do {
-            var result = ""
-            for try await event in refinementUseCase.refineText(snapshot, customPrompt: nil) {
+            while isCurrent(generation), let window = windows.next(in: snapshot) {
+                let result = try await refine(window, windows: windows, generation: generation)
                 guard isCurrent(generation) else { return }
-                if case .chunk(let text) = event {
-                    result = text
-                    guard let rendered = state.withLock({ s -> String? in
-                        guard s.generation == generation else { return nil }
-                        return s.reconciler.reduce(snapshot: snapshot, refined: text)
-                    }) else { return }
-                    await publish(rendered, generation: generation)
+                lastPublished = result.partial
+                windows.complete(window, refined: result.text)
+                state.withLock { s in
+                    if s.generation == generation { s.windows = windows }
                 }
+                if !window.freezes { break }
             }
+            guard isCurrent(generation) else { return }
+            let result = windows.result(for: snapshot)
             state.withLock { s in
-                guard s.generation == generation else { return }
-                s.result = result.isEmpty ? nil : result
+                if s.generation == generation { s.result = result }
             }
+            if result != lastPublished { await publish(result, generation: generation) }
         } catch {
             guard isCurrent(generation) else { return }
             logger.error("refinement_stream_failed")
             await publish(snapshot, generation: generation)
         }
+    }
+
+    private func refine(
+        _ window: StreamingRefinementWindows.Window, windows: StreamingRefinementWindows, generation: UInt64
+    ) async throws -> (text: String, partial: String?) {
+        var text = ""
+        var partial: String?
+        for try await event in refinementUseCase.refineText(window.raw, customPrompt: window.prompt) {
+            guard isCurrent(generation) else { throw CancellationError() }
+            if case .chunk(let chunk) = event, !chunk.isEmpty {
+                text = chunk
+                let rendered = windows.renderPartial(chunk, in: window)
+                partial = rendered
+                await publish(rendered, generation: generation)
+            }
+        }
+        return (text, partial)
     }
 
     private func isCurrent(_ generation: UInt64) -> Bool {

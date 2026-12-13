@@ -273,7 +273,9 @@ final class QuickRecordingViewModelTests: XCTestCase {
     }
 
     func testStopRequestedDuringStartStopsAfterStartCompletes() async {
-        let recording = FakeRecordingUseCase(startDelayNanoseconds: 300_000_000)
+        let recording = FakeRecordingUseCase()
+        let startup = AsyncTestGate()
+        recording.onStart = { await startup.suspend() }
         let transcription = FakeTranscriptionUseCase()
         let refinement = FakeRefinementUseCase()
         let clipboard = FakeClipboardService()
@@ -287,8 +289,9 @@ final class QuickRecordingViewModelTests: XCTestCase {
         let startTask = Task {
             await viewModel.startRecording()
         }
-        await Task.yield()
+        await startup.waitUntilEntered()
         await viewModel.stopRecording()
+        startup.open()
         await startTask.value
 
         XCTAssertEqual(recording.stopCallCount, 0)
@@ -296,7 +299,9 @@ final class QuickRecordingViewModelTests: XCTestCase {
     }
 
     func testImmediateReleaseCleansUpNeverCompletingTranscriptionAndCanRestart() async {
-        let recording = FakeRecordingUseCase(startDelayNanoseconds: 50_000_000)
+        let recording = FakeRecordingUseCase()
+        let startup = AsyncTestGate()
+        recording.onStart = { await startup.suspend() }
         let transcription = FakeTranscriptionUseCase()
         let coordinator = FakeQuickStreamingCoordinator()
         let clipboard = FakeClipboardService()
@@ -310,8 +315,9 @@ final class QuickRecordingViewModelTests: XCTestCase {
             await viewModel.startRecording()
             stopped.fulfill()
         }
-        await Task.yield()
+        await startup.waitUntilEntered()
         await viewModel.stopRecording()
+        startup.open()
         await fulfillment(of: [stopped], timeout: 1)
         start.cancel()
         XCTAssertEqual(recording.stopCallCount, 0)
@@ -322,6 +328,7 @@ final class QuickRecordingViewModelTests: XCTestCase {
         XCTAssertFalse(coordinator.isStreaming)
         XCTAssertEqual(transcription.finalCancellationCount, 1)
         XCTAssertNil(clipboard.copiedText)
+        recording.onStart = nil // The startup gate was only for the first session.
         await viewModel.startRecording()
         XCTAssertTrue(coordinator.isStreaming)
         XCTAssertEqual(viewModel.recorderStatus, .listening)
@@ -508,15 +515,21 @@ final class QuickRecordingViewModelTests: XCTestCase {
             clipboardService: clipboard,
             deadlineScheduler: scheduler
         )
+        let completed = AsyncTestSignal()
+        viewModel.onComplete = { _ in completed.signal() }
         await viewModel.startRecording()
         recording.recognizeApple("eligible")
         transcription.sendLiveText("最新原文")
-        XCTAssertTrue(viewModel.prepareQuickRecordingRelease())
+        let releasedAt = ContinuousClock.now
+        XCTAssertTrue(viewModel.prepareQuickRecordingRelease(at: releasedAt))
+        XCTAssertTrue(viewModel.prepareQuickRecordingRelease(at: releasedAt.advanced(by: .seconds(1))))
         XCTAssertEqual(scheduler.scheduledCount, 1)
+        XCTAssertEqual(scheduler.deadline, releasedAt.advanced(by: .seconds(15)))
 
         let release = Task { await viewModel.stopRecording() }
         await recording.waitForStopCall()
         scheduler.fire()
+        await completed.wait()
         await release.value
 
         XCTAssertEqual(viewModel.rawTranscription, "最新原文")
@@ -552,22 +565,81 @@ final class QuickRecordingViewModelTests: XCTestCase {
         XCTAssertGreaterThan(refinement.cancelCount, 0)
     }
 
-    func testReleaseDeadlineCompletesWhileQuickReleaseStopIsSuspended() async {
+    func testReleaseDeadlineUsesGuardedPasteExactlyOnceWhileQuickReleaseStopIsSuspended() async {
+        let application = FocusedApplicationIdentity(bundleID: "example.editor", appName: "Editor")
+        let context = snapshot(application, prefix: "before ", selected: "", suffix: " after")
+        let recording = FakeRecordingUseCase()
+        let releaseGate = AsyncTestGate()
+        recording.onReleaseComplete = { await releaseGate.suspendIgnoringCancellation() }
+        let transcription = FakeTranscriptionUseCase()
+        let scheduler = FakeQuickRecordingDeadlineScheduler()
+        let clipboard = FakeClipboardService()
+        let accessibility = FakeAccessibilityService(application: application, context: context)
+        let viewModel = QuickRecordingViewModel(
+            recordingUseCase: recording,
+            transcriptionUseCase: transcription,
+            refinementUseCase: FakeRefinementUseCase(),
+            clipboardService: clipboard,
+            accessibilityService: accessibility,
+            frontmostApplication: application,
+            deadlineScheduler: scheduler
+        )
+        let completed = AsyncTestSignal()
+        var completionCount = 0
+        viewModel.onComplete = { _ in
+            completionCount += 1
+            completed.signal()
+        }
+        await viewModel.startRecording()
+        recording.recognizeApple("eligible")
+        transcription.sendLiveText("available raw")
+
+        let release = Task { await viewModel.stopRecording() }
+        await releaseGate.waitUntilEntered()
+        scheduler.fire()
+        await completed.wait()
+        XCTAssertTrue(viewModel.hasPendingReleaseResources)
+        XCTAssertEqual(viewModel.recorderStatus, .done)
+        viewModel.recorderStatus = .idle
+        await viewModel.startRecording()
+        XCTAssertEqual(recording.freezeCallCount, 1)
+        XCTAssertTrue(viewModel.hasPendingReleaseResources)
+        releaseGate.open()
+        await release.value
+        await viewModel.waitForReleaseResources()
+        XCTAssertFalse(viewModel.hasPendingReleaseResources)
+
+        XCTAssertEqual(viewModel.rawTranscription, "available raw")
+        XCTAssertEqual(clipboard.copiedText, "available raw。")
+        XCTAssertEqual(clipboard.copyCallCount, 1)
+        XCTAssertEqual(clipboard.postedPasteCount, 1)
+        XCTAssertEqual(completionCount, 1)
+    }
+
+    func testReleaseDeadlineWithInvalidContextCopiesAndCompletesWithoutPaste() async {
+        let application = FocusedApplicationIdentity(bundleID: "example.editor", appName: "Editor")
         let recording = FakeRecordingUseCase()
         let releaseGate = AsyncTestGate()
         recording.onReleaseComplete = { await releaseGate.suspend() }
         let transcription = FakeTranscriptionUseCase()
         let scheduler = FakeQuickRecordingDeadlineScheduler()
         let clipboard = FakeClipboardService()
+        let accessibility = FakeAccessibilityService(application: application, context: nil)
         let viewModel = QuickRecordingViewModel(
             recordingUseCase: recording,
             transcriptionUseCase: transcription,
             refinementUseCase: FakeRefinementUseCase(),
             clipboardService: clipboard,
+            accessibilityService: accessibility,
+            frontmostApplication: application,
             deadlineScheduler: scheduler
         )
         let completed = AsyncTestSignal()
-        viewModel.onComplete = { _ in completed.signal() }
+        var completionCount = 0
+        viewModel.onComplete = { _ in
+            completionCount += 1
+            completed.signal()
+        }
         await viewModel.startRecording()
         recording.recognizeApple("eligible")
         transcription.sendLiveText("available raw")
@@ -577,10 +649,13 @@ final class QuickRecordingViewModelTests: XCTestCase {
         scheduler.fire()
         await completed.wait()
         await release.value
+        await viewModel.waitForReleaseResources()
 
-        XCTAssertEqual(viewModel.rawTranscription, "available raw")
         XCTAssertEqual(clipboard.copiedText, "available raw。")
-        XCTAssertEqual(viewModel.recorderStatus, .done)
+        XCTAssertEqual(clipboard.copyCallCount, 1)
+        XCTAssertEqual(clipboard.postedPasteCount, 0)
+        XCTAssertEqual(completionCount, 1)
+        XCTAssertEqual(accessibility.directSnapshotCallCount, 1)
     }
 
     func testEmptyWatchdogResultInvalidatesGenerationBeforeNoResultAndIgnoresLateOutput() async {
@@ -656,6 +731,63 @@ final class QuickRecordingViewModelTests: XCTestCase {
         XCTAssertTrue(corrections.isEmpty)
         XCTAssertEqual(noResultCount, 1)
         XCTAssertEqual(completionCount, 0)
+    }
+
+    func testClipboardWriteFailureStillDeliversOutputWithoutPaste() async {
+        let recording = FakeRecordingUseCase()
+        let transcription = FakeTranscriptionUseCase()
+        recording.onStop = { transcription.sendFinalText("raw") }
+        let events = TestEventRecorder()
+        let clipboard = FakeClipboardService(shouldCopy: false, events: events)
+        let viewModel = QuickRecordingViewModel(
+            recordingUseCase: recording,
+            transcriptionUseCase: transcription,
+            refinementUseCase: FakeRefinementUseCase(streamedChunks: ["corrected"]),
+            clipboardService: clipboard
+        )
+        let completed = AsyncTestSignal()
+        var output: String?
+        viewModel.onComplete = { output = $0; completed.signal() }
+        await viewModel.startRecording()
+        recording.recognizeApple("eligible")
+        await viewModel.stopRecording()
+        await completed.wait()
+
+        XCTAssertEqual(output, "corrected。")
+        XCTAssertEqual(events.values, ["clipboard.copy"])
+        XCTAssertNil(clipboard.copiedText)
+    }
+
+    func testFreezeFailureAwaitsCleanupWithoutAcceptingLateSpeech() async {
+        let recording = FakeRecordingUseCase()
+        recording.freezeError = CancellationError()
+        let gate = AsyncTestGate()
+        recording.onAbort = { await gate.suspend() }
+        let transcription = FakeTranscriptionUseCase()
+        let clipboard = FakeClipboardService()
+        let scheduler = FakeQuickRecordingDeadlineScheduler()
+        let refinement = FakeRefinementUseCase()
+        let viewModel = QuickRecordingViewModel(
+            recordingUseCase: recording,
+            transcriptionUseCase: transcription,
+            refinementUseCase: refinement,
+            clipboardService: clipboard,
+            deadlineScheduler: scheduler
+        )
+        viewModel.onComplete = { _ in XCTFail("Unverified release must not deliver output") }
+        await viewModel.startRecording()
+        XCTAssertFalse(viewModel.prepareQuickRecordingRelease())
+        let release = Task { await viewModel.stopRecording() }
+        await gate.waitUntilEntered()
+        transcription.sendFinalText("late")
+        await viewModel.startRecording()
+        XCTAssertEqual(recording.freezeCallCount, 1)
+        XCTAssertEqual(scheduler.scheduledCount, 0)
+        gate.open()
+        await release.value
+        XCTAssertEqual(viewModel.recorderStatus, .error)
+        XCTAssertEqual(clipboard.copyCallCount, 0)
+        XCTAssertTrue(viewModel.rawTranscription.isEmpty)
     }
 
     func testAutoPasteFailureDoesNotStartPostPasteLearning() async {
@@ -807,11 +939,50 @@ final class QuickRecordingViewModelTests: XCTestCase {
         XCTAssertEqual(accessibility.directSnapshotCallCount, 1)
     }
 
+    func testPostPasteObserverLearnsBoundedTranscriptionTypoInsidePastedText() async {
+        let application = FocusedApplicationIdentity(bundleID: "example.editor", appName: "Editor")
+        let recording = FakeRecordingUseCase()
+        let transcription = FakeTranscriptionUseCase()
+        let accessibility = FakeAccessibilityService(
+            application: application,
+            context: snapshot(application, prefix: "before ", selected: "", suffix: " after")
+        )
+        let clipboard = FakeClipboardService()
+        let dictionary = FakeVoiceDictionaryUseCase()
+        recording.onStop = { transcription.sendFinalText("alpha") }
+        let viewModel = QuickRecordingViewModel(
+            recordingUseCase: recording,
+            transcriptionUseCase: transcription,
+            refinementUseCase: FakeRefinementUseCase(streamedChunks: ["alhpa"]),
+            clipboardService: clipboard,
+            accessibilityService: accessibility,
+            dictionaryUseCase: dictionary,
+            frontmostApplication: application
+        )
+        await viewModel.startRecording()
+        recording.recognizeApple("eligible")
+        await viewModel.stopRecording()
+        await accessibility.waitForObservationStart()
+
+        accessibility.emit(snapshot(application, prefix: "before alhpa", selected: "", suffix: " after"))
+        accessibility.emit(snapshot(application, prefix: "before ", selected: "alhpa", suffix: " after"))
+        accessibility.emit(snapshot(application, prefix: "before beta", selected: "", suffix: " after"))
+        await dictionary.waitForCorrection()
+
+        let correction = await dictionary.correctionRecords().first
+        XCTAssertEqual(correction?.0, "alhpa")
+        XCTAssertEqual(correction?.1, "beta")
+        accessibility.emit(nil)
+    }
+
     func testPostPasteObserverLearnsOnlyAReplacementInsidePastedText() async {
         let application = FocusedApplicationIdentity(bundleID: "example.editor", appName: "Editor")
         let recording = FakeRecordingUseCase()
         let transcription = FakeTranscriptionUseCase()
-        let accessibility = FakeAccessibilityService(application: application)
+        let accessibility = FakeAccessibilityService(
+            application: application,
+            context: snapshot(application, prefix: "before ", selected: "", suffix: " after")
+        )
         let clipboard = FakeClipboardService()
         let dictionary = FakeVoiceDictionaryUseCase()
         recording.onStop = { transcription.sendFinalText("alpha") }
@@ -830,7 +1001,7 @@ final class QuickRecordingViewModelTests: XCTestCase {
         await accessibility.waitForObservationStart()
 
         XCTAssertEqual(accessibility.observationDuration, .seconds(15))
-        XCTAssertEqual(accessibility.directSnapshotCallCount, 1)
+        XCTAssertEqual(accessibility.directSnapshotCallCount, 2)
         accessibility.emit(snapshot(application, prefix: "before alpha", selected: "", suffix: " after"))
         accessibility.emit(snapshot(application, prefix: "before ", selected: "alpha", suffix: " after"))
         accessibility.emit(snapshot(application, prefix: "before beta", selected: "", suffix: " after"))
@@ -840,6 +1011,59 @@ final class QuickRecordingViewModelTests: XCTestCase {
         XCTAssertEqual(correction?.0, "alpha")
         XCTAssertEqual(correction?.1, "beta")
         accessibility.emit(nil)
+    }
+
+    func testCueCompletesBeforeMuteAndRecordingStart() async {
+        let events = TestEventRecorder()
+        let recording = FakeRecordingUseCase(events: events)
+        recording.onStart = { events.append("start") }
+        let cue = RecordingCue(events: events)
+        let mute = FakeMuteGuard(events: events)
+        let viewModel = QuickRecordingViewModel(
+            recordingUseCase: recording,
+            transcriptionUseCase: FakeTranscriptionUseCase(),
+            refinementUseCase: FakeRefinementUseCase(),
+            clipboardService: FakeClipboardService(),
+            muteGuard: mute,
+            cueCompletion: cue
+        )
+
+        await viewModel.startRecording()
+
+        XCTAssertEqual(events.values, ["cue", "mute", "start"])
+    }
+
+    func testDuplicateWatchdogFireClaimsOutputOnce() async {
+        let recording = FakeRecordingUseCase()
+        let releaseGate = AsyncTestGate()
+        recording.onReleaseComplete = { await releaseGate.suspend() }
+        let transcription = FakeTranscriptionUseCase()
+        let scheduler = FakeQuickRecordingDeadlineScheduler()
+        let clipboard = FakeClipboardService()
+        let viewModel = QuickRecordingViewModel(
+            recordingUseCase: recording,
+            transcriptionUseCase: transcription,
+            refinementUseCase: FakeRefinementUseCase(),
+            clipboardService: clipboard,
+            deadlineScheduler: scheduler
+        )
+        var completions = 0
+        let completed = AsyncTestSignal()
+        viewModel.onComplete = { _ in completions += 1; completed.signal() }
+
+        await viewModel.startRecording()
+        recording.recognizeApple("eligible")
+        transcription.sendLiveText("watchdog raw")
+        XCTAssertTrue(viewModel.prepareQuickRecordingRelease())
+        let release = Task { await viewModel.stopRecording() }
+        await releaseGate.waitUntilEntered()
+        scheduler.fireTwice()
+        await releaseGate.waitUntilCancelled()
+        await completed.wait()
+        await release.value
+
+        XCTAssertEqual(completions, 1)
+        XCTAssertEqual(clipboard.copyCallCount, 1)
     }
 
     func testMuteRunsImmediatelyBeforeStartAndRestoresAfterStartFailure() async {
@@ -1056,10 +1280,19 @@ final class FakeRecordingUseCase: QuickRecordingUseCase, @unchecked Sendable {
             $0.eligible = true
         } }
     }
+    var freezeError: Error?
+    var onAbort: (@Sendable () async -> Void)?
+
+    func abortUnverifiedQuickRecordingRelease() async {
+        await onAbort?()
+        stateSubject.send(.idle)
+    }
+
     func freezeQuickRecordingRelease() throws -> QuickRecordingReleaseSnapshot {
         events?.append("release.freeze")
-        return release.withLock {
+        return try release.withLock {
             $0.freezeCount += 1
+            if let freezeError { throw freezeError }
             if let frozen = $0.frozen { return frozen }
             let frozen = QuickRecordingReleaseSnapshot(sessionID: $0.id, hasRecognizedSpeech: $0.eligible)
             $0.frozen = frozen
@@ -1230,23 +1463,28 @@ final class FakeClipboardService: ClipboardService, @unchecked Sendable {
     private(set) var copiedText: String?
     private(set) var copyCallCount = 0
     private let shouldPost: Bool
+    private let shouldCopy: Bool
     private let beforePostHook: (@Sendable () -> Void)?
     private let events: TestEventRecorder?
     private(set) var postedPasteCount = 0
     var hasText: Bool { false }
     init(
         shouldPost: Bool = true,
+        shouldCopy: Bool = true,
         beforePostHook: (@Sendable () -> Void)? = nil,
         events: TestEventRecorder? = nil
     ) {
         self.shouldPost = shouldPost
+        self.shouldCopy = shouldCopy
         self.beforePostHook = beforePostHook
         self.events = events
     }
-    func copy(_ text: String) {
-        copiedText = text
+    func copy(_ text: String) -> Bool {
         copyCallCount += 1
         events?.append("clipboard.copy")
+        guard shouldCopy else { return false }
+        copiedText = text
+        return true
     }
     func paste() -> String? { nil }
     func clear() {}
@@ -1343,6 +1581,12 @@ private actor FakeVoiceDictionaryUseCase: VoiceDictionaryUseCase {
     func waitForCorrection() async { await correctionEvent.wait() }
 }
 
+private struct RecordingCue: QuickRecordingCueCompleting {
+    let events: TestEventRecorder
+
+    func waitForCompletion() async { events.append("cue") }
+}
+
 private final class FakeMuteGuard: SystemAudioMuteGuarding, @unchecked Sendable {
     private let events: TestEventRecorder
     init(events: TestEventRecorder) { self.events = events }
@@ -1397,6 +1641,11 @@ private final class AsyncTestGate: Sendable {
         }
     }
 
+    func suspendIgnoringCancellation() async {
+        entered.signal()
+        await resumed.wait()
+    }
+
     func waitUntilEntered() async { await entered.wait() }
     func waitUntilCancelled() async { await cancelled.wait() }
     func open() { resumed.signal() }
@@ -1407,6 +1656,7 @@ private final class FakeQuickRecordingDeadlineScheduler: QuickRecordingDeadlineS
         var action: (@Sendable () -> Void)?
         var cancelled = false
         var scheduledCount = 0
+        var deadline: ContinuousClock.Instant?
     }
     private let state = Mutex(State())
     private let events: TestEventRecorder?
@@ -1414,10 +1664,15 @@ private final class FakeQuickRecordingDeadlineScheduler: QuickRecordingDeadlineS
     init(events: TestEventRecorder? = nil) { self.events = events }
 
     var scheduledCount: Int { state.withLock { $0.scheduledCount } }
+    var deadline: ContinuousClock.Instant? { state.withLock { $0.deadline } }
 
     func schedule(after delay: Duration, action: @escaping @Sendable () -> Void) -> any QuickRecordingDeadlineJob {
-        _ = delay
+        schedule(at: ContinuousClock.now.advanced(by: delay), action: action)
+    }
+
+    func schedule(at deadline: ContinuousClock.Instant, action: @escaping @Sendable () -> Void) -> any QuickRecordingDeadlineJob {
         state.withLock {
+            $0.deadline = deadline
             $0.action = action
             $0.cancelled = false
             $0.scheduledCount += 1
@@ -1429,15 +1684,30 @@ private final class FakeQuickRecordingDeadlineScheduler: QuickRecordingDeadlineS
     }
 
     func fire() {
+        let action = takeAction()
+        if action != nil { events?.append("deadline.fire") }
+        action?()
+    }
+
+    func fireTwice() {
         let action = state.withLock { value -> (@Sendable () -> Void)? in
+            guard !value.cancelled else { return nil }
+            return value.action
+        }
+        guard let action else { return }
+        events?.append("deadline.fire")
+        action()
+        action()
+    }
+
+    private func takeAction() -> (@Sendable () -> Void)? {
+        state.withLock { value in
             guard !value.cancelled else { return nil }
             let action = value.action
             value.action = nil
             value.cancelled = true
             return action
         }
-        if action != nil { events?.append("deadline.fire") }
-        action?()
     }
 
     private final class Job: QuickRecordingDeadlineJob, @unchecked Sendable {

@@ -1,0 +1,80 @@
+import Foundation
+import XCTest
+@testable import Persistence
+
+final class VoiceDictionaryMatcherTests: XCTestCase {
+    private let matcher = VoiceDictionaryMatcher()
+
+    func testBoundedFuzzyASCIIRequiresOptInAndPreservesBoundaries() {
+        XCTAssertTrue(matcher.contains(source: "alpha", in: "alpha", allowingBoundedFuzzy: true))
+        XCTAssertTrue(matcher.contains(source: "alpha", in: "alphx", allowingBoundedFuzzy: true))
+        XCTAssertFalse(matcher.contains(source: "alpha", in: "alphx", allowingBoundedFuzzy: false))
+        XCTAssertFalse(matcher.contains(source: "alpha", in: "xalphxy", allowingBoundedFuzzy: true))
+        XCTAssertFalse(matcher.contains(source: "alpha", in: "alp", allowingBoundedFuzzy: true))
+    }
+
+    func testBoundedFuzzyCJKAndMixedScriptUsesGraphemeWindows() {
+        XCTAssertTrue(matcher.contains(source: "北京大学", in: "请打开北京大學", allowingBoundedFuzzy: true))
+        XCTAssertTrue(matcher.contains(source: "AI助手", in: "请打开AI助于", allowingBoundedFuzzy: true))
+        XCTAssertFalse(matcher.contains(source: "北京大学", in: "请打开上海交通大学", allowingBoundedFuzzy: true))
+    }
+
+    func testASCIIExactRequiresBoundariesAndRanksExactBeforeFuzzy() {
+        let exact = VoiceDictionaryEntry(source: "world", replacement: "there", occurrences: 3)
+        let fuzzy = VoiceDictionaryEntry(source: "hello", replacement: "hi", occurrences: 2)
+        let matches = matcher.topMatches(in: "hellp world worldwide", entries: [fuzzy, exact], limit: 12)
+
+        XCTAssertEqual(matches.map(\.source), ["world", "hello"])
+        XCTAssertEqual(matcher.applying(matches, to: "hellp world worldwide"), "hi there worldwide")
+    }
+
+    func testCJKFuzzyCorrectionMatchesOnlyNearSourceAndPreservesFalsePositiveBoundaries() {
+        let entry = VoiceDictionaryEntry(source: "北京大学", replacement: "北大", occurrences: 2)
+        let fuzzyText = "请打开北京大學"
+
+        let matches = matcher.topMatches(in: fuzzyText, entries: [entry], limit: 12)
+
+        XCTAssertEqual(matches.map(\.source), ["北京大学"])
+        XCTAssertEqual(matcher.applying(matches, to: fuzzyText), "请打开北大")
+        XCTAssertTrue(matcher.topMatches(in: "请打开北京医科", entries: [entry], limit: 12).isEmpty)
+        XCTAssertEqual(matcher.applying([entry], to: "请打开北京医科"), "请打开北京医科")
+
+        let mixedScript = VoiceDictionaryEntry(source: "AI助手", replacement: "智能助手", occurrences: 2)
+        XCTAssertEqual(matcher.applying([mixedScript], to: "请打开AI助于"), "请打开智能助手")
+        XCTAssertEqual(matcher.applying([mixedScript], to: "请打开XAI助于"), "请打开XAI助于")
+    }
+
+    func testNormalizedNonASCIISourcePreservesLeadingSpacing() {
+        let entry = VoiceDictionaryEntry(source: "café", replacement: "coffee shop", occurrences: 2)
+
+        XCTAssertEqual(matcher.applying([entry], to: "Visit CAFE."), "Visit coffee shop.")
+    }
+
+    func testCJKAndMixedScriptUseGraphemeWindows() {
+        let cjk = VoiceDictionaryEntry(source: "北京大学", replacement: "北大", occurrences: 2)
+        let mixed = VoiceDictionaryEntry(source: "AI助手", replacement: "智能助手", occurrences: 2)
+
+        let matches = matcher.topMatches(in: "请打开北京大学的 AI助手", entries: [mixed, cjk], limit: 12)
+
+        XCTAssertEqual(matches.map(\.source), ["AI助手", "北京大学"])
+        XCTAssertEqual(matcher.applying(matches, to: "请打开北京大学的 AI助手"), "请打开北大的 智能助手")
+    }
+
+    func testFuzzyMatchingDoesNotCrossWholeTokenBoundaries() {
+        let entry = VoiceDictionaryEntry(source: "world", replacement: "世界", occurrences: 2)
+
+        XCTAssertTrue(matcher.topMatches(in: "worldwide", entries: [entry], limit: 1).isEmpty)
+        XCTAssertEqual(matcher.applying([entry], to: "worldwide"), "worldwide")
+    }
+
+    func testBoundedLimitAndOccurrenceThresholdAreDeterministic() {
+        let ignored = VoiceDictionaryEntry(source: "ignored", replacement: "x", occurrences: 1)
+        let date = Date(timeIntervalSince1970: 1)
+        let first = VoiceDictionaryEntry(id: UUID(uuidString: "00000000-0000-0000-0000-000000000001")!, source: "term", replacement: "one", occurrences: 2, updatedAt: date)
+        let second = VoiceDictionaryEntry(id: UUID(uuidString: "00000000-0000-0000-0000-000000000002")!, source: "term", replacement: "two", occurrences: 2, updatedAt: date)
+
+        let result = matcher.topMatches(in: "term", entries: [ignored, second, first], limit: 100)
+
+        XCTAssertEqual(result.map(\.replacement), ["one"])
+    }
+}

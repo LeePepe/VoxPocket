@@ -30,156 +30,19 @@ public protocol VoiceDictionaryMatchingPolicy: Sendable {
 
 public struct DefaultVoiceDictionaryMatchingPolicy: VoiceDictionaryMatchingPolicy {
     public static let shared = DefaultVoiceDictionaryMatchingPolicy()
+    private let matcher = VoiceDictionaryMatcher()
 
     public init() {}
 
     public func topMatches(in text: String, entries: [VoiceDictionaryEntry], limit: Int) -> [VoiceDictionaryEntry] {
-        guard limit > 0 else { return [] }
-        let winners = Dictionary(grouping: entries.filter { $0.occurrences >= 2 }, by: { normalized($0.source) })
-            .values
-            .compactMap { group in
-                group.max {
-                    if $0.occurrences != $1.occurrences { return $0.occurrences < $1.occurrences }
-                    if $0.updatedAt != $1.updatedAt { return $0.updatedAt < $1.updatedAt }
-                    return $0.replacement > $1.replacement
-                }
-            }
-        return winners.compactMap { entry -> (VoiceDictionaryEntry, Int)? in
-            guard let quality = bestMatchQuality(of: entry.source, in: text) else { return nil }
-            return (entry, quality)
-        }
-        .sorted {
-            if $0.1 != $1.1 { return $0.1 < $1.1 }
-            if $0.0.source.count != $1.0.source.count { return $0.0.source.count > $1.0.source.count }
-            if $0.0.occurrences != $1.0.occurrences { return $0.0.occurrences > $1.0.occurrences }
-            return $0.0.source < $1.0.source
-        }
-        .prefix(min(limit, 12))
-        .map { $0.0 }
+        return matcher.topMatches(in: text, entries: entries, limit: limit)
     }
 
     public func applying(_ matches: [VoiceDictionaryEntry], to text: String) -> String {
-        var candidates: [Replacement] = []
-        for entry in matches {
-            for range in matchingRanges(of: entry.source, in: text) {
-                candidates.append(Replacement(lower: range.lowerBound, upper: range.upperBound,
-                                              text: entry.replacement, quality: range.quality))
-            }
-        }
-        let accepted = candidates.sorted {
-            if $0.lower != $1.lower { return $0.lower < $1.lower }
-            if $0.upper - $0.lower != $1.upper - $1.lower { return $0.upper - $0.lower > $1.upper - $1.lower }
-            return $0.quality < $1.quality
-        }.reduce(into: [Replacement]()) { result, candidate in
-            guard result.last?.upper ?? -1 <= candidate.lower else { return }
-            result.append(candidate)
-        }
-        var output = text
-        for replacement in accepted.reversed() {
-            output.replaceSubrange(
-                output.index(output.startIndex, offsetBy: replacement.lower)..<output.index(output.startIndex, offsetBy: replacement.upper),
-                with: replacement.text
-            )
-        }
-        return output
+        matcher.applying(matches, to: text)
     }
 
-    private struct Replacement {
-        let lower: Int
-        let upper: Int
-        let text: String
-        let quality: Int
-    }
 
-    private func matchingRanges(of source: String, in text: String) -> [(lowerBound: Int, upperBound: Int, quality: Int)] {
-        guard !source.isEmpty, source.count <= 64 else { return [] }
-        if isWordLike(source) {
-            let key = normalized(source)
-            return wordRanges(in: text).compactMap { range, token in
-                guard let quality = distanceQuality(key, normalized(token)) else { return nil }
-                return (range.lowerBound, range.upperBound, quality)
-            }
-        }
-        var results: [(Int, Int, Int)] = []
-        var searchStart = text.startIndex
-        while let range = text.range(
-            of: source,
-            options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive],
-            range: searchStart..<text.endIndex,
-            locale: Locale(identifier: "en_US_POSIX")
-        ) {
-            let lower = text.distance(from: text.startIndex, to: range.lowerBound)
-            let upper = text.distance(from: text.startIndex, to: range.upperBound)
-            results.append((lower, upper, 0))
-            searchStart = range.upperBound
-        }
-        return results
-    }
-
-    private func bestMatchQuality(of source: String, in text: String) -> Int? {
-        matchingRanges(of: source, in: text).map(\.quality).min()
-    }
-
-    private func wordRanges(in text: String) -> [(range: Range<Int>, token: String)] {
-        let characters = Array(text)
-        var ranges: [(Range<Int>, String)] = []
-        var start: Int?
-        for index in 0...characters.count {
-            let isWord = index < characters.count && (characters[index].isLetter || characters[index].isNumber)
-                && !containsCJK(characters[index])
-            if isWord {
-                if start == nil { start = index }
-            } else if let tokenStart = start {
-                ranges.append((tokenStart..<index, String(characters[tokenStart..<index])))
-                start = nil
-            }
-        }
-        return ranges
-    }
-
-    private func distanceQuality(_ source: String, _ candidate: String) -> Int? {
-        guard !source.isEmpty, !candidate.isEmpty else { return nil }
-        if source == candidate { return 0 }
-        let sourceCharacters = Array(source)
-        let candidateCharacters = Array(candidate)
-        guard sourceCharacters.count >= 4,
-              abs(sourceCharacters.count - candidateCharacters.count) <= 2 else { return nil }
-        let maximumDistance = sourceCharacters.count <= 6 ? 1 : 2
-        let distance = levenshteinDistance(sourceCharacters, candidateCharacters, limit: maximumDistance)
-        return distance <= maximumDistance ? distance : nil
-    }
-
-    private func levenshteinDistance(_ left: [Character], _ right: [Character], limit: Int) -> Int {
-        var previous = Array(0...right.count)
-        for (leftIndex, leftCharacter) in left.enumerated() {
-            var current = [leftIndex + 1] + Array(repeating: 0, count: right.count)
-            var rowMinimum = current[0]
-            for (rightIndex, rightCharacter) in right.enumerated() {
-                current[rightIndex + 1] = min(
-                    min(previous[rightIndex + 1] + 1, current[rightIndex] + 1),
-                    previous[rightIndex] + (leftCharacter == rightCharacter ? 0 : 1)
-                )
-                rowMinimum = min(rowMinimum, current[rightIndex + 1])
-            }
-            if rowMinimum > limit { return limit + 1 }
-            previous = current
-        }
-        return previous[right.count]
-    }
-
-    private func normalized(_ value: String) -> String {
-        value.trimmingCharacters(in: .whitespacesAndNewlines)
-            .precomposedStringWithCompatibilityMapping
-            .folding(options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive], locale: Locale(identifier: "en_US_POSIX"))
-    }
-
-    private func isWordLike(_ value: String) -> Bool {
-        !value.isEmpty && value.allSatisfy { ($0.isLetter || $0.isNumber) && !containsCJK($0) }
-    }
-
-    private func containsCJK(_ character: Character) -> Bool {
-        character.unicodeScalars.contains { $0.value >= 0x3400 && $0.value <= 0x9FFF }
-    }
 }
 
 public protocol VoiceDictionaryRepository: Sendable {

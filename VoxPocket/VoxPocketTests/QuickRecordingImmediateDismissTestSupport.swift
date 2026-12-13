@@ -50,7 +50,7 @@ final class DismissClipboardService: ClipboardService, Sendable {
     var copied: [String] { copies.withLock { $0 } }
     var pasteCount: Int { pasteCalls.withLock { $0 } }
     var hasText: Bool { !copied.isEmpty }
-    func copy(_ text: String) { copies.withLock { $0.append(text) } }
+    func copy(_ text: String) -> Bool { copies.withLock { $0.append(text) }; return true }
     func paste() -> String? { copied.last }
     func clear() { copies.withLock { $0 = [] } }
     func simulatePaste() async throws {

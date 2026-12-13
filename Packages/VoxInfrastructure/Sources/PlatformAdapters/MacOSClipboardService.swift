@@ -26,10 +26,12 @@ public final class MacOSClipboardService: ClipboardService, @unchecked Sendable 
 
     // MARK: - ClipboardService 协议实现
 
-    public func copy(_ text: String) {
+    @discardableResult
+    public func copy(_ text: String) -> Bool {
         pasteboard.clearContents()
-        pasteboard.setString(text, forType: .string)
+        guard pasteboard.setString(text, forType: .string) else { return false }
         logger.log(.debug, "Copied text to pasteboard", context: ["char_count": text.count])
+        return true
     }
 
     public func paste() -> String? {
@@ -105,7 +107,7 @@ public final class MacOSClipboardService: ClipboardService, @unchecked Sendable 
         // sleep 会抛出 CancellationError，导致 cmdDown 已发出但 cmdUp 未发出，
         // 造成 Command 键卡住，后续所有按键都触发快捷键。
         let didPost = await (beforePost?() ?? true)
-        guard didPost else { return false }
+        guard didPost, !Task.isCancelled else { return false }
         let tapLocation = CGEventTapLocation.cghidEventTap
         cmdDown.post(tap: tapLocation)
         vDown.post(tap: tapLocation)

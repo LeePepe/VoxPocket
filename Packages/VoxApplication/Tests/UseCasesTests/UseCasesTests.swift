@@ -7,8 +7,66 @@ import VoxSpeech
 import CoreModels
 import LokiKit
 import Synchronization
+import Persistence
+import Preferences
 
 final class UseCasesTests: XCTestCase {
+    @MainActor
+    func testIncrementalRequestsAndDictionaryOnCompletedAndDivergentStop() async throws {
+        let transcription = GatedSnapshotTranscriptionUseCase()
+        let editing = DefaultEditingUseCase()
+        let requests = AsyncStream<String>.makeStream()
+        let refinement = ControlledStreamingRefinement { requests.continuation.yield($0) }
+        let suite = "StreamingDictionaryTests.\(UUID())"
+        defer { UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite) }
+        let preferences = UserDefaultsPreferencesStore(defaults: UserDefaults(suiteName: suite)!)
+        let dictionary = DefaultVoiceDictionaryUseCase(store: VoiceDictionaryStore(fileURL: nil), preferences: preferences)
+        for _ in 0..<2 { _ = await dictionary.recordCorrection(source: "alpha", replacement: "beta") }
+        let coordinator = DefaultStreamingInputCoordinator(
+            editing: editing, transcription: transcription, refinement: refinement, dictionaryUseCase: dictionary
+        )
+        var request = requests.stream.makeAsyncIterator()
+        let previews = AsyncStream<String>.makeStream()
+        let subscription = coordinator.refinedVoiceTextPublisher.sink { _ = previews.continuation.yield($0) }
+        defer { subscription.cancel() }
+        var preview = previews.stream.makeAsyncIterator()
+        let prefix = "Prior. Recent. alpha."
+        await coordinator.startStreaming()
+        transcription.emitSnapshot(prefix)
+        let first = await request.next()
+        XCTAssertEqual(first, prefix)
+        refinement.complete(prefix, with: prefix)
+        await coordinator.waitForCleanup()
+
+        let delta = " " + String(repeating: "界", count: 599)
+        transcription.emitSnapshot(prefix + delta + " alpha")
+        let second = await request.next()
+        XCTAssertEqual(second, delta)
+        XCTAssertTrue(refinement.prompt(for: delta)?.contains(" Recent. alpha.") == true)
+        XCTAssertFalse(refinement.prompt(for: delta)?.contains("Prior.") == true)
+        refinement.send("短", for: delta)
+        let firstPreview = await preview.next()
+        XCTAssertEqual(firstPreview, "Prior. Recent. beta.")
+        let shortPreview = await preview.next()
+        XCTAssertEqual(shortPreview, "Prior. Recent. beta. 短")
+        refinement.complete(delta, with: String(delta.dropFirst()))
+        let tail = await request.next()
+        XCTAssertEqual(tail, " alpha")
+        refinement.complete(" alpha", with: "alpha!")
+        await coordinator.stopStreaming()
+        XCTAssertEqual(editing.currentText, "Prior. Recent. beta." + delta + " beta!")
+
+        try editing.replaceAll(with: "")
+        await coordinator.startStreaming()
+        let raw = "alpha " + String(repeating: "界", count: 80)
+        transcription.emitSnapshot(raw)
+        let fallback = await request.next()
+        XCTAssertEqual(fallback, raw)
+        refinement.complete(raw, with: "短")
+        await coordinator.stopStreaming()
+        XCTAssertEqual(editing.currentText, "beta " + String(repeating: "界", count: 80))
+    }
+
     @MainActor
     func testStopStreamingWaitsForInFlightFinalRefinement() async {
         let source = LiveResultTranscriptionCoordinator()
@@ -357,6 +415,7 @@ private final class ControlledStreamingRefinement: RefinementUseCase, @unchecked
         var continuations: [String: AsyncThrowingStream<RefinementEvent, Error>.Continuation] = [:]
         var cancelCount = 0
         var cancelledSnapshots: Set<String> = []
+        var prompts: [String: String] = [:]
     }
     private let storage = Mutex(State())
     private let onRequest: @Sendable (String) -> Void
@@ -384,10 +443,12 @@ private final class ControlledStreamingRefinement: RefinementUseCase, @unchecked
                 self?.storage.withLock { $0.cancelledSnapshots.insert(text) }
             }
         }
-        storage.withLock { $0.continuations[text] = continuation }
+        storage.withLock { $0.continuations[text] = continuation; $0.prompts[text] = customPrompt }
         onRequest(text)
         return stream
     }
+    func prompt(for snapshot: String) -> String? { storage.withLock { $0.prompts[snapshot] } }
+
     func send(_ text: String, for snapshot: String) {
         let continuation = storage.withLock { $0.continuations[snapshot] }
         continuation?.yield(.chunk(text))

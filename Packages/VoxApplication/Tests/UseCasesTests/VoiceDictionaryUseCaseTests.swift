@@ -37,6 +37,20 @@ final class VoiceDictionaryUseCaseTests: XCTestCase {
         XCTAssertEqual(applied, "Visit coffee shop.")
     }
 
+    func testLearnedASCIITypoIsAppliedLocally() async {
+        let repository = VoiceDictionaryStore(fileURL: nil)
+        let preferences = UserDefaultsPreferencesStore(defaults: UserDefaults(suiteName: "VoiceDictionaryLearnedTypoTests.\(UUID())")!)
+        let useCase = DefaultVoiceDictionaryUseCase(store: repository, preferences: preferences)
+        _ = await useCase.recordCorrection(source: "hello", replacement: "你好")
+        _ = await useCase.recordCorrection(source: "hello", replacement: "你好")
+
+        let matches = await useCase.topMatches(in: "Please say hellp!")
+        let applied = await useCase.applyLocally(to: "Please say hellp!")
+
+        XCTAssertEqual(matches.map(\.source), ["hello"])
+        XCTAssertEqual(applied, "Please say 你好!")
+    }
+
     func testTopMatchesAreBoundedToTwelve() async {
         let repository = VoiceDictionaryStore(fileURL: nil)
         let preferences = UserDefaultsPreferencesStore(defaults: UserDefaults(suiteName: "VoiceDictionaryTop12Tests.\(UUID())")!)

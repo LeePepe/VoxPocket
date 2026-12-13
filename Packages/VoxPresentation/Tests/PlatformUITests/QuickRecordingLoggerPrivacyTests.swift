@@ -272,7 +272,7 @@ private final class FakeClipboardServiceP: ClipboardService, @unchecked Sendable
     private let _copiedText = Mutex<String?>(nil)
     var copiedText: String? { _copiedText.withLock { $0 } }
     var hasText: Bool { false }
-    func copy(_ text: String) { _copiedText.withLock { $0 = text } }
+    func copy(_ text: String) -> Bool { _copiedText.withLock { $0 = text }; return true }
     func paste() -> String? { nil }
     func clear() {}
     func simulatePaste() async throws {}

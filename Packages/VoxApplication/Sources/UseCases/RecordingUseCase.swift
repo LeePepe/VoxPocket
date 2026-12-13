@@ -83,4 +83,11 @@ public protocol RecordingUseCase: AnyObject, Sendable {
 }
 
 /// Session-bound release control used only by Fn quick recording.
-public protocol QuickRecordingUseCase: RecordingUseCase, QuickRecordingReleaseControlling {}
+public protocol QuickRecordingUseCase: RecordingUseCase, QuickRecordingReleaseControlling {
+    /// Tears down physical capture without accepting an unverified release as eligible.
+    func abortUnverifiedQuickRecordingRelease() async
+}
+
+public extension QuickRecordingUseCase {
+    func abortUnverifiedQuickRecordingRelease() async { try? await stopRecording() }
+}
