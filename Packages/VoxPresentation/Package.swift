@@ -103,6 +103,7 @@ let package = Package(
         .testTarget(
             name: "PlatformUITests",
             dependencies: [
+                .product(name: "Persistence", package: "VoxInfrastructure"),
                 "PlatformUI",
                 "UIShared",
                 .product(name: "VoxKitBridge", package: "VoxInfrastructure"),

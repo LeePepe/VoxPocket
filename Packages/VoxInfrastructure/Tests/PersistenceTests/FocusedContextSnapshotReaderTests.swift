@@ -24,7 +24,6 @@ final class FocusedContextSnapshotReaderTests: XCTestCase {
                 application: application,
                 operations: FocusedContextSnapshotReader.Operations(
                     classify: { operationsCalled.append("classify"); return classification },
-                    hasStringValue: { operationsCalled.append("value"); return true },
                     selectedRange: { operationsCalled.append("range"); return CFRange(location: 0, length: 0) },
                     stringForRange: { _ in operationsCalled.append("text"); return "synthetic" },
                     elementIdentifier: { nil }
@@ -36,13 +35,12 @@ final class FocusedContextSnapshotReaderTests: XCTestCase {
         }
     }
 
-    func testUnrecognizedElementReadsValueOnlyAfterSafeClassification() {
+    func testUnrecognizedElementRejectsBeforeAnyValueOrRangeRead() {
         var operationsCalled: [String] = []
         let result = FocusedContextSnapshotReader.read(
             application: application,
             operations: FocusedContextSnapshotReader.Operations(
                 classify: { operationsCalled.append("classify"); return .other },
-                hasStringValue: { operationsCalled.append("value"); return false },
                 selectedRange: { operationsCalled.append("range"); return nil },
                 stringForRange: { _ in operationsCalled.append("text"); return nil },
                 elementIdentifier: { nil }
@@ -50,18 +48,16 @@ final class FocusedContextSnapshotReaderTests: XCTestCase {
         )
 
         XCTAssertNil(result)
-        XCTAssertEqual(operationsCalled, ["classify", "value"])
+        XCTAssertEqual(operationsCalled, ["classify"])
     }
 
     func testParameterizedRangesAndReturnedStringsRespectCharacterCaps() throws {
         var requestedRanges: [(Int, Int)] = []
-        var checkedValue = false
         let oversizedValue = String(repeating: "x", count: 1_201)
         let result = FocusedContextSnapshotReader.read(
             application: application,
             operations: FocusedContextSnapshotReader.Operations(
                 classify: { .textInput },
-                hasStringValue: { checkedValue = true; return true },
                 selectedRange: { CFRange(location: 300, length: 1_200) },
                 stringForRange: { range in
                     requestedRanges.append((range.location, range.length))
@@ -72,7 +68,6 @@ final class FocusedContextSnapshotReaderTests: XCTestCase {
         )
 
         let snapshot = try XCTUnwrap(result)
-        XCTAssertFalse(checkedValue)
         XCTAssertEqual(requestedRanges.count, 3)
         XCTAssertEqual(requestedRanges[0].0, 300)
         XCTAssertEqual(requestedRanges[0].1, 1_200)
@@ -90,7 +85,6 @@ final class FocusedContextSnapshotReaderTests: XCTestCase {
             application: application,
             operations: FocusedContextSnapshotReader.Operations(
                 classify: { .textInput },
-                hasStringValue: { false },
                 selectedRange: { nil },
                 stringForRange: { _ in "synthetic" },
                 elementIdentifier: { nil }
@@ -104,7 +98,6 @@ final class FocusedContextSnapshotReaderTests: XCTestCase {
                 application: application,
                 operations: FocusedContextSnapshotReader.Operations(
                     classify: { .textInput },
-                    hasStringValue: { false },
                     selectedRange: { CFRange(location: 300, length: 1) },
                     stringForRange: { _ in
                         readIndex += 1
@@ -129,7 +122,6 @@ final class FocusedContextSnapshotReaderTests: XCTestCase {
                 application: application,
                 operations: FocusedContextSnapshotReader.Operations(
                     classify: { .textInput },
-                    hasStringValue: { false },
                     selectedRange: { range },
                     stringForRange: { _ in textRead = true; return "synthetic" },
                     elementIdentifier: { nil }

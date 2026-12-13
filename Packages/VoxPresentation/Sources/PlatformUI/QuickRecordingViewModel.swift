@@ -287,9 +287,9 @@ public final class QuickRecordingViewModel: ObservableObject {
                 recorderStatus = .idle
                 onNoResult?()
             } else {
-                errorMessage = error.localizedDescription
+                errorMessage = "无法开始录音，请重试。"
                 recorderStatus = .error
-                logger.warning("Start recording failed: \(error.localizedDescription)")
+                logger.warning("recording_start_failed")
             }
         }
     }
@@ -386,7 +386,7 @@ public final class QuickRecordingViewModel: ObservableObject {
             notifyRecognitionEnded()
             cancelPendingProcessing()
             await muteGuard?.restore()
-            errorMessage = error.localizedDescription
+            errorMessage = "录音处理失败，请重试。"
             recorderStatus = .error
             isProcessing = false
         }
@@ -758,7 +758,7 @@ public final class QuickRecordingViewModel: ObservableObject {
             ])
         } catch {
             logger.log(.debug, "Paste simulation failed", context: [
-                "error": error.localizedDescription
+                "error": "paste_failed"
             ])
         }
 

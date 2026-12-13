@@ -10,7 +10,6 @@ struct FocusedContextSnapshotReader {
 
     struct Operations {
         let classify: () -> Classification
-        let hasStringValue: () -> Bool
         let selectedRange: () -> CFRange?
         let stringForRange: (CFRange) -> String?
         let elementIdentifier: () -> String?
@@ -37,9 +36,7 @@ struct FocusedContextSnapshotReader {
         application: FocusedApplicationIdentity,
         operations: Operations
     ) -> FocusedContextSnapshot? {
-        let classification = operations.classify()
-        guard classification != .secure, classification != .unreadable else { return nil }
-        if classification == .other, !operations.hasStringValue() { return nil }
+        guard operations.classify() == .textInput else { return nil }
 
         guard let selectedRange = operations.selectedRange(),
               selectedRange.length <= selectedCharacterLimit,

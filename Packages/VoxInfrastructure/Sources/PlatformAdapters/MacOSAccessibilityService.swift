@@ -172,7 +172,6 @@ public final class MacOSAccessibilityService: AccessibilityService, @unchecked S
             application: application,
             operations: FocusedContextSnapshotReader.Operations(
                 classify: { self.classify(element) },
-                hasStringValue: { self.hasStringValue(element) },
                 selectedRange: {
                     self.copyRange(element, attribute: kAXSelectedTextRangeAttribute as CFString)
                 },
@@ -192,12 +191,6 @@ public final class MacOSAccessibilityService: AccessibilityService, @unchecked S
         let roleValue = roleStatus == .success ? role as? String : nil
         let subroleValue = subroleStatus == .success ? subrole as? String : nil
         return FocusedContextSnapshotReader.classify(role: roleValue, subrole: subroleValue)
-    }
-
-    private func hasStringValue(_ element: AXUIElement) -> Bool {
-        var value: AnyObject?
-        return AXUIElementCopyAttributeValue(element, kAXValueAttribute as CFString, &value) == .success
-            && value is String
     }
 
     private func copyElementIdentifier(_ element: AXUIElement) -> String? {
@@ -249,47 +242,8 @@ public final class MacOSAccessibilityService: AccessibilityService, @unchecked S
 
     /// 获取当前聚焦的文本元素
     private func getFocusedTextElement() throws -> AXUIElement? {
-        // 获取系统焦点应用
-        let systemWide = AXUIElementCreateSystemWide()
-
-        var focusedApp: AnyObject?
-        var result = AXUIElementCopyAttributeValue(systemWide, kAXFocusedApplicationAttribute as CFString, &focusedApp)
-
-        guard result == .success, let app = focusedApp else {
-            return nil
-        }
-
-        // 获取应用的聚焦元素
-        var focusedElement: AnyObject?
-        result = AXUIElementCopyAttributeValue(app as! AXUIElement, kAXFocusedUIElementAttribute as CFString, &focusedElement)
-
-        guard result == .success, let element = focusedElement as! AXUIElement? else {
-            return nil
-        }
-
-        // 验证元素是否支持文本输入
-        var role: AnyObject?
-        AXUIElementCopyAttributeValue(element, kAXRoleAttribute as CFString, &role)
-
-        let textRoles: [String] = [
-            kAXTextFieldRole as String,
-            kAXTextAreaRole as String,
-            kAXComboBoxRole as String,
-            "AXSearchField"  // kAXSearchFieldRole
-        ]
-
-        if let roleString = role as? String, textRoles.contains(roleString) {
-            return element
-        }
-
-        // 检查是否有 AXValue 属性（可能是自定义文本输入控件）
-        var value: AnyObject?
-        if AXUIElementCopyAttributeValue(element, kAXValueAttribute as CFString, &value) == .success,
-           value is String {
-            return element
-        }
-
-        return nil
+        guard let element = focusedUIElement(), classify(element) == .textInput else { return nil }
+        return element
     }
 }
 

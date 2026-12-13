@@ -24,6 +24,20 @@ final class QuickRecordingLoggerPrivacyTests: XCTestCase {
     private static let sentinelTranscription = "SENTINEL-XYZZY-哨兵短语-DO-NOT-LOG-42"
     private static let sentinelRefined = "SENTINEL-REFINED-PLUGH-精炼哨兵-91"
 
+    func testStartErrorNeverExposesProviderDescription() async {
+        let capture = CapturingLogger()
+        let viewModel = QuickRecordingViewModel(
+            recordingUseCase: FakeRecordingUseCaseP(startError: Self.sentinelTranscription),
+            transcriptionUseCase: FakeTranscriptionUseCaseP(),
+            refinementUseCase: FakeRefinementUseCaseP(streamedChunks: []),
+            clipboardService: FakeClipboardServiceP(), logger: capture
+        )
+        await viewModel.startRecording()
+        XCTAssertEqual(viewModel.errorMessage, "无法开始录音，请重试。")
+        XCTAssertTrue(capture.entries.contains { $0.message == "recording_start_failed" })
+        XCTAssertFalse(String(describing: capture.entries).contains(Self.sentinelTranscription))
+    }
+
     func testLoggerDoesNotLeakTranscriptionOrRefinedTextContent() async throws {
         let capture = CapturingLogger()
         let recording = FakeRecordingUseCaseP()
@@ -160,7 +174,14 @@ private final class FakeRecordingUseCaseP: QuickRecordingUseCase, @unchecked Sen
         if snapshot.hasRecognizedSpeech { try await stopRecording() }
         else { stateSubject.send(.idle) }
     }
-    func startRecording() async throws { stateSubject.send(.recording(duration: 0)) }
+    private let startError: String?
+    init(startError: String? = nil) { self.startError = startError }
+    func startRecording() async throws {
+        if let startError {
+            throw NSError(domain: "example", code: 1, userInfo: [NSLocalizedDescriptionKey: startError])
+        }
+        stateSubject.send(.recording(duration: 0))
+    }
     func stopRecording() async throws { stateSubject.send(.idle) }
     func pauseRecording() { stateSubject.send(.paused(duration: 0)) }
     func resumeRecording() { stateSubject.send(.recording(duration: 0)) }

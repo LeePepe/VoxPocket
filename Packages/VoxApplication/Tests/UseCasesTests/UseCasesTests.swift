@@ -43,6 +43,27 @@ final class UseCasesTests: XCTestCase {
     }
 
     @MainActor
+    func testStopStreamingRejectsSnapshotCallbackAfterStopBegins() async {
+        let editing = DefaultEditingUseCase(initialText: "已有内容\n")
+        let transcription = GatedSnapshotTranscriptionUseCase()
+        let refinement = ControlledStreamingRefinement { _ in
+            XCTFail("refinement must not start after stop")
+        }
+        let coordinator = DefaultStreamingInputCoordinator(
+            editing: editing, transcription: transcription, refinement: refinement
+        )
+        await coordinator.startStreaming()
+        await coordinator.stopStreaming()
+        XCTAssertFalse(transcription.snapshotGateActive)
+        await coordinator.startStreaming()
+        XCTAssertTrue(transcription.snapshotGateActive)
+        await coordinator.stopStreaming()
+        XCTAssertFalse(transcription.snapshotGateActive)
+        XCTAssertEqual(refinement.cancelCount, 0)
+        XCTAssertEqual(editing.currentText, "已有内容\n")
+    }
+
+    @MainActor
     func testStopStreamingTimeoutPreservesLatestSnapshotInsteadOfEarlierRefinement() async {
         let source = LiveResultTranscriptionCoordinator()
         let editing = DefaultEditingUseCase(initialText: "已有内容\n")
@@ -90,14 +111,49 @@ final class UseCasesTests: XCTestCase {
     }
 
     @MainActor
+    func testStopStreamingReturnsAtDeadlineWhenRefinementIgnoresCancellation() async {
+        let source = LiveResultTranscriptionCoordinator()
+        let editing = DefaultEditingUseCase(initialText: "已有内容\n")
+        let transcription = DefaultTranscriptionUseCase(coordinator: source, editing: editing)
+        let started = expectation(description: "Non-cooperative refinement started")
+        let refinement = NonCooperativeStreamingRefinement { started.fulfill() }
+        let coordinator = DefaultStreamingInputCoordinator(
+            editing: editing,
+            transcription: transcription,
+            refinement: refinement,
+            stopTimeout: .milliseconds(100)
+        )
+
+        await coordinator.startStreaming()
+        source.sendFinalText("未完成语音")
+        await fulfillment(of: [started], timeout: 1)
+
+        let cancellationsBeforeStop = refinement.cancelCount
+        let start = ContinuousClock.now
+        await coordinator.stopStreaming()
+        let elapsed = start.duration(to: .now)
+
+        XCTAssertLessThan(elapsed, .seconds(1))
+        XCTAssertEqual(refinement.cancelCount, cancellationsBeforeStop + 1)
+        XCTAssertEqual(editing.currentText, "已有内容\n未完成语音")
+        XCTAssertFalse(transcription.snapshotGateActive)
+        XCTAssertFalse(editing.isVoiceZoneLocked)
+        XCTAssertNil(editing.voiceAnchorLocation)
+
+        refinement.finish("未完成语音。")
+        await Task.yield()
+    }
+
+    @MainActor
     func testStopStreamingFallsBackWhenLatestRefinementFailsAfterPartialOutput() async {
         let source = LiveResultTranscriptionCoordinator()
         let editing = DefaultEditingUseCase()
         let transcription = DefaultTranscriptionUseCase(coordinator: source, editing: editing)
         let started = expectation(description: "Refinement started")
         let refinement = ControlledStreamingRefinement { _ in started.fulfill() }
+        let logger = FakeTranscriptionLogger()
         let coordinator = DefaultStreamingInputCoordinator(
-            editing: editing, transcription: transcription, refinement: refinement
+            editing: editing, transcription: transcription, refinement: refinement, logger: logger
         )
         let partialOutput = expectation(description: "Partial refinement published")
         var outputs: [String] = []
@@ -121,6 +177,8 @@ final class UseCasesTests: XCTestCase {
 
         XCTAssertEqual(editing.currentText, "前半句，还有后半句")
         XCTAssertEqual(outputs.last, "前半句，还有后半句")
+        XCTAssertTrue(logger.messages.contains("refinement_stream_failed"))
+        XCTAssertFalse(logger.messages.joined().contains("synthetic-error-canary"))
         XCTAssertFalse(editing.isVoiceZoneLocked)
         XCTAssertNil(editing.voiceAnchorLocation)
     }
@@ -341,7 +399,8 @@ private final class ControlledStreamingRefinement: RefinementUseCase, @unchecked
     }
     func fail(_ snapshot: String) {
         let continuation = storage.withLock { $0.continuations[snapshot] }
-        continuation?.finish(throwing: URLError(.cannotDecodeContentData))
+        continuation?.finish(throwing: NSError(domain: "example", code: 1,
+            userInfo: [NSLocalizedDescriptionKey: "synthetic-error-canary"]))
     }
     func cancel() {
         let continuations = storage.withLock { s in
@@ -349,6 +408,43 @@ private final class ControlledStreamingRefinement: RefinementUseCase, @unchecked
             return Array(s.continuations.values)
         }
         for continuation in continuations { continuation.finish() }
+    }
+}
+
+// Sendable: Combine subjects and the snapshot gate are only used by this test double; the gate is Mutex-protected.
+private final class GatedSnapshotTranscriptionUseCase: TranscriptionUseCase, @unchecked Sendable {
+    private let gate = Mutex(false)
+    private let liveSubject = CurrentValueSubject<String, Never>("")
+    private let snapshotSubject = PassthroughSubject<String, Never>()
+
+    var snapshotGateActive: Bool {
+        get { gate.withLock { $0 } }
+        set {
+            gate.withLock { $0 = newValue }
+            if !newValue { emitSnapshot("停止后的快照") }
+        }
+    }
+
+    var liveTextPublisher: AnyPublisher<String, Never> {
+        liveSubject.eraseToAnyPublisher()
+    }
+
+    var finalResultPublisher: AnyPublisher<TranscriptionResult, Error> {
+        Empty().eraseToAnyPublisher()
+    }
+
+    var currentLanguage: Locale { Locale(identifier: "zh-Hans") }
+    var supportedLanguages: [Locale] { [Locale(identifier: "zh-Hans")] }
+    var snapshotPublisher: AnyPublisher<String, Never> {
+        snapshotSubject.eraseToAnyPublisher()
+    }
+
+    func setLanguage(_ locale: Locale) {}
+    func commitCurrentTranscription() async throws {}
+    func clearLiveText() { liveSubject.send("") }
+
+    func emitSnapshot(_ text: String) {
+        snapshotSubject.send(text)
     }
 }
 
