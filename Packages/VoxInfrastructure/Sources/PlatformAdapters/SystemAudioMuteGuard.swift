@@ -2,8 +2,8 @@ import Foundation
 import Synchronization
 
 public protocol SystemAudioMuteGuarding: AnyObject, Sendable {
-    func muteAfterCueCompletion() async
-    func restore() async
+    func muteAfterCueCompletion(sessionID: UUID) async
+    func restore(sessionID: UUID) async
     func restoreSynchronously()
 }
 
@@ -21,186 +21,206 @@ public enum SystemAudioMuteRestorePolicy {
 #if os(macOS)
 import CoreAudio
 
-/// Temporarily mutes the current default output without overwriting user changes.
-// SAFETY: All mutable session state is protected by the Synchronization Mutex; CoreAudio operations are idempotent and failure is best effort.
-public final class SystemAudioMuteGuard: SystemAudioMuteGuarding, @unchecked Sendable {
-    public static let shared = SystemAudioMuteGuard()
-    private struct ListenerRegistration {
-        let objectID: AudioObjectID
-        let address: AudioObjectPropertyAddress
-        let block: AudioObjectPropertyListenerBlock
-    }
-    private struct State: @unchecked Sendable {
-        var saved: (deviceID: AudioDeviceID, wasMuted: Bool)?
-        var forcedDevice: AudioDeviceID?
-        var forcedMute: Bool?
-        var userChangedMute = false
-        var listeners: [ListenerRegistration] = []
-    }
-    private let state = Mutex(State(saved: nil, forcedDevice: nil, forcedMute: nil, userChangedMute: false))
+/// Calls and listener delivery are serialized on the guard's queue.
+protocol SystemAudioHardwareAdapter: Sendable {
+    func defaultOutputDevice() -> AudioDeviceID?
+    func muteState(_ device: AudioDeviceID) -> Bool?
+    func setMute(_ device: AudioDeviceID, muted: Bool) -> Bool
+    func listen(
+        to property: SystemAudioProperty, on queue: DispatchQueue, changed: @escaping @Sendable () -> Void
+    ) -> UUID?
+    func removeListener(_ token: UUID)
+}
 
-    private init() {}
+enum SystemAudioProperty: Equatable, Sendable {
+    case mute(AudioDeviceID)
+    case defaultOutput
+}
+
+public final class SystemAudioMuteGuard: SystemAudioMuteGuarding {
+    public static let shared = SystemAudioMuteGuard(hardware: CoreAudioHardwareAdapter())
+
+    private struct Lease: Sendable {
+        let observationID: UUID
+        var sessionID: UUID
+        let deviceID: AudioDeviceID
+        let initialMuted: Bool
+        var listeners: [UUID] = []
+        var externalChangeDetected = false
+
+        func restore(using hardware: any SystemAudioHardwareAdapter) {
+            defer { listeners.forEach { hardware.removeListener($0) } }
+            guard !initialMuted, !externalChangeDetected, hardware.defaultOutputDevice() == deviceID else { return }
+            let currentMute = hardware.muteState(deviceID)
+            if SystemAudioMuteRestorePolicy.shouldRestore(
+                wasMuted: initialMuted, currentMute: currentMute,
+                userChangedMute: externalChangeDetected, deviceAvailable: currentMute != nil
+            ) {
+                _ = hardware.setMute(deviceID, muted: false)
+            }
+        }
+    }
+
+    private let hardware: any SystemAudioHardwareAdapter
+    private let queue = DispatchQueue(label: "VoxPocket.SystemAudioMuteGuard")
+    private let lease = Mutex<Lease?>(nil)
+
+    init(hardware: any SystemAudioHardwareAdapter) {
+        self.hardware = hardware
+    }
 
     deinit {
-        restoreStateAndMuteIfOwned()
+        let snapshot = lease.withLock { $0 }
+        queue.async { [hardware] in snapshot?.restore(using: hardware) }
     }
 
-    public func muteAfterCueCompletion() async {
-        guard let device = defaultOutputDevice(), let wasMuted = muteState(device) else { return }
-        let shouldMute = state.withLock { value -> Bool in
-            guard value.saved == nil else { return false }
-            value.saved = (device, wasMuted)
-            value.forcedDevice = device
-            value.forcedMute = true
-            value.userChangedMute = false
-            return true
-        }
-        guard shouldMute else { return }
-        guard !wasMuted else { return }
-        guard setMute(device, muted: true) else {
-            state.withLock {
-                $0.saved = nil
-                $0.forcedDevice = nil
-                $0.forcedMute = nil
-            }
-            return
-        }
-        installMuteListeners(for: device)
+    public func muteAfterCueCompletion(sessionID: UUID) async {
+        await enqueue { [self] in acquire(sessionID: sessionID) }
+    }
+
+    public func restore(sessionID: UUID) async {
+        await enqueue { [self] in release(sessionID: sessionID) }
     }
 
     public func restoreSynchronously() {
-        restoreStateAndMuteIfOwned()
+        queue.sync { release(sessionID: nil) }
     }
 
-    public func restore() async {
-        restoreStateAndMuteIfOwned()
-    }
-
-    private func restoreStateAndMuteIfOwned() {
-        let snapshot = state.withLock { value -> (deviceID: AudioDeviceID, wasMuted: Bool, userChanged: Bool)? in
-            let snapshot = value.saved.map { ($0.deviceID, $0.wasMuted, value.userChangedMute) }
-            value.saved = nil
-            value.forcedDevice = nil
-            value.forcedMute = nil
-            value.userChangedMute = false
-            return snapshot
-        }
-        removeMuteListener()
-        guard let snapshot else { return }
-        let currentMute = muteState(snapshot.deviceID)
-        guard SystemAudioMuteRestorePolicy.shouldRestore(
-            wasMuted: snapshot.wasMuted,
-            currentMute: currentMute,
-            userChangedMute: snapshot.userChanged,
-            deviceAvailable: currentMute != nil
-        ) else { return }
-        _ = setMute(snapshot.deviceID, muted: false)
-    }
-
-    private func installMuteListeners(for device: AudioDeviceID) {
-        removeMuteListener()
-        let muteAddress = AudioObjectPropertyAddress(
-            mSelector: kAudioDevicePropertyMute,
-            mScope: kAudioDevicePropertyScopeOutput,
-            mElement: kAudioObjectPropertyElementMain
-        )
-        let muteListener: AudioObjectPropertyListenerBlock = { [weak self, device] _, _ in
-            guard let self, let forced = self.state.withLock({ $0.forcedMute }) else { return }
-            guard let current = self.muteState(device), current != forced else { return }
-            self.state.withLock { $0.userChangedMute = true }
-        }
-        registerListener(objectID: device, address: muteAddress, block: muteListener)
-
-        let systemObject = AudioObjectID(kAudioObjectSystemObject)
-        let defaultOutputAddress = AudioObjectPropertyAddress(
-            mSelector: kAudioHardwarePropertyDefaultSystemOutputDevice,
-            mScope: kAudioObjectPropertyScopeGlobal,
-            mElement: kAudioObjectPropertyElementMain
-        )
-        let defaultOutputListener: AudioObjectPropertyListenerBlock = { [weak self, device] _, _ in
-            guard let self, self.defaultOutputDevice() != device else { return }
-            Task { [weak self] in self?.restoreStateAndMuteIfOwned() }
-        }
-        registerListener(objectID: systemObject, address: defaultOutputAddress, block: defaultOutputListener)
-
-        let devicesAddress = AudioObjectPropertyAddress(
-            mSelector: kAudioHardwarePropertyDevices,
-            mScope: kAudioObjectPropertyScopeGlobal,
-            mElement: kAudioObjectPropertyElementMain
-        )
-        let devicesListener: AudioObjectPropertyListenerBlock = { [weak self, device] _, _ in
-            guard let self, self.muteState(device) == nil else { return }
-            Task { [weak self] in self?.restoreStateAndMuteIfOwned() }
-        }
-        registerListener(objectID: systemObject, address: devicesAddress, block: devicesListener)
-    }
-
-    private func registerListener(
-        objectID: AudioObjectID,
-        address: AudioObjectPropertyAddress,
-        block: @escaping AudioObjectPropertyListenerBlock
-    ) {
-        var mutableAddress = address
-        guard AudioObjectAddPropertyListenerBlock(objectID, &mutableAddress, nil, block) == noErr else { return }
-        state.withLock { $0.listeners.append(ListenerRegistration(objectID: objectID, address: address, block: block)) }
-    }
-
-    private func removeMuteListener() {
-        let registrations = state.withLock { value -> [ListenerRegistration] in
-            let registrations = value.listeners
-            value.listeners.removeAll()
-            return registrations
-        }
-        for registration in registrations {
-            var address = registration.address
-            _ = AudioObjectRemovePropertyListenerBlock(registration.objectID, &address, nil, registration.block)
+    private func enqueue(_ operation: @escaping @Sendable () -> Void) async {
+        await withCheckedContinuation { continuation in
+            queue.async {
+                operation()
+                continuation.resume()
+            }
         }
     }
 
-    private func defaultOutputDevice() -> AudioDeviceID? {
-        var address = AudioObjectPropertyAddress(
-            mSelector: kAudioHardwarePropertyDefaultSystemOutputDevice,
-            mScope: kAudioObjectPropertyScopeGlobal,
-            mElement: kAudioObjectPropertyElementMain
-        )
-        var device = AudioDeviceID(0)
-        var size = UInt32(MemoryLayout<AudioDeviceID>.size)
-        guard AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &address, 0, nil, &size, &device) == noErr,
-              device != 0 else { return nil }
+    private func acquire(sessionID: UUID) {
+        // Transfer ownership without unmuting or resetting the external-change latch.
+        let transferred = lease.withLock { current in
+            guard current != nil else { return false }
+            current?.sessionID = sessionID
+            return true
+        }
+        guard !transferred, let device = hardware.defaultOutputDevice(),
+              let initialMuted = hardware.muteState(device) else { return }
+        let observationID = UUID()
+        var newLease = Lease(observationID: observationID, sessionID: sessionID, deviceID: device, initialMuted: initialMuted)
+        for property in [SystemAudioProperty.mute(device), .defaultOutput] {
+            guard let token = hardware.listen(to: property, on: queue, changed: { [weak self] in
+                self?.observeChange(property, observationID: observationID)
+            }) else {
+                newLease.listeners.forEach { hardware.removeListener($0) }
+                return
+            }
+            newLease.listeners.append(token)
+        }
+        guard hardware.defaultOutputDevice() == device,
+              hardware.muteState(device) == initialMuted,
+              initialMuted || hardware.setMute(device, muted: true) else {
+            newLease.listeners.forEach { hardware.removeListener($0) }
+            return
+        }
+        lease.withLock { $0 = newLease }
+    }
+
+    private func observeChange(_ property: SystemAudioProperty, observationID: UUID) {
+        lease.withLock { current in
+            guard let active = current, active.observationID == observationID, !active.externalChangeDetected else { return }
+            switch property {
+            case .mute(let device):
+                guard device == active.deviceID, hardware.muteState(device) != true else { return }
+            case .defaultOutput:
+                break
+            }
+            current?.externalChangeDetected = true
+        }
+    }
+
+    private func release(sessionID: UUID?) {
+        let snapshot = lease.withLock { current -> Lease? in
+            guard sessionID == nil || current?.sessionID == sessionID else { return nil }
+            defer { current = nil }
+            return current
+        }
+        snapshot?.restore(using: hardware)
+    }
+}
+
+private final class CoreAudioHardwareAdapter: SystemAudioHardwareAdapter {
+    // Sendable: The immutable CoreAudio block captures only a Sendable callback; delivery uses the registered queue.
+    private struct Registration: @unchecked Sendable {
+        let object: AudioObjectID
+        let address: AudioObjectPropertyAddress
+        let queue: DispatchQueue
+        let block: AudioObjectPropertyListenerBlock
+    }
+
+    private let registrations = Mutex<[UUID: Registration]>([:])
+
+    func defaultOutputDevice() -> AudioDeviceID? {
+        guard let device = read(.defaultOutput), device != 0 else { return nil }
         return device
     }
 
-    private func muteState(_ device: AudioDeviceID) -> Bool? {
-        var address = AudioObjectPropertyAddress(
-            mSelector: kAudioDevicePropertyMute,
-            mScope: kAudioDevicePropertyScopeOutput,
-            mElement: kAudioObjectPropertyElementMain
-        )
-        var value = UInt32(0)
-        var size = UInt32(MemoryLayout<UInt32>.size)
-        guard AudioObjectGetPropertyData(device, &address, 0, nil, &size, &value) == noErr else { return nil }
-        return value != 0
+    func muteState(_ device: AudioDeviceID) -> Bool? {
+        read(.mute(device)).map { $0 != 0 }
     }
 
-    @discardableResult
-    private func setMute(_ device: AudioDeviceID, muted: Bool) -> Bool {
-        var address = AudioObjectPropertyAddress(
-            mSelector: kAudioDevicePropertyMute,
-            mScope: kAudioDevicePropertyScopeOutput,
-            mElement: kAudioObjectPropertyElementMain
-        )
-        var value = muted ? UInt32(1) : UInt32(0)
-        let size = UInt32(MemoryLayout<UInt32>.size)
-        return AudioObjectSetPropertyData(device, &address, 0, nil, size, &value) == noErr
+    func setMute(_ device: AudioDeviceID, muted: Bool) -> Bool {
+        var (object, address) = location(.mute(device))
+        var value: UInt32 = muted ? 1 : 0
+        return AudioObjectSetPropertyData(object, &address, 0, nil, UInt32(MemoryLayout<UInt32>.size), &value) == noErr
+    }
+
+    func listen(
+        to property: SystemAudioProperty, on queue: DispatchQueue, changed: @escaping @Sendable () -> Void
+    ) -> UUID? {
+        var (object, address) = location(property)
+        let block: AudioObjectPropertyListenerBlock = { _, _ in changed() }
+        guard AudioObjectAddPropertyListenerBlock(object, &address, queue, block) == noErr else { return nil }
+        let token = UUID()
+        registrations.withLock { $0[token] = Registration(object: object, address: address, queue: queue, block: block) }
+        return token
+    }
+
+    func removeListener(_ token: UUID) {
+        registrations.withLock { registrations in
+            guard let registration = registrations.removeValue(forKey: token) else { return }
+            var address = registration.address
+            _ = AudioObjectRemovePropertyListenerBlock(registration.object, &address, registration.queue, registration.block)
+        }
+    }
+
+    private func read(_ property: SystemAudioProperty) -> UInt32? {
+        var (object, address) = location(property)
+        var value: UInt32 = 0
+        var size = UInt32(MemoryLayout<UInt32>.size)
+        guard AudioObjectGetPropertyData(object, &address, 0, nil, &size, &value) == noErr else { return nil }
+        return value
+    }
+
+    private func location(_ property: SystemAudioProperty) -> (AudioObjectID, AudioObjectPropertyAddress) {
+        switch property {
+        case .mute(let device):
+            (device, AudioObjectPropertyAddress(
+                mSelector: kAudioDevicePropertyMute, mScope: kAudioDevicePropertyScopeOutput,
+                mElement: kAudioObjectPropertyElementMain
+            ))
+        case .defaultOutput:
+            (AudioObjectID(kAudioObjectSystemObject), AudioObjectPropertyAddress(
+                mSelector: kAudioHardwarePropertyDefaultOutputDevice, mScope: kAudioObjectPropertyScopeGlobal,
+                mElement: kAudioObjectPropertyElementMain
+            ))
+        }
     }
 }
 #else
-// SAFETY: This no-op platform implementation has no mutable state and preserves the same Sendable contract.
-public final class SystemAudioMuteGuard: SystemAudioMuteGuarding, @unchecked Sendable {
+public final class SystemAudioMuteGuard: SystemAudioMuteGuarding {
     public static let shared = SystemAudioMuteGuard()
     private init() {}
-    public func muteAfterCueCompletion() async {}
-    public func restore() async {}
+    public func muteAfterCueCompletion(sessionID: UUID) async {}
+    public func restore(sessionID: UUID) async {}
     public func restoreSynchronously() {}
 }
 #endif

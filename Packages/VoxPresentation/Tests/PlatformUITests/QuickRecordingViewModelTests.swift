@@ -1661,8 +1661,8 @@ private struct RecordingCue: QuickRecordingCueCompleting {
 private final class FakeMuteGuard: SystemAudioMuteGuarding, @unchecked Sendable {
     private let events: TestEventRecorder
     init(events: TestEventRecorder) { self.events = events }
-    func muteAfterCueCompletion() async { events.append("mute") }
-    func restore() async { events.append("restore") }
+    func muteAfterCueCompletion(sessionID: UUID) async { events.append("mute") }
+    func restore(sessionID: UUID) async { events.append("restore") }
     func restoreSynchronously() { events.append("restore-sync") }
 }
 

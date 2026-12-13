@@ -96,6 +96,7 @@ public final class QuickRecordingViewModel: ObservableObject {
     private var releaseDeadlineJob: (any QuickRecordingDeadlineJob)?
     private var releaseCompletionTask: Task<Void, Error>?
     private var sessionGeneration: UInt64 = 0
+    private var muteSessionID = UUID()
     private var releaseDeadlineExpired = false
     private var hasCompletedOutput = false
     private var pendingOutput: String?
@@ -124,7 +125,9 @@ public final class QuickRecordingViewModel: ObservableObject {
     }
 
     deinit {
-        muteGuard?.restoreSynchronously()
+        Task { [muteGuard, muteSessionID] in
+            await muteGuard?.restore(sessionID: muteSessionID)
+        }
         releaseDeadlineJob?.cancel()
         releaseCompletionTask?.cancel()
     }
@@ -286,6 +289,8 @@ public final class QuickRecordingViewModel: ObservableObject {
         defer { endOperation() }
         isStartingRecordingInternal = true
         sessionGeneration &+= 1
+        let sessionID = UUID()
+        muteSessionID = sessionID
         cancelReleaseDeadline()
         releaseDeadlineExpired = false
         hasCompletedOutput = false
@@ -301,20 +306,20 @@ public final class QuickRecordingViewModel: ObservableObject {
         resetRecordingState()
 
         do {
-            try await startPreparedRecording()
+            try await startPreparedRecording(sessionID: sessionID)
             isStartingRecordingInternal = false
 
             if shouldStopAfterStart {
                 shouldStopAfterStart = false
                 if isDiscardingRelease && hasCompletedOutput {
-                    await cleanupFailedStart()
+                    await cleanupFailedStart(sessionID: sessionID)
                 } else {
                     await stopRecording()
                 }
             }
         } catch {
             notifyRecognitionEnded()
-            await cleanupFailedStart()
+            await cleanupFailedStart(sessionID: sessionID)
             isStartingRecordingInternal = false
             shouldStopAfterStart = false
             if hasCompletedOutput { return }
@@ -329,7 +334,7 @@ public final class QuickRecordingViewModel: ObservableObject {
         }
     }
 
-    private func startPreparedRecording() async throws {
+    private func startPreparedRecording(sessionID: UUID) async throws {
         guard let control = recordingUseCase as? any QuickRecordingUseCase else {
             throw VoxError.transcriptionFailed(reason: "Quick recording release control unavailable")
         }
@@ -338,11 +343,8 @@ public final class QuickRecordingViewModel: ObservableObject {
             publisher: transcriptionUseCase.finalResultPublisher, armImmediately: false
         )
         await cueCompletion.waitForCompletion()
-        guard !Task.isCancelled, !isDiscardingRelease else {
-            await muteGuard?.restore()
-            throw CancellationError()
-        }
-        await muteGuard?.muteAfterCueCompletion()
+        guard !Task.isCancelled, !isDiscardingRelease else { throw CancellationError() }
+        await muteGuard?.muteAfterCueCompletion(sessionID: sessionID)
         guard !Task.isCancelled, !isDiscardingRelease else { throw CancellationError() }
         try await recordingUseCase.startRecording()
         if !hasCompletedOutput { recorderStatus = .listening }
@@ -354,8 +356,8 @@ public final class QuickRecordingViewModel: ObservableObject {
         }
     }
 
-    private func cleanupFailedStart() async {
-        await muteGuard?.restore()
+    private func cleanupFailedStart(sessionID: UUID) async {
+        await muteGuard?.restore(sessionID: sessionID)
         cancelPendingProcessing()
         if releasePreparationError == nil, let control = recordingUseCase as? any QuickRecordingUseCase,
            let snapshot = releaseSnapshot ?? (try? control.freezeQuickRecordingRelease()) {
@@ -422,6 +424,7 @@ public final class QuickRecordingViewModel: ObservableObject {
         }
         activeOperations += 1
         defer { endOperation() }
+        let sessionID = muteSessionID
         isProcessing = true
         recordingStopTime = Date()
         do {
@@ -434,13 +437,13 @@ public final class QuickRecordingViewModel: ObservableObject {
             if snapshot.hasRecognizedSpeech {
                 try await finishEligibleRecording(snapshot)
             } else {
-                try await discardEmptyRecording(snapshot)
+                try await discardEmptyRecording(snapshot, sessionID: sessionID)
             }
         } catch {
             if !hasCompletedOutput {
                 notifyRecognitionEnded()
                 cancelPendingProcessing()
-                await muteGuard?.restore()
+                await muteGuard?.restore(sessionID: sessionID)
                 errorMessage = "录音处理失败，请重试。"
                 recorderStatus = .error
                 isProcessing = false
@@ -449,10 +452,10 @@ public final class QuickRecordingViewModel: ObservableObject {
         await streamingCoordinator?.waitForCleanup()
     }
 
-    private func discardEmptyRecording(_ snapshot: QuickRecordingReleaseSnapshot) async throws {
+    private func discardEmptyRecording(_ snapshot: QuickRecordingReleaseSnapshot, sessionID: UUID) async throws {
         guard let control = recordingUseCase as? any QuickRecordingUseCase else { return }
         try await control.completeQuickRecordingRelease(snapshot)
-        await muteGuard?.restore()
+        await muteGuard?.restore(sessionID: sessionID)
         recorderStatus = .idle
         isProcessing = false
         logger.debug("Quick recording discarded without Apple speech")
@@ -473,7 +476,7 @@ public final class QuickRecordingViewModel: ObservableObject {
         }
         guard generation == sessionGeneration, !hasCompletedOutput, !releaseDeadlineExpired,
               let finalResult else { return }
-        await muteGuard?.restore()
+        await muteGuard?.restore(sessionID: muteSessionID)
         guard generation == sessionGeneration, !hasCompletedOutput else { return }
         try Task.checkCancellation()
         let captured = finalResult.capturedText ?? ""
@@ -545,7 +548,7 @@ public final class QuickRecordingViewModel: ObservableObject {
         pasteAllowed = false
         cancelPendingProcessing()
         notifyRecognitionEnded()
-        await muteGuard?.restore()
+        await muteGuard?.restore(sessionID: muteSessionID)
 
         if needsDiscard, let control = recordingUseCase as? any QuickRecordingUseCase {
             if let snapshot = releaseSnapshot ?? (try? control.freezeQuickRecordingRelease()) {
@@ -747,8 +750,9 @@ public final class QuickRecordingViewModel: ObservableObject {
         if releaseDeadlineExpired { deliverPendingOutput() }
         if pasteAllowed { await pasteOutput(text) }
         pasteAllowed = false
+        let sessionID = muteSessionID
         deliverPendingOutput()
-        await muteGuard?.restore()
+        await muteGuard?.restore(sessionID: sessionID)
     }
 
     private func deliverPendingOutput() {
@@ -873,8 +877,9 @@ public final class QuickRecordingViewModel: ObservableObject {
         guard generation == sessionGeneration, !hasCompletedOutput else { return }
         hasCompletedOutput = true
         cancelPendingProcessing()
+        let sessionID = muteSessionID
         notifyRecognitionEnded()
-        await muteGuard?.restore()
+        await muteGuard?.restore(sessionID: sessionID)
         recorderStatus = .idle
         isProcessing = false
         onNoResult?()
