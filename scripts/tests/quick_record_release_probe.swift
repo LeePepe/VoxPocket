@@ -9,11 +9,14 @@ struct FocusedApplicationIdentity: Equatable, Sendable {
     }
 }
 
+struct FocusedContextSnapshot: Sendable {}
+
 @MainActor
 final class MacOSAccessibilityService {
     static let shared = MacOSAccessibilityService()
     private init() {}
     func focusedApplicationIdentity() -> FocusedApplicationIdentity? { nil }
+    func focusedContextSnapshot() async -> FocusedContextSnapshot? { nil }
 }
 
 // 生产 handlers、会话类型及事件目录原样注入；只替换设备、窗口与存储边界。
@@ -37,6 +40,7 @@ final class FakeAppDelegate {
     var quickRecordRecognitionTimeout = QuickRecordingReleaseLifecycle.recognitionTimeout
     private var quickRecordingSession: QuickRecordingSession?
     private var pendingPressTimeApplication: FocusedApplicationIdentity?
+    private var pendingPressTimeContext: FocusedContextSnapshot?
     // PRODUCTION_SESSION
     func press() async { await handleQuickRecordStart() }
     func release() async { await handleQuickRecordStop() }
@@ -165,7 +169,7 @@ final class FakeQuickRecordingViewModel {
     var pasteCount = 0
     var noResultCount = 0
     var callbacksReadyAtStart = false
-    func setPressTimeApplication(_ application: FocusedApplicationIdentity?) {}
+    func setPressTimeApplication(_ application: FocusedApplicationIdentity?, context: FocusedContextSnapshot?) {}
 
     func startRecording() async {
         callbacksReadyAtStart = onComplete != nil && onNoResult != nil && onRecognitionEnded != nil
