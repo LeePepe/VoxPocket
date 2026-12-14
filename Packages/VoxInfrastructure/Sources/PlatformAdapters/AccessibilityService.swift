@@ -1,6 +1,50 @@
 import Foundation
+#if os(macOS)
+import ApplicationServices
+#endif
 
 /// 辅助功能权限状态
+public struct FocusedApplicationIdentity: Equatable, Sendable {
+    public let bundleID: String
+    public let appName: String
+    public let processID: Int32?
+
+    public init(bundleID: String, appName: String, processID: Int32? = nil) {
+        self.bundleID = bundleID
+        self.appName = appName
+        self.processID = processID
+    }
+}
+
+#if os(macOS)
+public struct FocusedElementIdentity: Equatable, @unchecked Sendable {
+    let element: AXUIElement
+    public static func == (lhs: Self, rhs: Self) -> Bool { CFEqual(lhs.element, rhs.element) }
+}
+#endif
+
+public struct FocusedContextSnapshot: Equatable, Sendable {
+    public let application: FocusedApplicationIdentity
+    public let elementIdentifier: String?
+    public let prefix: String
+    public let selected: String
+    public let suffix: String
+
+    public var selectionRange: NSRange?
+    #if os(macOS)
+    public internal(set) var elementIdentity: FocusedElementIdentity?
+    #endif
+
+    public init(application: FocusedApplicationIdentity, elementIdentifier: String? = nil, prefix: String, selected: String, suffix: String, selectionRange: NSRange? = nil) {
+        self.application = application
+        self.elementIdentifier = elementIdentifier
+        self.prefix = prefix
+        self.selected = selected
+        self.suffix = suffix
+        self.selectionRange = selectionRange
+    }
+}
+
 public enum AccessibilityPermissionStatus: Sendable {
     /// 已授权
     case authorized
@@ -9,6 +53,28 @@ public enum AccessibilityPermissionStatus: Sendable {
     /// 未确定
     case notDetermined
 }
+
+#if os(macOS)
+public protocol AccessibilityObserverToken: Sendable {
+    func cancel()
+}
+
+public protocol AccessibilityObserverBackend: Sendable {
+    func start(for target: FocusedContextSnapshot, onEvent: @escaping @Sendable () -> Void) -> any AccessibilityObserverToken
+}
+
+public protocol AccessibilityObservationScheduler: Sendable {
+    func sleep(for duration: Duration) async throws
+}
+
+public struct ContinuousAccessibilityObservationScheduler: AccessibilityObservationScheduler, Sendable {
+    public init() {}
+
+    public func sleep(for duration: Duration) async throws {
+        try await Task.sleep(for: duration)
+    }
+}
+#endif
 
 /// 辅助功能服务协议 (macOS)
 ///
@@ -54,4 +120,27 @@ public protocol AccessibilityService: AnyObject, Sendable {
     /// - Parameter text: 替换文本
     /// - Throws: 权限或无聚焦元素错误
     func replaceSelectedTextInFocusedElement(_ text: String) async throws
+
+    /// Synchronously captures the press-time frontmost application identity.
+    func focusedApplicationIdentity() -> FocusedApplicationIdentity?
+
+    /// Captures only bounded non-secure focused context using parameterized ranges.
+    func focusedContextSnapshot() async -> FocusedContextSnapshot?
+
+    #if os(macOS)
+    /// Reads only while the original process and AX element are still focused and non-secure.
+    func focusedContextSnapshot(matching target: FocusedContextSnapshot) async -> FocusedContextSnapshot?
+    #endif
 }
+
+public extension AccessibilityService {
+    func focusedApplicationIdentity() -> FocusedApplicationIdentity? { nil }
+
+    func focusedContextSnapshot() async -> FocusedContextSnapshot? { nil }
+}
+
+#if os(macOS)
+public extension AccessibilityService {
+    func focusedContextSnapshot(matching target: FocusedContextSnapshot) async -> FocusedContextSnapshot? { nil }
+}
+#endif

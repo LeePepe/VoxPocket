@@ -36,6 +36,7 @@ let package = Package(
                 .product(name: "Persistence", package: "VoxInfrastructure"),
                 .product(name: "LokiKit", package: "shared-telemetry"),
                 .product(name: "PlatformAdapters", package: "VoxInfrastructure"),
+                .product(name: "Preferences", package: "VoxInfrastructure"),
             ]
         ),
         .testTarget(
@@ -46,6 +47,7 @@ let package = Package(
                 .product(name: "VoxNotificationKit", package: "VoxNotificationKit"),
                 .product(name: "Persistence", package: "VoxInfrastructure"),
                 .product(name: "PlatformAdapters", package: "VoxInfrastructure"),
+                .product(name: "Preferences", package: "VoxInfrastructure"),
                 .product(name: "LokiKit", package: "shared-telemetry"),
                 .product(name: "VoxKitBridge", package: "VoxInfrastructure"),
                 .product(name: "VoxCore", package: "VoxKit"),

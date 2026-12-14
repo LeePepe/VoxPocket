@@ -1,5 +1,24 @@
 import Foundation
 
+struct FocusedApplicationIdentity: Equatable, Sendable {
+    let bundleID: String
+    let appName: String
+    init(bundleID: String = "probe.bundle", appName: String = "Probe") {
+        self.bundleID = bundleID
+        self.appName = appName
+    }
+}
+
+struct FocusedContextSnapshot: Sendable {}
+
+@MainActor
+final class MacOSAccessibilityService {
+    static let shared = MacOSAccessibilityService()
+    private init() {}
+    func focusedApplicationIdentity() -> FocusedApplicationIdentity? { nil }
+    func focusedContextSnapshot() async -> FocusedContextSnapshot? { nil }
+}
+
 // 生产 handlers、会话类型及事件目录原样注入；只替换设备、窗口与存储边界。
 @MainActor
 final class FakeAppDelegate {
@@ -20,6 +39,9 @@ final class FakeAppDelegate {
     let quickRecordTrack: (@MainActor @Sendable (String, [String: String]) -> Void)? = nil
     var quickRecordRecognitionTimeout = QuickRecordingReleaseLifecycle.recognitionTimeout
     private var quickRecordingSession: QuickRecordingSession?
+    private var activeLongPressToken: UUID?
+    private var pendingPressTimeApplication: FocusedApplicationIdentity?
+    private var pendingPressTimeContext: FocusedContextSnapshot?
     // PRODUCTION_SESSION
     func press() async { await handleQuickRecordStart() }
     func release() async { await handleQuickRecordStop() }
@@ -148,6 +170,7 @@ final class FakeQuickRecordingViewModel {
     var pasteCount = 0
     var noResultCount = 0
     var callbacksReadyAtStart = false
+    func setPressTimeApplication(_ application: FocusedApplicationIdentity?, context: FocusedContextSnapshot?) {}
 
     func startRecording() async {
         callbacksReadyAtStart = onComplete != nil && onNoResult != nil && onRecognitionEnded != nil
@@ -159,7 +182,9 @@ final class FakeQuickRecordingViewModel {
         if shouldStopAfterStart { await stopRecording() }
     }
     func finishStarting() { startContinuation?.resume(); startContinuation = nil }
-    func prepareQuickRecordingRelease() -> Bool {
+    var hasPendingReleaseResources: Bool { false }
+    func waitForReleaseResources() async {}
+    func prepareQuickRecordingRelease(at releasedAt: ContinuousClock.Instant = .now) -> Bool {
         if let frozen { return frozen }
         frozen = hasResult
         return hasResult

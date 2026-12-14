@@ -47,6 +47,7 @@ let package = Package(
                 .product(name: "VoxLLM", package: "VoxKit"),
                 .product(name: "PlatformAdapters", package: "VoxInfrastructure"),
                 .product(name: "Preferences", package: "VoxInfrastructure"),
+                .product(name: "Persistence", package: "VoxInfrastructure"),
                 .product(name: "LokiKit", package: "shared-telemetry"),
                 .product(name: "UseCases", package: "VoxApplication"),
             ]
@@ -60,6 +61,7 @@ let package = Package(
                 .product(name: "CoreModels", package: "VoxDomain"),
                 .product(name: "PlatformAdapters", package: "VoxInfrastructure"),
                 .product(name: "Preferences", package: "VoxInfrastructure"),
+                .product(name: "Persistence", package: "VoxInfrastructure"),
                 .product(name: "VoxLLM", package: "VoxKit"),
                 .product(name: "VoxRefine", package: "VoxKit"),
                 .product(name: "VoxSpeech", package: "VoxKit"),
@@ -101,6 +103,7 @@ let package = Package(
         .testTarget(
             name: "PlatformUITests",
             dependencies: [
+                .product(name: "Persistence", package: "VoxInfrastructure"),
                 "PlatformUI",
                 "UIShared",
                 .product(name: "VoxKitBridge", package: "VoxInfrastructure"),

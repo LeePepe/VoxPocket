@@ -239,8 +239,8 @@ public final class MacOSGlobalHotkeyService: GlobalHotkeyService {
         ])
         if shouldRelease {
             let onRelease = info.onRelease
+            _ = pressTask
             Task { @MainActor in
-                await pressTask?.value
                 await onRelease()
             }
         }

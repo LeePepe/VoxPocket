@@ -270,7 +270,7 @@ final class QuickRecordRefinementUseCase: RefinementUseCase, @unchecked Sendable
 
 final class QuickRecordClipboardService: ClipboardService, Sendable {
     var hasText: Bool { false }
-    func copy(_ text: String) {}
+    func copy(_ text: String) -> Bool { true }
     func paste() -> String? { nil }
     func clear() {}
     func simulatePaste() async throws {}

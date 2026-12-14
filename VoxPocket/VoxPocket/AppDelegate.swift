@@ -60,11 +60,15 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     var quickRecordRecognitionTimeout = QuickRecordingReleaseLifecycle.recognitionTimeout
     private(set) var activeQuickCaptureMode: CaptureMode = .text
     private var quickRecordingSession: QuickRecordingSession?
+    private var activeLongPressToken: UUID?
+    private var pendingPressTimeApplication: FocusedApplicationIdentity?
+    private var pendingPressTimeContext: FocusedContextSnapshot?
     private struct QuickRecordingSession {
         let id: UUID
         let viewModel: QuickRecordingViewModel
         let releaseLifecycle: QuickRecordingReleaseLifecycle
         var completing = false
+        var finishing = false
     }
     private var startupTask: Task<Void, Never>?
     private var resignActiveTask: Task<Void, Never>?
@@ -192,6 +196,15 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    public func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard let muteGuard = serviceContainer?.systemAudioMuteGuard else { return .terminateNow }
+        Task { @MainActor in
+            await muteGuard.shutdown()
+            sender.reply(toApplicationShouldTerminate: true)
+        }
+        return .terminateLater
+    }
+
     public func applicationWillTerminate(_ notification: Notification) {
         logger.debug("Application will terminate")
         startupTask?.cancel()
@@ -308,12 +321,24 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func handleLongPressQuickRecordStart(mode: CaptureMode = .text) async {
-        guard await ensureQuickRecordingPermissions(mode: mode) else { return }
+        // Register the pending press BEFORE any await so an early Fn-up invalidates startup.
+        let pressToken = UUID()
+        activeLongPressToken = pressToken
+        pendingPressTimeApplication = serviceContainer?.accessibilityService.focusedApplicationIdentity()
+        let capturedContext = await serviceContainer?.accessibilityService.focusedContextSnapshot()
+        guard activeLongPressToken == pressToken else { return }
+        pendingPressTimeContext = capturedContext
+        guard await ensureQuickRecordingPermissions(mode: mode) else {
+            if activeLongPressToken == pressToken { activeLongPressToken = nil }
+            return
+        }
+        guard activeLongPressToken == pressToken else { return }
         if quickRecordingSession == nil {
             activeQuickCaptureMode = mode
             serviceContainer.activeSessionCaptureMode = mode
         }
         await handleQuickRecordStart()
+        if activeLongPressToken == pressToken { activeLongPressToken = nil }
     }
 
     private func ensureQuickRecordingPermissions(mode: CaptureMode) async -> Bool {
@@ -435,6 +460,10 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         quickRecordStartCount += 1
         logger.log(.debug, "Quick record start triggered", context: ["call_count": quickRecordStartCount])
         guard claimQuickRecording() else { return }
+        let pressTimeApplication = pendingPressTimeApplication
+        pendingPressTimeApplication = nil
+        let pressTimeContext = pendingPressTimeContext
+        pendingPressTimeContext = nil
         showQuickRecordingWindow()
         guard let viewModel = currentQuickRecordingViewModel() else {
             closeQuickRecordingWindow()
@@ -447,6 +476,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         )
         quickRecordingSession = session
         installQuickRecordingCallbacks(session)
+        viewModel.setPressTimeApplication(pressTimeApplication, context: pressTimeContext)
         await viewModel.startRecording()
         if viewModel.recorderStatus == .error {
             finishQuickRecording(session.id)
@@ -456,10 +486,16 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         if viewModel.recorderStatus != .listening {
             ProductTelemetryNotificationBoundary.postQuickRecordStopped(to: productTelemetryNotificationCenter)
         }
+        if session.releaseLifecycle.isReleased, viewModel.recorderStatus == .idle {
+            finishQuickRecording(session.id)
+        }
     }
 
     /// 处理快速录音结束（释放触发）
     private func handleQuickRecordStop() async {
+        activeLongPressToken = nil
+        pendingPressTimeApplication = nil
+        pendingPressTimeContext = nil
         let releasedAt = ContinuousClock.now
         quickRecordStopCount += 1
         logger.log(.debug, "Quick record stop triggered", context: ["call_count": quickRecordStopCount])
@@ -469,14 +505,15 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
             finishQuickRecording(session.id)
             return
         }
-        let eligible = viewModel.prepareQuickRecordingRelease()
+        let eligible = viewModel.prepareQuickRecordingRelease(at: releasedAt)
         let sessionID = session.id
         session.releaseLifecycle.release(at: releasedAt)
         trackQuickRecording(.quickRecordFnReleased, sessionID: sessionID)
-        if eligible {
-            session.releaseLifecycle.armWatchdog { [weak self] in self?.hideQuickRecordingPanel(sessionID) }
-        } else {
+        if !eligible {
             hideQuickRecordingPanel(sessionID)
+        } else if quickRecordRecognitionTimeout != QuickRecordingReleaseLifecycle.recognitionTimeout {
+            // App integration tests can independently probe the visual-only watchdog.
+            session.releaseLifecycle.armWatchdog { [weak self] in self?.hideQuickRecordingPanel(sessionID) }
         }
         let stoppedDuringStartup = viewModel.isStartingRecording
         let wasListening = viewModel.recorderStatus == .listening
@@ -493,7 +530,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         let sessionID = session.id
         session.viewModel.onComplete = { [weak self, weak viewModel = session.viewModel] finalText in
             guard let self, var current = self.quickRecordingSession,
-                  current.id == sessionID, !current.completing else { return }
+                  current.id == sessionID, !current.completing, !current.finishing else { return }
             current.completing = true
             self.quickRecordingSession = current
             let rawText = viewModel?.rawTranscription ?? finalText
@@ -506,15 +543,33 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         session.viewModel.onRecognitionEnded = { [weak self] in self?.hideQuickRecordingPanel(sessionID) }
         session.viewModel.onNoResult = { [weak self] in
             guard let self, let current = self.quickRecordingSession,
-                  current.id == sessionID, !current.completing else { return }
+                  current.id == sessionID, !current.completing, !current.finishing else { return }
             self.finishQuickRecording(sessionID)
         }
     }
 
     private func finishQuickRecording(_ sessionID: UUID) {
-        guard let session = quickRecordingSession, session.id == sessionID else { return }
+        guard var session = quickRecordingSession, session.id == sessionID else { return }
+        if session.finishing {
+            if !session.viewModel.hasPendingReleaseResources { closeQuickRecordingSession(sessionID) }
+            return
+        }
+        session.finishing = true
+        quickRecordingSession = session
         hideQuickRecordingPanel(sessionID)
         session.releaseLifecycle.cancel()
+        guard session.viewModel.hasPendingReleaseResources else {
+            closeQuickRecordingSession(sessionID)
+            return
+        }
+        Task { @MainActor [weak self, model = session.viewModel] in
+            await model.waitForReleaseResources()
+            self?.closeQuickRecordingSession(sessionID)
+        }
+    }
+
+    private func closeQuickRecordingSession(_ sessionID: UUID) {
+        guard let session = quickRecordingSession, session.id == sessionID else { return }
         quickRecordingSession = nil
         session.viewModel.onRecognitionEnded = nil
         session.viewModel.onComplete = nil

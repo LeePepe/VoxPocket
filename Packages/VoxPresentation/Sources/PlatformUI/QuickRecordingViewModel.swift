@@ -2,6 +2,7 @@ import VoxRefine
 import VoxKitBridge
 #if os(macOS)
 import Foundation
+import Synchronization
 import Combine
 import CoreModels
 import VoxLLM
@@ -10,6 +11,19 @@ import PlatformAdapters
 import UIShared
 import LokiKit
 import VoxSpeech
+import Persistence
+
+/// 录音开始前的提示音/提示动画完成边界。
+public protocol QuickRecordingCueCompleting: Sendable {
+    func waitForCompletion() async
+}
+
+/// 默认不插入提示音等待，保持既有录音启动时序。
+public struct NoopQuickRecordingCueCompletion: QuickRecordingCueCompleting {
+    public init() {}
+
+    public func waitForCompletion() async {}
+}
 
 /// 快速录音 ViewModel
 ///
@@ -27,9 +41,19 @@ public final class QuickRecordingViewModel: ObservableObject {
     private let streamingCoordinator: (any StreamingInputCoordinator)?
     private let logger: Logger
     private let telemetryService: (any TelemetryService)?
+    private let accessibilityService: (any AccessibilityService)?
+    private let dictionaryUseCase: (any VoiceDictionaryUseCase)?
+    private let muteGuard: (any SystemAudioMuteGuarding)?
+    private let cueCompletion: any QuickRecordingCueCompleting
+    private let deadlineScheduler: any QuickRecordingDeadlineScheduling
+    private let releaseTimeout: Duration
+    private var frontmostApplication: FocusedApplicationIdentity?
+    private var pressTimeContext: FocusedContextSnapshot?
+    private let requiresFocusedApplicationValidation: Bool
 
     private var cancellables = Set<AnyCancellable>()
     private var streamingTask: Task<Void, Never>?
+    private let postPasteObservation: (any PostPasteEditObservationUseCase)?
 
     // MARK: - 计时
 
@@ -70,9 +94,56 @@ public final class QuickRecordingViewModel: ObservableObject {
     private var finalResultCapture: QuickRecordingFinalResultWaiter?
     private var releasePreparationError: Error?
     private var recognitionEnded = false
+    private var releaseDeadlineJob: (any QuickRecordingDeadlineJob)?
+    private final class RevokedGenerationSet: Sendable {
+        private let lock = Mutex<Set<UInt64>>([])
+        func insert(_ generation: UInt64) { _ = lock.withLock { $0.insert(generation) } }
+        func contains(_ generation: UInt64) -> Bool { lock.withLock { $0.contains(generation) } }
+    }
+    private var releaseOutputRevokedByCancellation = false
+    private let revokedGenerations = RevokedGenerationSet()
+
+    private func isGenerationRevoked(_ generation: UInt64) -> Bool {
+        releaseOutputRevokedByCancellation || revokedGenerations.contains(generation)
+    }
+    private var releaseCompletionTask: Task<Void, Error>?
+    private var sessionGeneration: UInt64 = 0
+    private var muteSessionID = UUID()
+    private var restoredMuteSessionID: UUID?
+    private var releaseDeadlineExpired = false
+    private var hasCompletedOutput = false
+    private var hasDeliveredOutput = false
+    private var pendingOutput: String?
+    private var pasteAllowed = false
+    private var activeOperations = 0
+    private var resourceWaiters: [CheckedContinuation<Void, Never>] = []
+
+    public var hasPendingReleaseResources: Bool { activeOperations != 0 }
+
+    /// 终态可以先保存；资源持有者退出前，App 不得释放录音占用。
+    public func waitForReleaseResources() async {
+        guard hasPendingReleaseResources else { return }
+        await withCheckedContinuation { resourceWaiters.append($0) }
+    }
+
+    private func endOperation() {
+        activeOperations -= 1
+        guard activeOperations == 0 else { return }
+        let waiters = resourceWaiters
+        resourceWaiters.removeAll()
+        for waiter in waiters { waiter.resume() }
+    }
 
     public var isStartingRecording: Bool {
         isStartingRecordingInternal
+    }
+
+    deinit {
+        Task { [muteGuard, muteSessionID] in
+            await muteGuard?.restore(sessionID: muteSessionID)
+        }
+        releaseDeadlineJob?.cancel()
+        releaseCompletionTask?.cancel()
     }
 
     public var showsLiveTranscription: Bool {
@@ -105,6 +176,11 @@ public final class QuickRecordingViewModel: ObservableObject {
         return max(0, (recordingStopTime ?? date).timeIntervalSince(sessionStartTime))
     }
 
+    public func setPressTimeApplication(_ application: FocusedApplicationIdentity?, context: FocusedContextSnapshot? = nil) {
+        frontmostApplication = application
+        pressTimeContext = context?.application == application ? context : nil
+    }
+
     public func copyRecognizedText() {
         guard !isDiscardingRelease, !liveTranscription.isEmpty else { return }
         clipboardService.copy(liveTranscription)
@@ -125,7 +201,15 @@ public final class QuickRecordingViewModel: ObservableObject {
         clipboardService: ClipboardService,
         streamingCoordinator: (any StreamingInputCoordinator)? = nil,
         logger: Logger? = nil,
-        telemetryService: (any TelemetryService)? = nil
+        telemetryService: (any TelemetryService)? = nil,
+        accessibilityService: (any AccessibilityService)? = nil,
+        dictionaryUseCase: (any VoiceDictionaryUseCase)? = nil,
+        postPasteObservation: (any PostPasteEditObservationUseCase)? = nil,
+        muteGuard: (any SystemAudioMuteGuarding)? = nil,
+        cueCompletion: any QuickRecordingCueCompleting = NoopQuickRecordingCueCompletion(),
+        frontmostApplication: FocusedApplicationIdentity? = nil,
+        deadlineScheduler: any QuickRecordingDeadlineScheduling = ContinuousQuickRecordingDeadlineScheduler(),
+        releaseTimeout: Duration = QuickRecordingReleaseLifecycle.recognitionTimeout
     ) {
         self.recordingUseCase = recordingUseCase
         self.transcriptionUseCase = transcriptionUseCase
@@ -134,6 +218,15 @@ public final class QuickRecordingViewModel: ObservableObject {
         self.streamingCoordinator = streamingCoordinator
         self.logger = logger ?? PrintLogger(subsystem: "QuickRecordingVM")
         self.telemetryService = telemetryService
+        self.accessibilityService = accessibilityService
+        self.dictionaryUseCase = dictionaryUseCase
+        self.postPasteObservation = postPasteObservation
+        self.muteGuard = muteGuard
+        self.cueCompletion = cueCompletion
+        self.deadlineScheduler = deadlineScheduler
+        self.releaseTimeout = releaseTimeout
+        self.frontmostApplication = frontmostApplication
+        self.requiresFocusedApplicationValidation = accessibilityService != nil
 
         bindUseCases()
     }
@@ -144,7 +237,7 @@ public final class QuickRecordingViewModel: ObservableObject {
         recordingUseCase.statePublisher
             .receive(on: DispatchQueue.main)
             .sink { [weak self] state in
-                guard let self else { return }
+                guard let self, !self.hasCompletedOutput else { return }
                 if state.isActive {
                     self.recorderStatus = .listening
                 } else if !self.isProcessing {
@@ -161,7 +254,7 @@ public final class QuickRecordingViewModel: ObservableObject {
         transcriptionUseCase.liveTextPublisher
             .receive(on: DispatchQueue.main)
             .sink { [weak self] text in
-                guard let self, !self.isDiscardingRelease else { return }
+                guard let self, !self.isDiscardingRelease, !self.hasCompletedOutput else { return }
                 // 收尾时识别服务可能先清空临时流；已显示文字要保留到最终结果到达。
                 if self.isProcessing && text.isEmpty { return }
                 self.liveTranscription = text
@@ -182,7 +275,7 @@ public final class QuickRecordingViewModel: ObservableObject {
         if let coordinator = streamingCoordinator {
             coordinator.refinedVoiceTextPublisher
                 .sink { [weak self] text in
-                    guard let self, !self.isDiscardingRelease else { return }
+                    guard let self, !self.isDiscardingRelease, !self.hasCompletedOutput else { return }
                     // send() 从 MainActor 发出，直接更新 refinedText
                     self.refinedText = text
                     if !text.isEmpty && self.isProcessing {
@@ -196,6 +289,7 @@ public final class QuickRecordingViewModel: ObservableObject {
     // MARK: - 录音操作
 
     public func startRecording() async {
+        guard activeOperations == 0 else { return }
         // 允许从 .error 状态重试
         if recorderStatus == .error {
             recorderStatus = .idle
@@ -205,7 +299,20 @@ public final class QuickRecordingViewModel: ObservableObject {
             logger.debug("Start recording ignored because recorder is busy")
             return
         }
+        activeOperations += 1
+        defer { endOperation() }
         isStartingRecordingInternal = true
+        sessionGeneration &+= 1
+        let sessionID = UUID()
+        muteSessionID = sessionID
+        restoredMuteSessionID = nil
+        cancelReleaseDeadline()
+        releaseDeadlineExpired = false
+        hasCompletedOutput = false
+        hasDeliveredOutput = false
+        releaseOutputRevokedByCancellation = false
+        pendingOutput = nil
+        cancelReleaseCompletionTask()
         shouldStopAfterStart = false
         releaseSnapshot = nil
         releasePreparationError = nil
@@ -216,30 +323,35 @@ public final class QuickRecordingViewModel: ObservableObject {
         resetRecordingState()
 
         do {
-            try await startPreparedRecording()
+            try await startPreparedRecording(sessionID: sessionID)
             isStartingRecordingInternal = false
 
             if shouldStopAfterStart {
                 shouldStopAfterStart = false
-                await stopRecording()
+                if isDiscardingRelease && hasCompletedOutput {
+                    await cleanupFailedStart(sessionID: sessionID)
+                } else {
+                    await stopRecording()
+                }
             }
         } catch {
             notifyRecognitionEnded()
-            await cleanupFailedStart()
+            await cleanupFailedStart(sessionID: sessionID)
             isStartingRecordingInternal = false
             shouldStopAfterStart = false
-            if isDiscardingRelease {
+            if hasCompletedOutput { return }
+            if isDiscardingRelease && releasePreparationError == nil {
                 recorderStatus = .idle
                 onNoResult?()
             } else {
-                errorMessage = error.localizedDescription
+                errorMessage = "无法开始录音，请重试。"
                 recorderStatus = .error
-                logger.warning("Start recording failed: \(error.localizedDescription)")
+                logger.warning("recording_start_failed")
             }
         }
     }
 
-    private func startPreparedRecording() async throws {
+    private func startPreparedRecording(sessionID: UUID) async throws {
         guard let control = recordingUseCase as? any QuickRecordingUseCase else {
             throw VoxError.transcriptionFailed(reason: "Quick recording release control unavailable")
         }
@@ -247,22 +359,38 @@ public final class QuickRecordingViewModel: ObservableObject {
         finalResultCapture = QuickRecordingFinalResultWaiter(
             publisher: transcriptionUseCase.finalResultPublisher, armImmediately: false
         )
+        await cueCompletion.waitForCompletion()
+        guard !Task.isCancelled, !isDiscardingRelease else { throw CancellationError() }
+        await muteGuard?.muteAfterCueCompletion(sessionID: sessionID)
+        guard !Task.isCancelled, !isDiscardingRelease else { throw CancellationError() }
         try await recordingUseCase.startRecording()
-        recorderStatus = .listening
+        if !hasCompletedOutput { recorderStatus = .listening }
         sessionStartTime = Date()
         logger.debug("Recording started")
-        if let coordinator = streamingCoordinator, !isDiscardingRelease {
+        if let coordinator = streamingCoordinator, !isDiscardingRelease, !hasCompletedOutput {
             await coordinator.startStreaming()
-            if isDiscardingRelease { coordinator.cancel() }
+            if isDiscardingRelease || hasCompletedOutput { coordinator.cancel() }
         }
     }
 
-    private func cleanupFailedStart() async {
+    private func cleanupFailedStart(sessionID: UUID) async {
+        await muteGuard?.restore(sessionID: sessionID)
         cancelPendingProcessing()
-        guard let control = recordingUseCase as? any QuickRecordingUseCase,
-              let snapshot = releaseSnapshot ?? (try? control.freezeQuickRecordingRelease()) else { return }
-        let discard = QuickRecordingReleaseSnapshot(sessionID: snapshot.sessionID, hasRecognizedSpeech: false)
-        try? await control.completeQuickRecordingRelease(discard)
+        if releasePreparationError == nil, let control = recordingUseCase as? any QuickRecordingUseCase,
+           let snapshot = releaseSnapshot ?? (try? control.freezeQuickRecordingRelease()) {
+            let discard = QuickRecordingReleaseSnapshot(sessionID: snapshot.sessionID, hasRecognizedSpeech: false)
+            try? await control.completeQuickRecordingRelease(discard)
+        } else {
+            await abortUnverifiedRelease()
+        }
+        await streamingCoordinator?.waitForCleanup()
+    }
+
+    private func abortUnverifiedRelease() async {
+        isDiscardingRelease = true
+        if let control = recordingUseCase as? any QuickRecordingUseCase {
+            await control.abortUnverifiedQuickRecordingRelease()
+        }
     }
 
     private func resetRecordingState() {
@@ -278,7 +406,7 @@ public final class QuickRecordingViewModel: ObservableObject {
 
     /// 同步冻结一次 Apple 资格；供 Fn handler 在任何 await 或任务调度前调用。
     @discardableResult
-    public func prepareQuickRecordingRelease() -> Bool {
+    public func prepareQuickRecordingRelease(at releasedAt: ContinuousClock.Instant = .now) -> Bool {
         if let releaseSnapshot { return releaseSnapshot.hasRecognizedSpeech }
         guard releasePreparationError == nil,
               isStartingRecordingInternal || recorderStatus == .listening, !isProcessing else { return false }
@@ -289,7 +417,7 @@ public final class QuickRecordingViewModel: ObservableObject {
             let snapshot = try control.freezeQuickRecordingRelease()
             releaseSnapshot = snapshot
             if snapshot.hasRecognizedSpeech {
-                finalResultCapture?.armDeadline()
+                scheduleReleaseDeadline(at: releasedAt.advanced(by: releaseTimeout), for: sessionGeneration)
             } else {
                 isDiscardingRelease = true
                 cancelPendingProcessing()
@@ -297,41 +425,65 @@ public final class QuickRecordingViewModel: ObservableObject {
             return snapshot.hasRecognizedSpeech
         } catch {
             releasePreparationError = error
-            cancelFinalResultCapture()
+            isDiscardingRelease = true
+            cancelPendingProcessing()
             return false
         }
     }
 
     public func stopRecording() async {
-        guard isStartingRecordingInternal || recorderStatus == .listening, !isProcessing else { return }
+        guard isStartingRecordingInternal || recorderStatus == .listening || releaseSnapshot != nil || releasePreparationError != nil,
+              !isProcessing, recordingStopTime == nil else { return }
+        prepareQuickRecordingRelease()
+        if isStartingRecordingInternal {
+            shouldStopAfterStart = true
+            return
+        }
+        activeOperations += 1
+        defer { endOperation() }
+        let sessionID = muteSessionID
+        isProcessing = true
+        recordingStopTime = Date()
         do {
-            prepareQuickRecordingRelease()
-            if isStartingRecordingInternal {
-                shouldStopAfterStart = true
-                return
+            if let releasePreparationError {
+                await abortUnverifiedRelease()
+                throw releasePreparationError
             }
-            if let releasePreparationError { throw releasePreparationError }
-            guard let snapshot = releaseSnapshot else { return }
-            isProcessing = true
-            recordingStopTime = Date()
-            recorderStatus = .transcribing
+            guard let snapshot = releaseSnapshot else { throw CancellationError() }
+            if !hasCompletedOutput { recorderStatus = .transcribing }
             if snapshot.hasRecognizedSpeech {
                 try await finishEligibleRecording(snapshot)
             } else {
-                try await discardEmptyRecording(snapshot)
+                try await discardEmptyRecording(snapshot, sessionID: sessionID)
             }
         } catch {
-            notifyRecognitionEnded()
-            cancelPendingProcessing()
-            errorMessage = error.localizedDescription
-            recorderStatus = .error
-            isProcessing = false
+            let cancelled = Task.isCancelled || releaseOutputRevokedByCancellation
+            if !hasCompletedOutput || releaseOutputRevokedByCancellation {
+                releaseOutputRevokedByCancellation = false
+                if cancelled {
+                    hasCompletedOutput = true
+                    pasteAllowed = false
+                    pendingOutput = nil
+                }
+                notifyRecognitionEnded()
+                cancelPendingProcessing()
+                await restoreMuteOnce(sessionID: sessionID)
+                if cancelled {
+                    recorderStatus = .idle
+                } else {
+                    errorMessage = "录音处理失败，请重试。"
+                    recorderStatus = .error
+                }
+                isProcessing = false
+            }
         }
+        await streamingCoordinator?.waitForCleanup()
     }
 
-    private func discardEmptyRecording(_ snapshot: QuickRecordingReleaseSnapshot) async throws {
+    private func discardEmptyRecording(_ snapshot: QuickRecordingReleaseSnapshot, sessionID: UUID) async throws {
         guard let control = recordingUseCase as? any QuickRecordingUseCase else { return }
         try await control.completeQuickRecordingRelease(snapshot)
+        await restoreMuteOnce(sessionID: sessionID)
         recorderStatus = .idle
         isProcessing = false
         logger.debug("Quick recording discarded without Apple speech")
@@ -339,33 +491,65 @@ public final class QuickRecordingViewModel: ObservableObject {
     }
 
     private func finishEligibleRecording(_ snapshot: QuickRecordingReleaseSnapshot) async throws {
+        let generation = sessionGeneration
         guard let control = recordingUseCase as? any QuickRecordingUseCase else { return }
         let liveSnapshot = liveTranscription
-        guard let finalResult = finalResultCapture else { throw CancellationError() }
+        let finalResult = finalResultCapture
         defer { cancelFinalResultCapture() }
-        try await control.completeQuickRecordingRelease(snapshot)
-        try Task.checkCancellation()
-        let captured = finalResult.capturedText ?? ""
-        rawTranscription = captured.isEmpty
-            ? await waitForCompletedTranscription(finalResultTask: finalResult.task, liveSnapshot: liveSnapshot)
-            : captured
-        try Task.checkCancellation()
-        notifyRecognitionEnded()
-        recordTranscriptionCompletion()
-        guard !rawTranscription.isEmpty else {
-            streamingCoordinator?.cancel()
-            recorderStatus = .idle
-            isProcessing = false
-            onNoResult?()
-            return
-        }
-        recorderStatus = .refining
-        if let coordinator = streamingCoordinator {
-            await coordinator.stopStreaming()
-            await completeWithText(ensureSentenceTerminator(refinedText.isEmpty ? rawTranscription : refinedText))
-        } else {
-            try await transcriptionUseCase.commitCurrentTranscription()
-            await performRefinement()
+        let sessionID = muteSessionID
+        try await withTaskCancellationHandler {
+            do {
+                try await completeQuickRecordingRelease(snapshot, using: control)
+                await restoreMuteOnce(sessionID: sessionID)
+            } catch {
+                await restoreMuteOnce(sessionID: sessionID)
+                if releaseOutputRevokedByCancellation || Task.isCancelled { throw error }
+                if releaseDeadlineExpired || hasCompletedOutput { return }
+                throw error
+            }
+            try Task.checkCancellation()
+            guard generation == sessionGeneration, !hasCompletedOutput, !releaseDeadlineExpired,
+                  !isGenerationRevoked(sessionGeneration), let finalResult else { return }
+            let captured = finalResult.capturedText ?? ""
+            let raw = captured.isEmpty
+                ? await waitForCompletedTranscription(finalResultTask: finalResult.task, liveSnapshot: liveSnapshot)
+                : captured
+            try Task.checkCancellation()
+            guard !hasCompletedOutput, !releaseDeadlineExpired, !isGenerationRevoked(sessionGeneration),
+                  generation == sessionGeneration else { return }
+            rawTranscription = raw
+            notifyRecognitionEnded()
+            recordTranscriptionCompletion()
+            guard !rawTranscription.isEmpty else {
+                await finishWithoutResult(generation: generation)
+                return
+            }
+            recorderStatus = .refining
+            if let coordinator = streamingCoordinator {
+                await coordinator.stopStreaming()
+                try Task.checkCancellation()
+                guard generation == sessionGeneration, !releaseDeadlineExpired,
+                      !isGenerationRevoked(sessionGeneration) else { return }
+                await completeWithText(ensureSentenceTerminator(refinedText.isEmpty ? rawTranscription : refinedText), generation: generation)
+            } else {
+                try await transcriptionUseCase.commitCurrentTranscription()
+                try Task.checkCancellation()
+                guard generation == sessionGeneration, !hasCompletedOutput, !releaseDeadlineExpired,
+                      !isGenerationRevoked(sessionGeneration) else { return }
+                performRefinement(generation: generation)
+            }
+        } onCancel: { [revokedGenerations] in
+            revokedGenerations.insert(generation)
+            Task { @MainActor [weak self] in
+                guard let self, self.sessionGeneration == generation, !self.hasDeliveredOutput else { return }
+                self.releaseOutputRevokedByCancellation = true
+                self.hasCompletedOutput = true
+                self.pasteAllowed = false
+                self.pendingOutput = nil
+                self.cancelReleaseDeadline()
+                self.cancelReleaseCompletionTask()
+                self.streamingCoordinator?.cancel()
+            }
         }
     }
 
@@ -394,26 +578,37 @@ public final class QuickRecordingViewModel: ObservableObject {
     }
 
     private func cancelPendingProcessing() {
+        cancelReleaseDeadline()
+        cancelReleaseCompletionTask()
         cancelFinalResultCapture()
         streamingTask?.cancel()
-        streamingTask = nil
         streamingCoordinator?.cancel()
         refinementUseCase.cancel()
     }
 
     public func cancelRecording() async {
+        let needsDiscard = recorderStatus == .listening && recordingStopTime == nil && !isStartingRecordingInternal
+        if isStartingRecordingInternal { shouldStopAfterStart = true }
+        activeOperations += 1
+        defer { endOperation() }
+        isDiscardingRelease = true
+        hasCompletedOutput = true
+        pendingOutput = nil
+        pasteAllowed = false
+        cancelPendingProcessing()
         notifyRecognitionEnded()
-        streamingTask?.cancel()
-        streamingTask = nil
-        streamingCoordinator?.cancel()
-        refinementUseCase.cancel()
+        let sessionID = muteSessionID
 
-        if recorderStatus == .listening, let control = recordingUseCase as? any QuickRecordingUseCase,
-           let snapshot = try? control.freezeQuickRecordingRelease() {
-            let discard = QuickRecordingReleaseSnapshot(sessionID: snapshot.sessionID, hasRecognizedSpeech: false)
-            try? await control.completeQuickRecordingRelease(discard)
+        if needsDiscard, let control = recordingUseCase as? any QuickRecordingUseCase {
+            if let snapshot = releaseSnapshot ?? (try? control.freezeQuickRecordingRelease()) {
+                let discard = QuickRecordingReleaseSnapshot(sessionID: snapshot.sessionID, hasRecognizedSpeech: false)
+                try? await control.completeQuickRecordingRelease(discard)
+            } else {
+                await abortUnverifiedRelease()
+            }
         }
-
+        await restoreMuteOnce(sessionID: sessionID)
+        await streamingCoordinator?.waitForCleanup()
         recorderStatus = .idle
         isProcessing = false
         logger.debug("Recording cancelled")
@@ -439,6 +634,12 @@ public final class QuickRecordingViewModel: ObservableObject {
             return finalText
         }
 
+        if releaseDeadlineExpired {
+            let captured = finalResultCapture?.capturedText ?? ""
+            if !captured.isEmpty { return captured }
+            return liveTranscription.isEmpty ? liveSnapshot : liveTranscription
+        }
+
         logger.debug("waitForCompletedTranscription: finalResultTask timed out, falling back to settle (liveTranscription length=\(self.liveTranscription.count))")
         let settled = await waitForTranscriptionToSettle(maxWait: settleMaxWait)
         if !settled.isEmpty { return settled }
@@ -459,7 +660,9 @@ public final class QuickRecordingViewModel: ObservableObject {
 
         while Date() < deadline {
             guard !Task.isCancelled else { return "" }
+            if releaseDeadlineExpired { return liveTranscription.isEmpty ? lastSnapshot : liveTranscription }
             try? await Task.sleep(for: .seconds(pollInterval))
+            if releaseDeadlineExpired { return liveTranscription.isEmpty ? lastSnapshot : liveTranscription }
 
             if liveTranscription != lastSnapshot {
                 lastSnapshot = liveTranscription
@@ -475,7 +678,7 @@ public final class QuickRecordingViewModel: ObservableObject {
         return liveTranscription
     }
 
-    private func performRefinement() async {
+    private func performRefinement(generation: UInt64) {
         let refinementStart = Date()
         let metadata = TranscriptionMetadata(
             type: .final,
@@ -487,14 +690,16 @@ public final class QuickRecordingViewModel: ObservableObject {
             transcriptionMetadata: metadata
         )
 
-        streamingTask = Task { [weak self] in
-            guard let self else { return }
+        activeOperations += 1
+        streamingTask = Task {
+            defer { self.streamingTask = nil; self.endOperation() }
+            var finalChunk = ""
             do {
                 for try await event in stream {
-                    guard !Task.isCancelled else { break }
+                    guard !Task.isCancelled, !self.hasCompletedOutput else { return }
                     switch event {
                     case .chunk(let text):
-                        // chunk 是累积的完整文本，直接替换
+                        finalChunk = text
                         self.refinedText = text
                     case .state:
                         break
@@ -502,7 +707,16 @@ public final class QuickRecordingViewModel: ObservableObject {
                 }
 
                 if !Task.isCancelled {
-                    let outputText = self.ensureSentenceTerminator(self.refinedText)
+                    guard self.sessionGeneration == generation else { return }
+                    var reconciler = StreamingTextReconciler()
+                    let currentRefinedText = reconciler.finalize(
+                        snapshot: self.rawTranscription,
+                        refined: finalChunk
+                    )
+                    self.refinedText = currentRefinedText
+                    let locallyCorrected = await self.dictionaryUseCase?.applyLocally(to: currentRefinedText) ?? currentRefinedText
+                    guard !Task.isCancelled, self.sessionGeneration == generation else { return }
+                    let outputText = self.ensureSentenceTerminator(locallyCorrected)
                     let refinementMs = Int(Date().timeIntervalSince(refinementStart) * 1000)
                     self.logger.log(.debug, "Refinement completed", context: [
                         "raw_length": self.rawTranscription.count,
@@ -519,19 +733,19 @@ public final class QuickRecordingViewModel: ObservableObject {
                             "source": "quick"
                         ]
                     )
-                    await self.completeWithText(outputText)
+                    await self.completeWithText(outputText, generation: generation)
                 }
             } catch {
-                if !Task.isCancelled {
-                    // 优化失败，使用原始转录
-                    let outputText = self.ensureSentenceTerminator(self.rawTranscription)
-                    self.logger.log(.debug, "Refinement failed, fallback to raw transcription", context: [
-                        "raw_length": self.rawTranscription.count,
-                        "output_length": outputText.count,
-                        "text_changed": outputText != self.rawTranscription
-                    ])
-                    await self.completeWithText(outputText)
-                }
+                guard !Task.isCancelled, !self.hasCompletedOutput, self.sessionGeneration == generation else { return }
+                // 优化失败，使用本地词典修正后的原始转录
+                let locallyCorrectedRaw = await self.dictionaryUseCase?.applyLocally(to: self.rawTranscription) ?? self.rawTranscription
+                let outputText = self.ensureSentenceTerminator(locallyCorrectedRaw)
+                self.logger.log(.debug, "Refinement failed, fallback to raw transcription", context: [
+                    "raw_length": self.rawTranscription.count,
+                    "output_length": outputText.count,
+                    "text_changed": outputText != self.rawTranscription
+                ])
+                await self.completeWithText(outputText, generation: generation)
             }
         }
     }
@@ -565,38 +779,224 @@ public final class QuickRecordingViewModel: ObservableObject {
     private var completeCallCount = 0
 
     /// 复制到剪贴板、模拟粘贴、触发完成回调
-    private func completeWithText(_ text: String) async {
-        guard !isDiscardingRelease else { return }
+    private func completeWithText(_ text: String, generation: UInt64) async {
+        guard !isDiscardingRelease, generation == sessionGeneration, !hasCompletedOutput else { return }
+        guard !text.isEmpty else {
+            await finishWithoutResult(generation: generation)
+            return
+        }
+        guard generation == sessionGeneration, !hasCompletedOutput, !isGenerationRevoked(sessionGeneration), !Task.isCancelled else { return }
+        hasCompletedOutput = true
+        pendingOutput = text
         completeCallCount += 1
         logger.log(.debug, "completeWithText called", context: [
             "call_count": completeCallCount,
             "text_length": text.count
         ])
-        guard !text.isEmpty else {
-            recorderStatus = .idle
-            isProcessing = false
-            return
-        }
-
         refinedText = text
         recorderStatus = .done
 
-        clipboardService.copy(text)
+        let sessionID = muteSessionID
+        if releaseCompletionTask == nil {
+            await restoreMuteOnce(sessionID: sessionID)
+        }
+        guard !isDiscardingRelease, !isGenerationRevoked(sessionGeneration), !Task.isCancelled,
+              generation == sessionGeneration, pendingOutput != nil else {
+            pasteAllowed = false
+            pendingOutput = nil
+            if !hasDeliveredOutput, generation == sessionGeneration {
+                cancelReleaseDeadline()
+                isProcessing = false
+                recorderStatus = .idle
+                onNoResult?()
+            }
+            return
+        }
+        let copyReceipt = clipboardService.copyWithChangeCount(text)
+        pasteAllowed = copyReceipt.succeeded
+        let expectedChangeCount = copyReceipt.changeCount
+        // 超时降级先交付保存；AX 或合成粘贴挂起时只保留资源占用。
+        if releaseDeadlineExpired { deliverPendingOutput() }
+        if pasteAllowed { await pasteOutput(text, expectedChangeCount: expectedChangeCount) }
+        pasteAllowed = false
+        deliverPendingOutput()
+    }
 
+    private func deliverPendingOutput() {
+        guard !isDiscardingRelease, !isGenerationRevoked(sessionGeneration), !Task.isCancelled, let text = pendingOutput else {
+            pendingOutput = nil
+            if !hasDeliveredOutput {
+                cancelReleaseDeadline()
+                isProcessing = false
+                recorderStatus = .idle
+                onNoResult?()
+            }
+            return
+        }
+        pendingOutput = nil
+        hasDeliveredOutput = true
+        cancelReleaseDeadline()
+        isProcessing = false
+        onComplete?(text)
+    }
+
+    private func pasteOutput(_ text: String, expectedChangeCount: Int?) async {
+        let observationTarget = pressTimeContext
+        if requiresFocusedApplicationValidation {
+            guard pasteAllowed,
+                  !isDiscardingRelease,
+                  !isGenerationRevoked(sessionGeneration),
+                  !Task.isCancelled,
+                  let frontmostApplication,
+                  let target = observationTarget,
+                  target.application == frontmostApplication,
+                  accessibilityService?.focusedApplicationIdentity() == frontmostApplication else {
+                return
+            }
+        } else {
+            guard pasteAllowed, !isDiscardingRelease, !isGenerationRevoked(sessionGeneration), !Task.isCancelled else { return }
+        }
         do {
-            try await clipboardService.simulatePaste()
+            let didPostPaste = try await clipboardService.simulatePaste(
+                expectedChangeCount: expectedChangeCount,
+                beforePost: { @MainActor [weak self] in
+                    guard let self, self.pasteAllowed, !self.isDiscardingRelease, !self.isGenerationRevoked(self.sessionGeneration) else { return false }
+                    guard self.requiresFocusedApplicationValidation else { return true }
+                    guard let target = observationTarget,
+                          self.frontmostApplication != nil,
+                          self.accessibilityService?.focusedApplicationIdentity() == self.frontmostApplication else {
+                        return false
+                    }
+                    guard let currentContext = await self.accessibilityService?.focusedContextSnapshot(),
+                          currentContext == target,
+                          self.pasteAllowed,
+                          !self.isDiscardingRelease,
+                          !self.isGenerationRevoked(self.sessionGeneration),
+                          self.accessibilityService?.focusedApplicationIdentity() == self.frontmostApplication else {
+                        return false
+                    }
+                    return true
+                },
+                finalCheck: { @MainActor [weak self] in
+                    guard let self, self.pasteAllowed, !self.isDiscardingRelease, !self.isGenerationRevoked(self.sessionGeneration) else { return false }
+                    guard self.requiresFocusedApplicationValidation else { return true }
+                    return observationTarget != nil
+                        && self.frontmostApplication != nil
+                        && self.accessibilityService?.focusedApplicationIdentity() == self.frontmostApplication
+                }
+            )
+            guard !Task.isCancelled, !isDiscardingRelease, !isGenerationRevoked(sessionGeneration), pasteAllowed else { return }
+            if didPostPaste, let observationTarget {
+                postPasteObservation?.start(pastedText: text, replacing: observationTarget)
+            }
             logger.log(.debug, "Pasted refined text", context: [
                 "text_length": text.count,
                 "text_changed_from_raw": text != rawTranscription
             ])
         } catch {
             logger.log(.debug, "Paste simulation failed", context: [
-                "error": error.localizedDescription
+                "error": "paste_failed"
             ])
         }
 
-        isProcessing = false
-        onComplete?(text)
     }
+
+    private func scheduleReleaseDeadline(at deadline: ContinuousClock.Instant, for generation: UInt64) {
+        releaseDeadlineJob = deadlineScheduler.schedule(at: deadline) { [weak self] in
+            Task { @MainActor [weak self] in
+                await self?.releaseDeadlineReached(generation: generation)
+            }
+        }
+    }
+
+    private func cancelReleaseDeadline() {
+        releaseDeadlineJob?.cancel()
+        releaseDeadlineJob = nil
+    }
+
+    private func releaseDeadlineReached(generation: UInt64) async {
+        guard generation == sessionGeneration, releaseDeadlineJob != nil, !releaseDeadlineExpired,
+              !isGenerationRevoked(generation) else { return }
+        guard releaseCompletionTask?.isCancelled != true else { return }
+        releaseDeadlineExpired = true
+        if hasCompletedOutput {
+            pasteAllowed = false
+            deliverPendingOutput()
+            return
+        }
+        activeOperations += 1
+        defer { endOperation() }
+        await finalizeWatchdogRaw(generation: generation)
+    }
+
+    /// Watchdog 的唯一原文终态出口。
+    private func finalizeWatchdogRaw(generation: UInt64) async {
+        let raw = [rawTranscription, finalResultCapture?.capturedText ?? "", liveTranscription]
+            .first { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty } ?? ""
+        guard !raw.isEmpty else {
+            await finishWithoutResult(generation: generation)
+            return
+        }
+        cancelReleaseCompletionTask()
+        finalResultCapture?.cancel()
+        streamingTask?.cancel()
+        streamingCoordinator?.cancel()
+        refinementUseCase.cancel()
+        rawTranscription = raw
+        if !recognitionEnded {
+            notifyRecognitionEnded()
+            recordTranscriptionCompletion()
+        }
+        // Watchdog 复用正常的 focus guard、copy/paste、保存和完成回调路径。
+        await completeWithText(ensureSentenceTerminator(raw), generation: generation)
+    }
+
+    private func completeQuickRecordingRelease(
+        _ snapshot: QuickRecordingReleaseSnapshot,
+        using control: any QuickRecordingUseCase
+    ) async throws {
+        let task = Task { try await control.completeQuickRecordingRelease(snapshot) }
+        releaseCompletionTask = task
+        defer { releaseCompletionTask = nil }
+        let generation = sessionGeneration
+        try await withTaskCancellationHandler {
+            try await task.value
+            try Task.checkCancellation()
+        } onCancel: {
+            task.cancel()
+            Task { @MainActor [weak self] in
+                guard let self, self.sessionGeneration == generation,
+                      self.releaseCompletionTask != nil, !self.hasDeliveredOutput else { return }
+                self.releaseOutputRevokedByCancellation = true
+                self.hasCompletedOutput = true
+                self.pasteAllowed = false
+                self.pendingOutput = nil
+                self.cancelReleaseDeadline()
+            }
+        }
+    }
+
+    private func cancelReleaseCompletionTask() {
+        releaseCompletionTask?.cancel()
+    }
+
+    private func restoreMuteOnce(sessionID: UUID) async {
+        guard restoredMuteSessionID != sessionID else { return }
+        restoredMuteSessionID = sessionID
+        await muteGuard?.restore(sessionID: sessionID)
+    }
+
+    private func finishWithoutResult(generation: UInt64) async {
+        guard generation == sessionGeneration, !hasCompletedOutput else { return }
+        hasCompletedOutput = true
+        cancelPendingProcessing()
+        let sessionID = muteSessionID
+        notifyRecognitionEnded()
+        await restoreMuteOnce(sessionID: sessionID)
+        recorderStatus = .idle
+        isProcessing = false
+        onNoResult?()
+    }
+
 }
 #endif

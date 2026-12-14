@@ -26,6 +26,7 @@ public enum PreferencesKey: String, CaseIterable, Sendable {
     case linearTodoAutoSync = "sync.linear.autoSync"
     case linearTodoTeamKey = "sync.linear.teamKey"
     case userAIRunnerConfig = "ai.userRunnerConfig"
+    case voiceDictionaryLearningEnabled = "voice.dictionary.learningEnabled"
 }
 
 public actor ProductTelemetryPreferences {

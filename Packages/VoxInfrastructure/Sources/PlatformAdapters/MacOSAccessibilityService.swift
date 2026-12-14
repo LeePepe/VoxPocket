@@ -7,12 +7,14 @@ import LokiKit
 /// macOS 辅助功能服务实现
 ///
 /// 使用 AXUIElement API 操作其他应用的 UI 元素。
+// SAFETY: AppKit/ApplicationServices calls are serialized by the main-actor caller; the service is immutable after construction.
 public final class MacOSAccessibilityService: AccessibilityService, @unchecked Sendable {
 
     // MARK: - 单例
 
     public static let shared = MacOSAccessibilityService()
     private let logger: Logger = PrintLogger(subsystem: "Accessibility")
+    private let axReadQueue = DispatchQueue(label: "com.voxpocket.accessibility.read", qos: .userInitiated)
 
     // MARK: - 初始化
 
@@ -158,51 +160,151 @@ public final class MacOSAccessibilityService: AccessibilityService, @unchecked S
         ])
     }
 
+    public func focusedApplicationIdentity() -> FocusedApplicationIdentity? {
+        guard let application = NSWorkspace.shared.frontmostApplication,
+              let bundleID = application.bundleIdentifier, !bundleID.isEmpty else { return nil }
+        return FocusedApplicationIdentity(bundleID: bundleID, appName: application.localizedName ?? bundleID,
+                                          processID: application.processIdentifier)
+    }
+
+    public func focusedContextSnapshot() async -> FocusedContextSnapshot? {
+        await readFocusedContextOffMain(matching: nil)
+    }
+
+    public func focusedContextSnapshot(matching target: FocusedContextSnapshot) async -> FocusedContextSnapshot? {
+        guard target.elementIdentity != nil else { return nil }
+        return await readFocusedContextOffMain(matching: target)
+    }
+
+    private func readFocusedContextOffMain(matching target: FocusedContextSnapshot?) async -> FocusedContextSnapshot? {
+        guard AXIsProcessTrusted() else { return nil }
+        guard let application = await MainActor.run(body: { self.focusedApplicationIdentity() }) else { return nil }
+        if let target, target.application != application { return nil }
+        let snapshot = await withCheckedContinuation { (continuation: CheckedContinuation<FocusedContextSnapshot?, Never>) in
+            axReadQueue.async {
+                continuation.resume(returning: self.readFocusedContext(application: application, matching: target))
+            }
+        }
+        guard let snapshot, await MainActor.run(body: { self.focusedApplicationIdentity() }) == application else {
+            return nil
+        }
+        return snapshot
+    }
+
+    private func readFocusedContext(
+        application: FocusedApplicationIdentity,
+        matching target: FocusedContextSnapshot?
+    ) -> FocusedContextSnapshot? {
+        guard let pid = application.processID,
+              let element = focusedUIElement(expectedPID: pid) else { return nil }
+        let identity = FocusedElementIdentity(element: element)
+        var elementPID: pid_t = 0
+        guard AXUIElementGetPid(element, &elementPID) == .success, elementPID == pid,
+              target == nil || (target?.application == application && target?.elementIdentity == identity) else { return nil }
+        func isSafe() -> Bool {
+            classify(element) == .textInput
+                && focusedUIElement(expectedPID: pid).map { CFEqual($0, element) } == true
+        }
+        var snapshot = FocusedContextSnapshotReader.read(
+            application: application,
+            operations: FocusedContextSnapshotReader.Operations(
+                classify: { self.classify(element) },
+                selectedRange: {
+                    isSafe() ? self.copyRange(element, attribute: kAXSelectedTextRangeAttribute as CFString) : nil
+                },
+                stringForRange: { isSafe() ? self.copyParameterizedString(element, range: $0) : nil },
+                elementIdentifier: { self.copyElementIdentifier(element) },
+                numberOfCharacters: { isSafe() ? self.copyCharacterCount(element) : nil }
+            )
+        )
+        guard isSafe() else { return nil }
+        snapshot?.elementIdentity = identity
+        return snapshot
+    }
+
     // MARK: - 私有方法
+
+    private func classify(_ element: AXUIElement) -> FocusedContextSnapshotReader.Classification {
+        var role: AnyObject?
+        var subrole: AnyObject?
+        let roleStatus = AXUIElementCopyAttributeValue(element, kAXRoleAttribute as CFString, &role)
+        guard roleStatus == .success, let roleValue = role as? String else { return .unreadable }
+        let subroleStatus = AXUIElementCopyAttributeValue(element, kAXSubroleAttribute as CFString, &subrole)
+        switch subroleStatus {
+        case .success:
+            return FocusedContextSnapshotReader.classify(role: roleValue, subrole: subrole as? String, subroleReadFailed: false)
+        case .noValue, .attributeUnsupported:
+            return FocusedContextSnapshotReader.classify(role: roleValue, subrole: nil, subroleReadFailed: false)
+        default:
+            return .unreadable
+        }
+    }
+
+    private func copyElementIdentifier(_ element: AXUIElement) -> String? {
+        var identifier: AnyObject?
+        guard AXUIElementCopyAttributeValue(element, kAXIdentifierAttribute as CFString, &identifier) == .success else {
+            return nil
+        }
+        return identifier as? String
+    }
+
+    private func copyCharacterCount(_ element: AXUIElement) -> Int? {
+        var count: AnyObject?
+        guard AXUIElementCopyAttributeValue(element, kAXNumberOfCharactersAttribute as CFString, &count) == .success,
+              let number = count as? NSNumber else {
+            return nil
+        }
+        let value = number.intValue
+        return value >= 0 ? value : nil
+    }
+
+    private func focusedUIElement(expectedPID: pid_t? = nil) -> AXUIElement? {
+        let systemWide = AXUIElementCreateSystemWide()
+        var focusedApp: AnyObject?
+        guard AXUIElementCopyAttributeValue(
+            systemWide,
+            kAXFocusedApplicationAttribute as CFString,
+            &focusedApp
+        ) == .success, let focusedApp,
+              CFGetTypeID(focusedApp) == AXUIElementGetTypeID() else { return nil }
+        let app = focusedApp as! AXUIElement
+        if let expectedPID {
+            var appPID: pid_t = 0
+            guard AXUIElementGetPid(app, &appPID) == .success, appPID == expectedPID else { return nil }
+        }
+
+        var focusedElement: AnyObject?
+        guard AXUIElementCopyAttributeValue(
+            app,
+            kAXFocusedUIElementAttribute as CFString,
+            &focusedElement
+        ) == .success, let focusedElement,
+              CFGetTypeID(focusedElement) == AXUIElementGetTypeID() else { return nil }
+        return (focusedElement as! AXUIElement)
+    }
+
+    private func copyRange(_ element: AXUIElement, attribute: CFString) -> CFRange? {
+        var value: AnyObject?
+        guard AXUIElementCopyAttributeValue(element, attribute, &value) == .success,
+              let value, CFGetTypeID(value) == AXValueGetTypeID() else { return nil }
+        var range = CFRange()
+        guard AXValueGetValue(value as! AXValue, .cfRange, &range), range.location >= 0, range.length >= 0 else { return nil }
+        return range
+    }
+
+    private func copyParameterizedString(_ element: AXUIElement, range: CFRange) -> String? {
+        var rangeValue = range
+        guard let axRange = AXValueCreate(.cfRange, &rangeValue) else { return nil }
+        var result: AnyObject?
+        let status = AXUIElementCopyParameterizedAttributeValue(element,
+            kAXStringForRangeParameterizedAttribute as CFString, axRange, &result)
+        return status == .success ? result as? String : nil
+    }
 
     /// 获取当前聚焦的文本元素
     private func getFocusedTextElement() throws -> AXUIElement? {
-        // 获取系统焦点应用
-        let systemWide = AXUIElementCreateSystemWide()
-
-        var focusedApp: AnyObject?
-        var result = AXUIElementCopyAttributeValue(systemWide, kAXFocusedApplicationAttribute as CFString, &focusedApp)
-
-        guard result == .success, let app = focusedApp else {
-            return nil
-        }
-
-        // 获取应用的聚焦元素
-        var focusedElement: AnyObject?
-        result = AXUIElementCopyAttributeValue(app as! AXUIElement, kAXFocusedUIElementAttribute as CFString, &focusedElement)
-
-        guard result == .success, let element = focusedElement as! AXUIElement? else {
-            return nil
-        }
-
-        // 验证元素是否支持文本输入
-        var role: AnyObject?
-        AXUIElementCopyAttributeValue(element, kAXRoleAttribute as CFString, &role)
-
-        let textRoles: [String] = [
-            kAXTextFieldRole as String,
-            kAXTextAreaRole as String,
-            kAXComboBoxRole as String,
-            "AXSearchField"  // kAXSearchFieldRole
-        ]
-
-        if let roleString = role as? String, textRoles.contains(roleString) {
-            return element
-        }
-
-        // 检查是否有 AXValue 属性（可能是自定义文本输入控件）
-        var value: AnyObject?
-        if AXUIElementCopyAttributeValue(element, kAXValueAttribute as CFString, &value) == .success,
-           value is String {
-            return element
-        }
-
-        return nil
+        guard let element = focusedUIElement(), classify(element) == .textInput else { return nil }
+        return element
     }
 }
 

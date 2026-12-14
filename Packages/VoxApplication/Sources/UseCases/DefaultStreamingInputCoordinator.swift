@@ -3,258 +3,296 @@ import Combine
 import Synchronization
 import LokiKit
 
-/// 流式输入协调器默认实现
-///
-/// 数据流：snapshotPublisher → scheduleRefinement → refineText → replaceVoiceZone
-///
-/// 安全不变量：
-/// 1. 快照门控关闭先于订阅取消（防止晚到的最终结果静默丢失）
-/// 2. isStreaming 原子性 check-and-set（防止并发双重启动）
-/// 3. 每次 scheduleRefinement 先调用 refinementUseCase.cancel()（无幽灵 LLM 流）
-/// 4. Generation ID + Task.isCancelled 双重保护每次写入（防止过期写入）
-/// 5. simulatePaste 仅在 stopStreaming() 完成后由调用方触发
-/// 6. 停止时仅使用最新快照的完整精炼结果；超时或失败保留全量原文
-// Sendable: Combine 桥接；可变协调状态由 Mutex 保护，输出在 MainActor 发布。
-// SAFETY: Combine subject 自身线程安全，依赖均为 Sendable，任务句柄只在 state 锁内访问。
-public final class DefaultStreamingInputCoordinator: @unchecked Sendable {
-
-    // MARK: - 依赖
-
+// Sendable: Combine bridge. State transitions are serialized by Mutex; publication is on MainActor.
+// SAFETY: Subscription ownership is transferred out of state before cancellation.
+public final class DefaultStreamingInputCoordinator: StreamingInputCoordinator, @unchecked Sendable {
     private let editingUseCase: EditingUseCase
     private let transcriptionUseCase: TranscriptionUseCase
     private let refinementUseCase: RefinementUseCase
     private let logger: Logger
     private let stopTimeout: Duration
+    private let dictionaryUseCase: (any VoiceDictionaryUseCase)?
 
-    // MARK: - 状态
-
-    // Sendable: AnyCancellable 仅在所属 state 的 Mutex 锁内访问。
-    // SAFETY: Combine 订阅与所有可变字段由同一个 Mutex 串行化。
-    private struct CoordinatorState: @unchecked Sendable {
-        var currentSnapshotText: String = ""
-        var currentGeneration: UInt64 = 0
-        var isStreaming: Bool = false
-        var currentTask: Task<Void, Never>? = nil
-        var currentTaskCompletion: AsyncStream<Void>? = nil
-        var lastRefinedText: String = ""
-        var lastRefinedSnapshotText: String = ""
-        var chunkCancellable: AnyCancellable? = nil
+    private enum Phase: Equatable {
+        case idle, starting(UUID), streaming(UUID), stopping(UUID)
     }
 
-    private let state = Mutex<CoordinatorState>(CoordinatorState())
+    private struct Work: Sendable {
+        let task: Task<Void, Never>
+        let completion: AsyncStream<Void>
+        let signal: AsyncStream<Void>.Continuation
 
-    // MARK: - 输出
+        func cancel() {
+            task.cancel()
+            signal.finish()
+        }
+    }
 
+    // Sendable: AnyCancellable is owned exclusively by the mutex or its cancellation caller.
+    // SAFETY: No callback or cancellation runs under the mutex.
+    private struct State: @unchecked Sendable {
+        var phase: Phase = .idle
+        var generation: UInt64 = 0
+        var subscription: AnyCancellable?
+        var work: Work?
+        var snapshot = ""
+        var result: String?
+        var windows = StreamingRefinementWindows()
+    }
+
+    private let state = Mutex(State())
+    private let editorTransitionLock = Mutex<Void>(())
+    private let workers = Mutex<[UUID: Task<Void, Never>]>([:])
     private let refinedVoiceTextSubject = PassthroughSubject<String, Never>()
 
     public var refinedVoiceTextPublisher: AnyPublisher<String, Never> {
         refinedVoiceTextSubject.eraseToAnyPublisher()
     }
 
-    // MARK: - Init
-
     public init(
         editing: EditingUseCase,
         transcription: TranscriptionUseCase,
         refinement: RefinementUseCase,
         logger: Logger? = nil,
-        stopTimeout: Duration = .seconds(5)
+        stopTimeout: Duration = .seconds(5),
+        dictionaryUseCase: (any VoiceDictionaryUseCase)? = nil
     ) {
-        self.editingUseCase = editing
-        self.transcriptionUseCase = transcription
-        self.refinementUseCase = refinement
+        editingUseCase = editing
+        transcriptionUseCase = transcription
+        refinementUseCase = refinement
         self.logger = logger ?? PrintLogger(subsystem: "StreamingInputCoordinator")
         self.stopTimeout = stopTimeout
+        self.dictionaryUseCase = dictionaryUseCase
     }
-}
-
-// MARK: - StreamingInputCoordinator
-
-extension DefaultStreamingInputCoordinator: StreamingInputCoordinator {
 
     public func startStreaming() async {
-        // 原子性 check-and-set：单锁区防止并发双重启动
-        let shouldStart = state.withLock { s -> Bool in
-            if s.isStreaming { return false }
-            s.isStreaming = true
-            s.currentSnapshotText = ""
-            s.currentGeneration = 0
-            s.lastRefinedText = ""
-            s.lastRefinedSnapshotText = ""
+        let id = UUID()
+        guard state.withLock({ s in
+            guard s.phase == .idle else { return false }
+            s.phase = .starting(id)
+            return true
+        }) else { return }
+        let subscription = transcriptionUseCase.snapshotPublisher.sink { [weak self] snapshot in
+            self?.schedule(snapshot, session: id)
+        }
+        let started = editorTransitionLock.withLock { _ -> Bool in
+            guard state.withLock({ $0.phase == .starting(id) }) else { return false }
+            editingUseCase.setVoiceAnchor(editingUseCase.currentText.utf16.count)
+            editingUseCase.setVoiceZoneLocked(true)
+            let committed = state.withLock { s -> Bool in
+                guard s.phase == .starting(id) else { return false }
+                s.subscription = subscription
+                s.phase = .streaming(id)
+                return true
+            }
+            if !committed {
+                editingUseCase.setVoiceZoneLocked(false)
+                editingUseCase.clearVoiceAnchor()
+                return false
+            }
+            transcriptionUseCase.snapshotGateActive = true
             return true
         }
-        guard shouldStart else {
-            logger.debug("startStreaming: already streaming, ignoring")
+        if !started {
+            subscription.cancel()
             return
         }
-
-        // 设置语音锚点并锁定语音区域（使用 UTF-16 长度与 NSString 切片保持一致）
-        let anchorUTF16Length = (editingUseCase.currentText as NSString).length
-        editingUseCase.setVoiceAnchor(anchorUTF16Length)
-        editingUseCase.setVoiceZoneLocked(true)
-        logger.debug("startStreaming: voice anchor set at \(anchorUTF16Length), zone locked")
-
-        // 先订阅（PassthroughSubject：订阅后才能收到事件）
-        let cancellable = transcriptionUseCase.snapshotPublisher
-            .sink { [weak self] snapshot in
-                guard let self else { return }
-                self.state.withLock { $0.currentSnapshotText = snapshot }
-                self.scheduleRefinement(snapshot: snapshot)
-            }
-        state.withLock { $0.chunkCancellable = cancellable }
-
-        // 订阅安装完成后再激活门控（不会漏掉快照）
-        transcriptionUseCase.snapshotGateActive = true
-        logger.debug("startStreaming: snapshot gate activated")
     }
 
     public func stopStreaming() async {
-        transcriptionUseCase.snapshotGateActive = false
-        defer {
-            editingUseCase.setVoiceZoneLocked(false)
-            editingUseCase.clearVoiceAnchor()
-            state.withLock { $0.isStreaming = false }
+        guard let (id, subscription, work) = state.withLock({ s -> (UUID, AnyCancellable?, Work?)? in
+            switch s.phase {
+            case .starting(let id), .streaming(let id):
+                s.phase = .stopping(id)
+                defer { s.subscription = nil }
+                return (id, s.subscription, s.work)
+            case .idle, .stopping:
+                return nil
+            }
+        }) else { return }
+        editorTransitionLock.withLock { _ in
+            if state.withLock({ $0.phase == .stopping(id) }) {
+                transcriptionUseCase.snapshotGateActive = false
+            }
         }
-
-        let finalSnapshot = state.withLock { s -> String? in
-            s.chunkCancellable?.cancel()
-            s.chunkCancellable = nil
-            guard !s.currentSnapshotText.isEmpty, s.currentTask == nil,
-                  s.lastRefinedSnapshotText != s.currentSnapshotText else { return nil }
-            return s.currentSnapshotText
-        }
-        if let finalSnapshot {
-            scheduleRefinement(snapshot: finalSnapshot)
-        }
+        subscription?.cancel()
+        defer { finish(session: id) }
 
         var finished = true
-        if let completion = state.withLock({ $0.currentTaskCompletion }) {
-            finished = await waitForRefinement(completion)
+        if let work { finished = await waitForRefinement(work.completion) }
+        guard let candidate = state.withLock({ s -> String? in
+            guard s.phase == .stopping(id) else { return nil }
+            s.generation += 1
+            s.work = nil
+            return finished ? (s.result ?? s.snapshot) : s.snapshot
+        }) else { return }
+        if !finished {
+            work?.cancel()
+            refinementUseCase.cancel()
         }
-
-        let (finalText, shouldCancel) = state.withLock { s in
-            let hasLatestRefinement = finished && !s.lastRefinedText.isEmpty
-                && s.lastRefinedSnapshotText == s.currentSnapshotText
-            if !hasLatestRefinement {
-                s.currentGeneration &+= 1
-                s.currentTask?.cancel()
+        guard !candidate.isEmpty, !Task.isCancelled else { return }
+        let output = await dictionaryUseCase?.applyLocally(to: candidate) ?? candidate
+        await MainActor.run {
+            let applied = self.editorTransitionLock.withLock { _ -> Bool in
+                guard self.state.withLock({ $0.phase == .stopping(id) }), !Task.isCancelled else { return false }
+                if !self.voiceZoneReflects(output) { try? self.editingUseCase.replaceVoiceZone(with: output) }
+                return true
             }
-            s.currentTask = nil
-            s.currentTaskCompletion = nil
-            return (hasLatestRefinement ? s.lastRefinedText : s.currentSnapshotText,
-                    !hasLatestRefinement && !s.currentSnapshotText.isEmpty)
+            guard applied else { return }
+            self.refinedVoiceTextSubject.send(output)
         }
-        if shouldCancel { refinementUseCase.cancel() }
-        if !finalText.isEmpty {
-            if !voiceZoneReflects(finalText) {
-                try? editingUseCase.replaceVoiceZone(with: finalText)
-            }
-            await MainActor.run { self.refinedVoiceTextSubject.send(finalText) }
-        }
-        logger.debug("stopStreaming: final text emitted, length=\(finalText.count)")
     }
 
     public func cancel() {
-        transcriptionUseCase.snapshotGateActive = false
-        state.withLock { s in
-            s.chunkCancellable?.cancel()
-            s.chunkCancellable = nil
-            s.currentGeneration &+= 1
-            s.currentTask?.cancel()
-            s.currentTask = nil
-            s.currentTaskCompletion = nil
-            s.currentSnapshotText = ""
-            s.lastRefinedText = ""
-            s.lastRefinedSnapshotText = ""
-            s.isStreaming = false
+        let id = UUID()
+        guard let (subscription, work) = state.withLock({ s -> (AnyCancellable?, Work?)? in
+            guard s.phase != .idle else { return nil }
+            // Revoke a pending stop's ownership before waking its waiter.
+            s.phase = .stopping(id)
+            s.generation += 1
+            defer { s.subscription = nil; s.work = nil }
+            return (s.subscription, s.work)
+        }) else { return }
+        editorTransitionLock.withLock { _ in
+            if state.withLock({ $0.phase == .stopping(id) }) {
+                transcriptionUseCase.snapshotGateActive = false
+            }
         }
+        subscription?.cancel()
+        work?.cancel()
         refinementUseCase.cancel()
-        editingUseCase.clearVoiceAnchor()
-        editingUseCase.setVoiceZoneLocked(false)
-        logger.debug("cancel: streaming cancelled, voice zone unlocked")
-    }
-}
-
-// MARK: - 私有方法
-
-private extension DefaultStreamingInputCoordinator {
-
-    /// 调度精炼任务（取消上一次后立即启动新任务）
-    func scheduleRefinement(snapshot: String) {
-        let gen: UInt64 = state.withLock { s in
-            s.currentGeneration &+= 1
-            s.currentTask?.cancel()
-            s.currentTask = nil
-            return s.currentGeneration
-        }
-        refinementUseCase.cancel()  // 终止上一次 LLM 流
-        logger.debug("scheduleRefinement: gen=\(gen), snapshot length=\(snapshot.count)")
-
-        let (completion, continuation) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
-        state.withLock { s in
-            guard s.currentGeneration == gen else { continuation.finish(); return }
-            s.currentTaskCompletion = completion
-            s.currentTask = Task { [weak self] in
-                defer { continuation.finish() }
-                await self?.refine(snapshot: snapshot, generation: gen)
-            }
-        }
+        finish(session: id)
     }
 
-    func refine(snapshot: String, generation: UInt64) async {
-        defer {
+    private func finish(session id: UUID) {
+        editorTransitionLock.withLock { _ in
+            guard state.withLock({ $0.phase == .stopping(id) }) else { return }
+            editingUseCase.setVoiceZoneLocked(false)
+            editingUseCase.clearVoiceAnchor()
+            transcriptionUseCase.snapshotGateActive = false
             state.withLock { s in
-                if s.currentGeneration == generation { s.currentTask = nil }
+                guard s.phase == .stopping(id) else { return }
+                s = State(generation: s.generation)
             }
         }
-        guard state.withLock({ $0.currentGeneration }) == generation,
-              !Task.isCancelled else { return }
-        var refinedText = ""
-        do {
-            for try await event in refinementUseCase.refineText(snapshot, customPrompt: nil) {
-                guard state.withLock({ $0.currentGeneration }) == generation,
-                      !Task.isCancelled else { return }
-                if case .chunk(let text) = event {
-                    try editingUseCase.replaceVoiceZone(with: text)
-                    refinedText = text
-                    await MainActor.run {
-                        guard self.state.withLock({ $0.currentGeneration }) == generation,
-                              !Task.isCancelled else { return }
-                        self.refinedVoiceTextSubject.send(text)
-                    }
+    }
+
+    public func waitForCleanup() async {
+        for task in workers.withLock({ Array($0.values) }) { await task.value }
+    }
+
+    private func schedule(_ snapshot: String, session id: UUID) {
+        let workerID = UUID()
+        let (completion, signal) = AsyncStream<Void>.makeStream()
+        let (start, trigger) = AsyncStream<Void>.makeStream()
+        guard let previous = state.withLock({ s -> Work?? in
+            guard s.phase == .streaming(id) else { return nil }
+            let old = s.work
+            s.snapshot = snapshot
+            s.windows.begin(snapshot, at: .now)
+            s.result = nil
+            s.generation += 1
+            let generation = s.generation
+            let task = Task { [weak self] in
+                defer {
+                    self?.workers.withLock { $0[workerID] = nil }
+                    signal.finish()
+                }
+                for await _ in start {
+                    await self?.refine(snapshot, generation: generation)
                 }
             }
+            workers.withLock { $0[workerID] = task }
+            s.work = Work(task: task, completion: completion, signal: signal)
+            return .some(old)
+        }) else { return }
+        previous?.cancel()
+        refinementUseCase.cancel()
+        trigger.yield(())
+        trigger.finish()
+    }
+
+    private func refine(_ snapshot: String, generation: UInt64) async {
+        guard var windows = state.withLock({ $0.generation == generation ? $0.windows : nil }) else { return }
+        var lastPublished: String?
+        do {
+            while isCurrent(generation), let window = windows.next(in: snapshot) {
+                let result = try await refine(window, windows: windows, generation: generation)
+                guard isCurrent(generation) else { return }
+                lastPublished = result.partial
+                windows.complete(window, refined: result.text)
+                state.withLock { s in
+                    if s.generation == generation { s.windows = windows }
+                }
+                if !window.freezes { break }
+            }
+            guard isCurrent(generation) else { return }
+            let result = windows.result(for: snapshot)
             state.withLock { s in
-                guard s.currentGeneration == generation, !Task.isCancelled else { return }
-                s.lastRefinedText = refinedText
-                s.lastRefinedSnapshotText = snapshot
+                if s.generation == generation { s.result = result }
             }
+            if result != lastPublished { await publish(result, generation: generation) }
         } catch {
-            if !Task.isCancelled {
-                logger.error("refineText stream error (gen=\(generation)): \(error.localizedDescription)")
-            }
+            guard isCurrent(generation) else { return }
+            logger.error("refinement_stream_failed")
+            await publish(snapshot, generation: generation)
         }
     }
 
-    func waitForRefinement(_ completion: AsyncStream<Void>) async -> Bool {
-        // 等待可取消的完成信号，而非 task.value；超时不会卡在 TaskGroup 的退出等待中。
-        await withTaskGroup(of: Bool.self) { group in
-            group.addTask {
-                var iterator = completion.makeAsyncIterator()
-                _ = await iterator.next()
-                return !Task.isCancelled
+    private func refine(
+        _ window: StreamingRefinementWindows.Window, windows: StreamingRefinementWindows, generation: UInt64
+    ) async throws -> (text: String, partial: String?) {
+        var text = ""
+        var partial: String?
+        let prompt = RefinementPromptContextPolicy.streamingWindowPrompt(
+            isOnDevice: refinementUseCase.isExecutingOnDevice,
+            precedingContext: window.context
+        )
+        for try await event in refinementUseCase.refineText(window.raw, customPrompt: prompt) {
+            guard isCurrent(generation) else { throw CancellationError() }
+            if case .chunk(let chunk) = event, !chunk.isEmpty {
+                text = chunk
+                let rendered = windows.renderPartial(chunk, in: window)
+                partial = rendered
+                await publish(rendered, generation: generation)
             }
-            group.addTask { [stopTimeout] in
-                try? await Task.sleep(for: stopTimeout)
-                return false
-            }
-            let finished = await group.next() ?? false
-            group.cancelAll()
-            return finished
         }
+        return (text, partial)
     }
 
-    func voiceZoneReflects(_ text: String) -> Bool {
+    private func isCurrent(_ generation: UInt64) -> Bool {
+        !Task.isCancelled && state.withLock { $0.generation == generation }
+    }
+
+    @MainActor
+    private func publish(_ text: String, generation: UInt64) async {
+        let output = await dictionaryUseCase?.applyLocally(to: text) ?? text
+        let applied = editorTransitionLock.withLock { _ -> Bool in
+            guard isCurrent(generation) else { return false }
+            try? editingUseCase.replaceVoiceZone(with: output)
+            return isCurrent(generation)
+        }
+        guard applied else { return }
+        refinedVoiceTextSubject.send(output)
+    }
+
+    private func waitForRefinement(_ completion: AsyncStream<Void>) async -> Bool {
+        let (race, signal) = AsyncStream<Bool>.makeStream(bufferingPolicy: .bufferingOldest(1))
+        let waiter = Task {
+            var iterator = completion.makeAsyncIterator()
+            _ = await iterator.next()
+            signal.yield(true)
+        }
+        let timeout = Task { [stopTimeout] in
+            try await Task.sleep(for: stopTimeout)
+            signal.yield(false)
+        }
+        defer { waiter.cancel(); timeout.cancel(); signal.finish() }
+        var iterator = race.makeAsyncIterator()
+        return await iterator.next() ?? false
+    }
+
+    private func voiceZoneReflects(_ text: String) -> Bool {
         guard let anchor = editingUseCase.voiceAnchorLocation else { return false }
         let currentText = editingUseCase.currentText as NSString
         return currentText.substring(from: min(anchor, currentText.length)) == text

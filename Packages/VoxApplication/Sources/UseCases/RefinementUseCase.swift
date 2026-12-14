@@ -96,9 +96,14 @@ public protocol RefinementUseCase: AnyObject, Sendable {
 
     /// 检查 LLM 服务是否已配置
     var isConfigured: Bool { get }
+
+    /// Whether the currently executing refinement provider runs strictly on-device.
+    var isExecutingOnDevice: Bool { get }
 }
 
 public extension RefinementUseCase {
+    var isExecutingOnDevice: Bool { false }
+
     func refineStreaming(
         customPrompt: String?,
         transcriptionMetadata: TranscriptionMetadata?
