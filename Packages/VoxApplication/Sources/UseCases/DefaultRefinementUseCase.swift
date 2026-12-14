@@ -42,6 +42,10 @@ extension DefaultRefinementUseCase: RefinementUseCase {
         runner.isConfigured
     }
 
+    public var isExecutingOnDevice: Bool {
+        runner.currentProviderType == .appleIntelligence
+    }
+
     public func refine(customPrompt: String?) async throws {
         let text = editingUseCase.currentText
         guard !text.isEmpty else { return }

@@ -100,6 +100,7 @@ public final class QuickRecordingViewModel: ObservableObject {
     private var muteSessionID = UUID()
     private var releaseDeadlineExpired = false
     private var hasCompletedOutput = false
+    private var hasDeliveredOutput = false
     private var pendingOutput: String?
     private var pasteAllowed = false
     private var activeOperations = 0
@@ -295,6 +296,7 @@ public final class QuickRecordingViewModel: ObservableObject {
         cancelReleaseDeadline()
         releaseDeadlineExpired = false
         hasCompletedOutput = false
+        hasDeliveredOutput = false
         pendingOutput = nil
         cancelReleaseCompletionTask()
         shouldStopAfterStart = false
@@ -523,7 +525,7 @@ public final class QuickRecordingViewModel: ObservableObject {
             }
         } onCancel: {
             Task { @MainActor [weak self] in
-                guard let self, self.sessionGeneration == generation, !self.hasCompletedOutput else { return }
+                guard let self, self.sessionGeneration == generation, !self.hasDeliveredOutput else { return }
                 self.releaseOutputRevokedByCancellation = true
                 self.hasCompletedOutput = true
                 self.pasteAllowed = false
@@ -777,8 +779,9 @@ public final class QuickRecordingViewModel: ObservableObject {
         refinedText = text
         recorderStatus = .done
 
-        pasteAllowed = clipboardService.copy(text)
-        let expectedChangeCount = clipboardService.pasteboardChangeCount
+        let copyReceipt = clipboardService.copyWithChangeCount(text)
+        pasteAllowed = copyReceipt.succeeded
+        let expectedChangeCount = copyReceipt.changeCount
         // 超时降级先交付保存；AX 或合成粘贴挂起时只保留资源占用。
         if releaseDeadlineExpired { deliverPendingOutput() }
         if pasteAllowed { await pasteOutput(text, expectedChangeCount: expectedChangeCount) }
@@ -789,8 +792,12 @@ public final class QuickRecordingViewModel: ObservableObject {
     }
 
     private func deliverPendingOutput() {
-        guard let text = pendingOutput else { return }
+        guard !releaseOutputRevokedByCancellation, !Task.isCancelled, let text = pendingOutput else {
+            pendingOutput = nil
+            return
+        }
         pendingOutput = nil
+        hasDeliveredOutput = true
         cancelReleaseDeadline()
         isProcessing = false
         onComplete?(text)
@@ -798,43 +805,47 @@ public final class QuickRecordingViewModel: ObservableObject {
 
     private func pasteOutput(_ text: String, expectedChangeCount: Int?) async {
         let observationTarget = pressTimeContext
-        let prePasteContext: FocusedContextSnapshot?
-        if let observationTarget {
-            prePasteContext = observationTarget
+        if requiresFocusedApplicationValidation {
+            guard pasteAllowed,
+                  !releaseOutputRevokedByCancellation,
+                  !Task.isCancelled,
+                  let frontmostApplication,
+                  let target = observationTarget,
+                  target.application == frontmostApplication,
+                  accessibilityService?.focusedApplicationIdentity() == frontmostApplication else {
+                return
+            }
         } else {
-            prePasteContext = requiresFocusedApplicationValidation
-                ? await accessibilityService?.focusedContextSnapshot() : nil
+            guard pasteAllowed, !releaseOutputRevokedByCancellation, !Task.isCancelled else { return }
         }
-        guard pasteAllowed,
-              !requiresFocusedApplicationValidation || (frontmostApplication != nil
-                && accessibilityService?.focusedApplicationIdentity() == frontmostApplication
-                && prePasteContext != nil && prePasteContext?.application == frontmostApplication) else { return }
         do {
             let didPostPaste = try await clipboardService.simulatePaste(
+                expectedChangeCount: expectedChangeCount,
                 beforePost: { @MainActor [weak self] in
-                    guard let self, self.pasteAllowed else { return false }
-                    if let expectedChangeCount, self.clipboardService.pasteboardChangeCount != expectedChangeCount {
-                        return false
-                    }
+                    guard let self, self.pasteAllowed, !self.releaseOutputRevokedByCancellation else { return false }
                     guard self.requiresFocusedApplicationValidation else { return true }
-                    guard self.frontmostApplication != nil,
+                    guard let target = observationTarget,
+                          self.frontmostApplication != nil,
                           self.accessibilityService?.focusedApplicationIdentity() == self.frontmostApplication else {
                         return false
                     }
-                    if let prePasteContext {
-                        guard let currentContext = await self.accessibilityService?.focusedContextSnapshot(),
-                              currentContext == prePasteContext, self.pasteAllowed,
-                              self.accessibilityService?.focusedApplicationIdentity() == self.frontmostApplication else {
-                            return false
-                        }
-                    }
-                    if let expectedChangeCount, self.clipboardService.pasteboardChangeCount != expectedChangeCount {
+                    guard let currentContext = await self.accessibilityService?.focusedContextSnapshot(),
+                          currentContext == target,
+                          self.pasteAllowed,
+                          !self.releaseOutputRevokedByCancellation,
+                          self.accessibilityService?.focusedApplicationIdentity() == self.frontmostApplication else {
                         return false
                     }
                     return true
+                },
+                finalCheck: { @MainActor [weak self] in
+                    guard let self, self.pasteAllowed, !self.releaseOutputRevokedByCancellation else { return false }
+                    guard self.requiresFocusedApplicationValidation else { return true }
+                    return self.frontmostApplication != nil
+                        && self.accessibilityService?.focusedApplicationIdentity() == self.frontmostApplication
                 }
             )
-            guard !Task.isCancelled, pasteAllowed else { return }
+            guard !Task.isCancelled, !releaseOutputRevokedByCancellation, pasteAllowed else { return }
             if didPostPaste, let observationTarget {
                 postPasteObservation?.start(pastedText: text, replacing: observationTarget)
             }
@@ -914,7 +925,7 @@ public final class QuickRecordingViewModel: ObservableObject {
             task.cancel()
             Task { @MainActor [weak self] in
                 guard let self, self.sessionGeneration == generation,
-                      self.releaseCompletionTask != nil, !self.hasCompletedOutput else { return }
+                      self.releaseCompletionTask != nil, !self.hasDeliveredOutput else { return }
                 self.releaseOutputRevokedByCancellation = true
                 self.hasCompletedOutput = true
                 self.pasteAllowed = false

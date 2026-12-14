@@ -584,6 +584,7 @@ final class QuickRecordingViewModelTests: XCTestCase {
             frontmostApplication: application,
             deadlineScheduler: scheduler
         )
+        viewModel.setPressTimeApplication(application, context: context)
         let completed = AsyncTestSignal()
         var completionCount = 0
         viewModel.onComplete = { _ in
@@ -655,7 +656,7 @@ final class QuickRecordingViewModelTests: XCTestCase {
         XCTAssertEqual(clipboard.copyCallCount, 1)
         XCTAssertEqual(clipboard.postedPasteCount, 0)
         XCTAssertEqual(completionCount, 1)
-        XCTAssertEqual(accessibility.directSnapshotCallCount, 1)
+        XCTAssertEqual(accessibility.directSnapshotCallCount, 0)
     }
 
     func testEmptyWatchdogResultInvalidatesGenerationBeforeNoResultAndIgnoresLateOutput() async {
@@ -844,6 +845,7 @@ final class QuickRecordingViewModelTests: XCTestCase {
             accessibilityService: accessibility,
             frontmostApplication: application
         )
+        viewModel.setPressTimeApplication(application, context: nil)
         let completed = AsyncTestSignal()
         viewModel.onComplete = { _ in completed.signal() }
         await viewModel.startRecording()
@@ -854,7 +856,7 @@ final class QuickRecordingViewModelTests: XCTestCase {
         XCTAssertEqual(clipboard.copiedText, "alpha。")
         XCTAssertEqual(clipboard.postedPasteCount, 0)
         XCTAssertFalse(accessibility.observationStarted)
-        XCTAssertEqual(accessibility.directSnapshotCallCount, 1)
+        XCTAssertEqual(accessibility.directSnapshotCallCount, 0)
     }
 
     func testAutoPasteIsSkippedWhenSelectionChangesBeforePosting() async {
@@ -874,6 +876,7 @@ final class QuickRecordingViewModelTests: XCTestCase {
             accessibilityService: accessibility,
             frontmostApplication: application
         )
+        viewModel.setPressTimeApplication(application, context: before)
         let completed = AsyncTestSignal()
         viewModel.onComplete = { _ in completed.signal() }
         await viewModel.startRecording()
@@ -884,7 +887,7 @@ final class QuickRecordingViewModelTests: XCTestCase {
         XCTAssertEqual(clipboard.copiedText, "alpha。")
         XCTAssertEqual(clipboard.postedPasteCount, 0)
         XCTAssertFalse(accessibility.observationStarted)
-        XCTAssertEqual(accessibility.directSnapshotCallCount, 2)
+        XCTAssertEqual(accessibility.directSnapshotCallCount, 1)
     }
 
     func testAutoPasteIsSkippedWhenFocusedElementChangesBeforePosting() async {
@@ -904,6 +907,7 @@ final class QuickRecordingViewModelTests: XCTestCase {
             accessibilityService: accessibility,
             frontmostApplication: application
         )
+        viewModel.setPressTimeApplication(application, context: before)
         let completed = AsyncTestSignal()
         viewModel.onComplete = { _ in completed.signal() }
         await viewModel.startRecording()
@@ -914,7 +918,7 @@ final class QuickRecordingViewModelTests: XCTestCase {
         XCTAssertEqual(clipboard.copiedText, "alpha。")
         XCTAssertEqual(clipboard.postedPasteCount, 0)
         XCTAssertFalse(accessibility.observationStarted)
-        XCTAssertEqual(accessibility.directSnapshotCallCount, 2)
+        XCTAssertEqual(accessibility.directSnapshotCallCount, 1)
     }
 
     func testAutoPasteIsSkippedWhenApplicationChangesBeforePosting() async {
@@ -934,6 +938,7 @@ final class QuickRecordingViewModelTests: XCTestCase {
             accessibilityService: accessibility,
             frontmostApplication: application
         )
+        viewModel.setPressTimeApplication(application, context: context)
         let completed = AsyncTestSignal()
         viewModel.onComplete = { _ in completed.signal() }
         await viewModel.startRecording()
@@ -944,7 +949,7 @@ final class QuickRecordingViewModelTests: XCTestCase {
         XCTAssertEqual(clipboard.copiedText, "alpha。")
         XCTAssertEqual(clipboard.postedPasteCount, 0)
         XCTAssertFalse(accessibility.observationStarted)
-        XCTAssertEqual(accessibility.directSnapshotCallCount, 1)
+        XCTAssertEqual(accessibility.directSnapshotCallCount, 0)
     }
 
     func testPostPasteObserverLearnsBoundedTranscriptionTypoInsidePastedText() async throws {
@@ -1219,6 +1224,68 @@ final class QuickRecordingViewModelTests: XCTestCase {
         await viewModel.startRecording()
 
         XCTAssertEqual(events.values, ["mute", "start", "restore"])
+    }
+
+    func testMissingPressTimeTargetSkipsAutomaticPasteWhilePreservingCopyAndSave() async {
+        let app = FocusedApplicationIdentity(bundleID: "com.example.editor", appName: "Editor")
+        let accessibility = FakeAccessibilityService(application: app, context: nil)
+        let recording = FakeRecordingUseCase()
+        let transcription = FakeTranscriptionUseCase()
+        let coordinator = FakeQuickStreamingCoordinator()
+        let clipboard = FakeClipboardService()
+        let viewModel = QuickRecordingViewModel(
+            recordingUseCase: recording,
+            transcriptionUseCase: transcription,
+            refinementUseCase: FakeRefinementUseCase(),
+            clipboardService: clipboard,
+            streamingCoordinator: coordinator,
+            accessibilityService: accessibility
+        )
+        var saved: [String] = []
+        viewModel.onComplete = { saved.append($0) }
+        viewModel.setPressTimeApplication(app, context: nil)
+
+        await viewModel.startRecording()
+        recording.recognizeApple("eligible")
+        transcription.sendLiveText("hello")
+        transcription.sendFinalText("hello")
+        await viewModel.stopRecording()
+
+        XCTAssertEqual(clipboard.copiedText, "hello。")
+        XCTAssertEqual(clipboard.postedPasteCount, 0)
+        XCTAssertEqual(accessibility.directSnapshotCallCount, 0)
+        XCTAssertEqual(saved, ["hello。"])
+    }
+
+    func testCancellingDuringSuspendedPasteRevokesSaveCallback() async {
+        let pasteGate = AsyncTestGate()
+        let recording = FakeRecordingUseCase()
+        let transcription = FakeTranscriptionUseCase()
+        let coordinator = FakeQuickStreamingCoordinator()
+        let clipboard = FakeClipboardService(beforePostHook: {})
+        clipboard.onBeforePostAsync = { await pasteGate.suspend() }
+        let viewModel = QuickRecordingViewModel(
+            recordingUseCase: recording,
+            transcriptionUseCase: transcription,
+            refinementUseCase: FakeRefinementUseCase(),
+            clipboardService: clipboard,
+            streamingCoordinator: coordinator
+        )
+        var saved: [String] = []
+        viewModel.onComplete = { saved.append($0) }
+
+        await viewModel.startRecording()
+        recording.recognizeApple("eligible")
+        transcription.sendLiveText("cancel me")
+        transcription.sendFinalText("cancel me")
+        let stopTask = Task { await viewModel.stopRecording() }
+        await pasteGate.waitUntilEntered()
+        stopTask.cancel()
+        await pasteGate.waitUntilCancelled()
+        await stopTask.value
+
+        XCTAssertEqual(clipboard.postedPasteCount, 0)
+        XCTAssertTrue(saved.isEmpty)
     }
 
     private func snapshot(
@@ -1631,11 +1698,13 @@ final class FakeClipboardService: ClipboardService, @unchecked Sendable {
     }
     func paste() -> String? { nil }
     func clear() {}
+    var onBeforePostAsync: (@MainActor @Sendable () async -> Void)?
     func simulatePaste() async throws { postedPasteCount += 1 }
     func simulatePaste(beforePost: (@MainActor @Sendable () async -> Bool)?) async throws -> Bool {
         events?.append("clipboard.paste")
         beforePostHook?()
-        guard await (beforePost?() ?? true), shouldPost else { return false }
+        if let onBeforePostAsync { await onBeforePostAsync() }
+        guard !Task.isCancelled, await (beforePost?() ?? true), shouldPost else { return false }
         postedPasteCount += 1
         return true
     }

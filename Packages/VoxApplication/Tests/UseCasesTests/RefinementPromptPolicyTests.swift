@@ -44,4 +44,25 @@ final class RefinementPromptPolicyTests: XCTestCase {
             XCTAssertFalse(diagnostic.contains(canary))
         }
     }
+
+    func testStreamingWindowPromptIsKeptLocalOnly() {
+        XCTAssertNil(
+            RefinementPromptContextPolicy.streamingWindowPrompt(
+                isOnDevice: false,
+                precedingContext: "PRIVATE_EARLIER_TRANSCRIPT"
+            )
+        )
+        let localPrompt = RefinementPromptContextPolicy.streamingWindowPrompt(
+            isOnDevice: true,
+            precedingContext: "Earlier sentence."
+        )
+        XCTAssertNotNil(localPrompt)
+        XCTAssertTrue(localPrompt?.contains("Earlier sentence.") == true)
+        XCTAssertNil(
+            RefinementPromptContextPolicy.streamingWindowPrompt(
+                isOnDevice: true,
+                precedingContext: ""
+            )
+        )
+    }
 }

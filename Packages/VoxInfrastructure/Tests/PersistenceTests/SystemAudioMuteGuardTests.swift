@@ -94,6 +94,19 @@ final class SystemAudioMuteGuardTests: XCTestCase {
         XCTAssertEqual(hardware.writes, [true])
         XCTAssertEqual(hardware.listenerCount, 0)
     }
+
+    func testShutdownClosesAcquisitionAndRestoresActiveLease() async {
+        let hardware = FakeSystemAudioHardware()
+        let guardUnderTest = SystemAudioMuteGuard(hardware: hardware)
+        await guardUnderTest.muteAfterCueCompletion(sessionID: UUID())
+        await guardUnderTest.shutdown()
+        XCTAssertEqual(hardware.writes, [true, false])
+        XCTAssertEqual(hardware.listenerCount, 0)
+
+        await guardUnderTest.muteAfterCueCompletion(sessionID: UUID())
+        XCTAssertEqual(hardware.writes, [true, false])
+        XCTAssertEqual(hardware.listenerCount, 0)
+    }
 }
 
 private final class FakeSystemAudioHardware: SystemAudioHardwareAdapter {

@@ -5,11 +5,13 @@ public protocol SystemAudioMuteGuarding: AnyObject, Sendable {
     func muteAfterCueCompletion(sessionID: UUID) async
     func restore(sessionID: UUID) async
     func restoreAll() async
+    func shutdown() async
     func restoreSynchronously()
 }
 
 public extension SystemAudioMuteGuarding {
     func restoreAll() async { restoreSynchronously() }
+    func shutdown() async { await restoreAll() }
 }
 
 public enum SystemAudioMuteRestorePolicy {
@@ -67,20 +69,30 @@ public final class SystemAudioMuteGuard: SystemAudioMuteGuarding {
         }
     }
 
+    private struct GuardState: Sendable {
+        var lease: Lease?
+        var closed = false
+    }
+
     private let hardware: any SystemAudioHardwareAdapter
     private let queue = DispatchQueue(label: "VoxPocket.SystemAudioMuteGuard")
-    private let lease = Mutex<Lease?>(nil)
+    private let state = Mutex(GuardState())
 
     init(hardware: any SystemAudioHardwareAdapter) {
         self.hardware = hardware
     }
 
     deinit {
-        let snapshot = lease.withLock { $0 }
+        let snapshot = state.withLock { current -> Lease? in
+            current.closed = true
+            defer { current.lease = nil }
+            return current.lease
+        }
         queue.async { [hardware] in snapshot?.restore(using: hardware) }
     }
 
     public func muteAfterCueCompletion(sessionID: UUID) async {
+        guard !state.withLock({ $0.closed }) else { return }
         await enqueue { [self] in acquire(sessionID: sessionID) }
     }
 
@@ -89,6 +101,11 @@ public final class SystemAudioMuteGuard: SystemAudioMuteGuarding {
     }
 
     public func restoreAll() async {
+        await enqueue { [self] in release(sessionID: nil) }
+    }
+
+    public func shutdown() async {
+        state.withLock { $0.closed = true }
         await enqueue { [self] in release(sessionID: nil) }
     }
 
@@ -110,17 +127,19 @@ public final class SystemAudioMuteGuard: SystemAudioMuteGuarding {
     }
 
     private func acquire(sessionID: UUID) {
-        // Transfer ownership without unmuting or resetting the external-change latch.
-        let transferred = lease.withLock { current in
-            guard current != nil else { return false }
-            current?.sessionID = sessionID
-            return true
+        // Reject new leases once termination/shutdown has begun.
+        let (closed, transferred) = state.withLock { current -> (Bool, Bool) in
+            if current.closed { return (true, false) }
+            guard current.lease != nil else { return (false, false) }
+            current.lease?.sessionID = sessionID
+            return (false, true)
         }
-        guard !transferred, let device = hardware.defaultOutputDevice(),
+        guard !closed, !transferred, let device = hardware.defaultOutputDevice(),
               let initialMuted = hardware.muteState(device) else { return }
         let observationID = UUID()
         var newLease = Lease(observationID: observationID, sessionID: sessionID, deviceID: device, initialMuted: initialMuted)
-        guard hardware.defaultOutputDevice() == device,
+        guard !state.withLock({ $0.closed }),
+              hardware.defaultOutputDevice() == device,
               hardware.muteState(device) == initialMuted,
               initialMuted || hardware.setMute(device, muted: true) else {
             return
@@ -143,27 +162,34 @@ public final class SystemAudioMuteGuard: SystemAudioMuteGuarding {
         if !initialMuted, hardware.muteState(device) != true {
             newLease.deviceMuteExternallyChanged = true
         }
-        lease.withLock { $0 = newLease }
+        let installed = state.withLock { current -> Bool in
+            guard !current.closed else { return false }
+            current.lease = newLease
+            return true
+        }
+        if !installed {
+            newLease.restore(using: hardware)
+        }
     }
 
     private func observeChange(_ property: SystemAudioProperty, observationID: UUID) {
-        lease.withLock { current in
-            guard let active = current, active.observationID == observationID else { return }
+        state.withLock { current in
+            guard let active = current.lease, active.observationID == observationID else { return }
             switch property {
             case .mute(let device):
                 guard device == active.deviceID else { return }
-                current?.deviceMuteExternallyChanged = true
+                current.lease?.deviceMuteExternallyChanged = true
             case .defaultOutput:
-                current?.outputRouteChanged = true
+                current.lease?.outputRouteChanged = true
             }
         }
     }
 
     private func release(sessionID: UUID?) {
-        let snapshot = lease.withLock { current -> Lease? in
-            guard sessionID == nil || current?.sessionID == sessionID else { return nil }
-            defer { current = nil }
-            return current
+        let snapshot = state.withLock { current -> Lease? in
+            guard sessionID == nil || current.lease?.sessionID == sessionID else { return nil }
+            defer { current.lease = nil }
+            return current.lease
         }
         snapshot?.restore(using: hardware)
     }

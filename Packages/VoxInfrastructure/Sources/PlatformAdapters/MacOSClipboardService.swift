@@ -28,10 +28,15 @@ public final class MacOSClipboardService: ClipboardService, @unchecked Sendable 
 
     @discardableResult
     public func copy(_ text: String) -> Bool {
+        copyWithChangeCount(text).succeeded
+    }
+
+    public func copyWithChangeCount(_ text: String) -> (succeeded: Bool, changeCount: Int?) {
         pasteboard.clearContents()
-        guard pasteboard.setString(text, forType: .string) else { return false }
+        guard pasteboard.setString(text, forType: .string) else { return (false, nil) }
+        let generation = pasteboard.changeCount
         logger.log(.debug, "Copied text to pasteboard", context: ["char_count": text.count])
-        return true
+        return (true, generation)
     }
 
     public func paste() -> String? {
@@ -51,10 +56,18 @@ public final class MacOSClipboardService: ClipboardService, @unchecked Sendable 
     }
 
     public func simulatePaste() async throws {
-        _ = try await simulatePaste(beforePost: nil)
+        _ = try await simulatePaste(expectedChangeCount: nil, beforePost: nil, finalCheck: nil)
     }
 
     public func simulatePaste(beforePost: (@MainActor @Sendable () async -> Bool)?) async throws -> Bool {
+        try await simulatePaste(expectedChangeCount: nil, beforePost: beforePost, finalCheck: nil)
+    }
+
+    public func simulatePaste(
+        expectedChangeCount: Int?,
+        beforePost: (@MainActor @Sendable () async -> Bool)?,
+        finalCheck: (@MainActor @Sendable () -> Bool)?
+    ) async throws -> Bool {
         logger.debug("Simulating paste keyboard shortcut")
 
         let env = ProcessInfo.processInfo.environment
@@ -76,47 +89,54 @@ public final class MacOSClipboardService: ClipboardService, @unchecked Sendable 
         }
         guard !Task.isCancelled else { return false }
 
-        // 使用 .privateState 隔离物理按键状态（避免刚松开 ⌥Space 时的 Option 修饰位混入 Cmd+V）
-        let source = CGEventSource(stateID: .privateState)
-
-        // V 键的虚拟键码
-        let vKeyCode: CGKeyCode = 9
-
-        // Cmd 键按下
-        guard let cmdDown = CGEvent(keyboardEventSource: source, virtualKey: CGKeyCode(kVK_Command), keyDown: true) else {
-            throw ClipboardError.eventCreationFailed
+        if let beforePost {
+            let passedAsyncPreCheck = await beforePost()
+            guard passedAsyncPreCheck, !Task.isCancelled else { return false }
         }
-        cmdDown.flags = .maskCommand
 
-        // V 键按下（带 Cmd 修饰键）
-        guard let vDown = CGEvent(keyboardEventSource: source, virtualKey: vKeyCode, keyDown: true) else {
-            throw ClipboardError.eventCreationFailed
+        // Final focus/ownership validation, event creation, and all four HID event posts
+        // execute synchronously in one MainActor turn with no suspension point between them.
+        let didPost = try await MainActor.run { () throws -> Bool in
+            guard !Task.isCancelled else { return false }
+            if let expectedChangeCount, pasteboard.changeCount != expectedChangeCount {
+                return false
+            }
+            if let finalCheck, !finalCheck() {
+                return false
+            }
+
+            // 使用 .privateState 隔离物理按键状态（避免刚松开 ⌥Space 时的 Option 修饰位混入 Cmd+V）
+            let source = CGEventSource(stateID: .privateState)
+            let vKeyCode: CGKeyCode = 9
+
+            guard let cmdDown = CGEvent(keyboardEventSource: source, virtualKey: CGKeyCode(kVK_Command), keyDown: true) else {
+                throw ClipboardError.eventCreationFailed
+            }
+            cmdDown.flags = .maskCommand
+
+            guard let vDown = CGEvent(keyboardEventSource: source, virtualKey: vKeyCode, keyDown: true) else {
+                throw ClipboardError.eventCreationFailed
+            }
+            vDown.flags = .maskCommand
+
+            guard let vUp = CGEvent(keyboardEventSource: source, virtualKey: vKeyCode, keyDown: false) else {
+                throw ClipboardError.eventCreationFailed
+            }
+            vUp.flags = .maskCommand
+
+            guard let cmdUp = CGEvent(keyboardEventSource: source, virtualKey: CGKeyCode(kVK_Command), keyDown: false) else {
+                throw ClipboardError.eventCreationFailed
+            }
+            cmdUp.flags = []
+
+            let tapLocation = CGEventTapLocation.cghidEventTap
+            cmdDown.post(tap: tapLocation)
+            vDown.post(tap: tapLocation)
+            vUp.post(tap: tapLocation)
+            cmdUp.post(tap: tapLocation)
+            return true
         }
-        vDown.flags = .maskCommand
-
-        // V 键释放
-        guard let vUp = CGEvent(keyboardEventSource: source, virtualKey: vKeyCode, keyDown: false) else {
-            throw ClipboardError.eventCreationFailed
-        }
-        vUp.flags = .maskCommand
-
-        // Cmd 键释放
-        guard let cmdUp = CGEvent(keyboardEventSource: source, virtualKey: CGKeyCode(kVK_Command), keyDown: false) else {
-            throw ClipboardError.eventCreationFailed
-        }
-        cmdUp.flags = []
-
-        // 同步发送全部事件——HID 事件队列按顺序处理，无需延迟。
-        // 不可在此使用 Task.sleep：若外层 Task 被取消（如窗口关闭），
-        // sleep 会抛出 CancellationError，导致 cmdDown 已发出但 cmdUp 未发出，
-        // 造成 Command 键卡住，后续所有按键都触发快捷键。
-        let didPost = await (beforePost?() ?? true)
-        guard didPost, !Task.isCancelled else { return false }
-        let tapLocation = CGEventTapLocation.cghidEventTap
-        cmdDown.post(tap: tapLocation)
-        vDown.post(tap: tapLocation)
-        vUp.post(tap: tapLocation)
-        cmdUp.post(tap: tapLocation)
+        guard didPost else { return false }
 
         logger.debug("Paste simulation complete")
         return true

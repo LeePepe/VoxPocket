@@ -14,7 +14,7 @@ public final class DefaultStreamingInputCoordinator: StreamingInputCoordinator, 
     private let dictionaryUseCase: (any VoiceDictionaryUseCase)?
 
     private enum Phase: Equatable {
-        case idle, streaming(UUID), stopping(UUID)
+        case idle, starting(UUID), streaming(UUID), stopping(UUID)
     }
 
     private struct Work: Sendable {
@@ -41,6 +41,7 @@ public final class DefaultStreamingInputCoordinator: StreamingInputCoordinator, 
     }
 
     private let state = Mutex(State())
+    private let editorTransitionLock = Mutex<Void>(())
     private let workers = Mutex<[UUID: Task<Void, Never>]>([:])
     private let refinedVoiceTextSubject = PassthroughSubject<String, Never>()
 
@@ -68,34 +69,49 @@ public final class DefaultStreamingInputCoordinator: StreamingInputCoordinator, 
         let id = UUID()
         guard state.withLock({ s in
             guard s.phase == .idle else { return false }
-            s.phase = .streaming(id)
+            s.phase = .starting(id)
             return true
         }) else { return }
-        editingUseCase.setVoiceAnchor(editingUseCase.currentText.utf16.count)
-        editingUseCase.setVoiceZoneLocked(true)
         let subscription = transcriptionUseCase.snapshotPublisher.sink { [weak self] snapshot in
             self?.schedule(snapshot, session: id)
         }
-        guard state.withLock({ s in
-            guard s.phase == .streaming(id) else { return false }
-            s.subscription = subscription
+        let started = editorTransitionLock.withLock { _ -> Bool in
+            guard state.withLock({ $0.phase == .starting(id) }) else { return false }
+            editingUseCase.setVoiceAnchor(editingUseCase.currentText.utf16.count)
+            editingUseCase.setVoiceZoneLocked(true)
+            let committed = state.withLock { s -> Bool in
+                guard s.phase == .starting(id) else { return false }
+                s.subscription = subscription
+                s.phase = .streaming(id)
+                return true
+            }
+            if !committed {
+                editingUseCase.setVoiceZoneLocked(false)
+                editingUseCase.clearVoiceAnchor()
+                return false
+            }
+            transcriptionUseCase.snapshotGateActive = true
             return true
-        }) else {
+        }
+        if !started {
             subscription.cancel()
             return
         }
-        transcriptionUseCase.snapshotGateActive = true
-        if state.withLock({ $0.phase == .stopping(id) || $0.phase == .idle }) {
+        if state.withLock({ $0.phase != .streaming(id) }) {
             transcriptionUseCase.snapshotGateActive = false
         }
     }
 
     public func stopStreaming() async {
         guard let (id, subscription, work) = state.withLock({ s -> (UUID, AnyCancellable?, Work?)? in
-            guard case .streaming(let id) = s.phase else { return nil }
-            s.phase = .stopping(id)
-            defer { s.subscription = nil }
-            return (id, s.subscription, s.work)
+            switch s.phase {
+            case .starting(let id), .streaming(let id):
+                s.phase = .stopping(id)
+                defer { s.subscription = nil }
+                return (id, s.subscription, s.work)
+            case .idle, .stopping:
+                return nil
+            }
         }) else { return }
         transcriptionUseCase.snapshotGateActive = false
         subscription?.cancel()
@@ -140,12 +156,15 @@ public final class DefaultStreamingInputCoordinator: StreamingInputCoordinator, 
     }
 
     private func finish(session id: UUID) {
-        guard state.withLock({ $0.phase == .stopping(id) }) else { return }
-        editingUseCase.setVoiceZoneLocked(false)
-        editingUseCase.clearVoiceAnchor()
-        state.withLock { s in
-            guard s.phase == .stopping(id) else { return }
-            s = State(generation: s.generation)
+        editorTransitionLock.withLock { _ in
+            guard state.withLock({ $0.phase == .stopping(id) }) else { return }
+            editingUseCase.setVoiceZoneLocked(false)
+            editingUseCase.clearVoiceAnchor()
+            transcriptionUseCase.snapshotGateActive = false
+            state.withLock { s in
+                guard s.phase == .stopping(id) else { return }
+                s = State(generation: s.generation)
+            }
         }
     }
 
@@ -216,7 +235,11 @@ public final class DefaultStreamingInputCoordinator: StreamingInputCoordinator, 
     ) async throws -> (text: String, partial: String?) {
         var text = ""
         var partial: String?
-        for try await event in refinementUseCase.refineText(window.raw, customPrompt: window.prompt) {
+        let prompt = RefinementPromptContextPolicy.streamingWindowPrompt(
+            isOnDevice: refinementUseCase.isExecutingOnDevice,
+            precedingContext: window.context
+        )
+        for try await event in refinementUseCase.refineText(window.raw, customPrompt: prompt) {
             guard isCurrent(generation) else { throw CancellationError() }
             if case .chunk(let chunk) = event, !chunk.isEmpty {
                 text = chunk

@@ -16,7 +16,7 @@ final class UseCasesTests: XCTestCase {
         let transcription = GatedSnapshotTranscriptionUseCase()
         let editing = DefaultEditingUseCase()
         let requests = AsyncStream<String>.makeStream()
-        let refinement = ControlledStreamingRefinement { requests.continuation.yield($0) }
+        let refinement = ControlledStreamingRefinement(isExecutingOnDevice: true) { requests.continuation.yield($0) }
         let suite = "StreamingDictionaryTests.\(UUID())"
         defer { UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite) }
         let preferences = UserDefaultsPreferencesStore(defaults: UserDefaults(suiteName: suite)!)
@@ -419,8 +419,10 @@ private final class ControlledStreamingRefinement: RefinementUseCase, @unchecked
     }
     private let storage = Mutex(State())
     private let onRequest: @Sendable (String) -> Void
+    let isExecutingOnDevice: Bool
 
-    init(onRequest: @escaping @Sendable (String) -> Void) {
+    init(isExecutingOnDevice: Bool = false, onRequest: @escaping @Sendable (String) -> Void) {
+        self.isExecutingOnDevice = isExecutingOnDevice
         self.onRequest = onRequest
     }
 

@@ -198,7 +198,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     public func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         guard let muteGuard = serviceContainer?.systemAudioMuteGuard else { return .terminateNow }
         Task { @MainActor in
-            await muteGuard.restoreAll()
+            await muteGuard.shutdown()
             sender.reply(toApplicationShouldTerminate: true)
         }
         return .terminateLater
