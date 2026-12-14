@@ -177,24 +177,58 @@ public struct VoiceDictionaryMatcher: Sendable {
     }
 
     private func asciiRanges(for key: String, in text: String, fuzzy: Bool) -> [LocatedMatch] {
+        var ignored = 0
+        return asciiRanges(for: key, in: text, fuzzy: fuzzy, classifiedCharacters: &ignored)
+    }
+
+    internal func asciiScanCharacterCount(for source: String, in text: String, fuzzy: Bool = true) -> Int {
+        var count = 0
+        _ = asciiRanges(for: normalized(source), in: text, fuzzy: fuzzy, classifiedCharacters: &count)
+        return count
+    }
+
+    private func asciiRanges(
+        for key: String,
+        in text: String,
+        fuzzy: Bool,
+        classifiedCharacters: inout Int
+    ) -> [LocatedMatch] {
         let scanLimit = text.index(text.startIndex, offsetBy: maximumTextGraphemes, limitedBy: text.endIndex) ?? text.endIndex
-        let maximumTokenCharacters = Array(key).count + 3
+        // boundedDistance permits at most +2 length delta; a token longer than key.count + 2 cannot match.
+        let maximumMatchLength = Array(key).count + (fuzzy ? 2 : 0)
         var result: [LocatedMatch] = []
         var index = text.startIndex
         while index < scanLimit {
-            while index < scanLimit && !isASCIIWordCharacter(text[index]) { index = text.index(after: index) }
+            while index < scanLimit {
+                classifiedCharacters += 1
+                if isASCIIWordCharacter(text[index]) { break }
+                index = text.index(after: index)
+            }
             guard index < scanLimit else { break }
             let start = index
-            var count = 0
+            index = text.index(after: index)
+            var count = 1
             var oversized = false
-            while index < text.endIndex && isASCIIWordCharacter(text[index]) {
-                index = text.index(after: index)
-                count += 1
-                if count > maximumTokenCharacters {
+            while index < scanLimit {
+                classifiedCharacters += 1
+                if !isASCIIWordCharacter(text[index]) { break }
+                if count >= maximumMatchLength {
                     oversized = true
-                    while index < scanLimit && isASCIIWordCharacter(text[index]) {
+                    index = text.index(after: index)
+                    while index < scanLimit {
+                        classifiedCharacters += 1
+                        if !isASCIIWordCharacter(text[index]) { break }
                         index = text.index(after: index)
                     }
+                    break
+                }
+                index = text.index(after: index)
+                count += 1
+            }
+            if !oversized, index == scanLimit, index < text.endIndex {
+                classifiedCharacters += 1
+                if isASCIIWordCharacter(text[index]) {
+                    // Token continues past scanLimit; reject without scanning beyond cutoff.
                     break
                 }
             }

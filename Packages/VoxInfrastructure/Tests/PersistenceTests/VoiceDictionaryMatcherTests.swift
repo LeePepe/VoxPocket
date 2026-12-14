@@ -107,5 +107,6 @@ final class VoiceDictionaryMatcherTests: XCTestCase {
         XCTAssertFalse(matcher.contains(source: "alpha", in: oversizedASCII, allowingBoundedFuzzy: true))
         XCTAssertTrue(matcher.topMatches(in: oversizedASCII, entries: [asciiEntry], limit: 4).isEmpty)
         XCTAssertEqual(matcher.applying([asciiEntry], to: oversizedASCII), oversizedASCII)
+        XCTAssertLessThanOrEqual(matcher.asciiScanCharacterCount(for: "alpha", in: oversizedASCII, fuzzy: true), 4_097)
     }
 }
