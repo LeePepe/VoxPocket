@@ -39,6 +39,7 @@ final class FakeAppDelegate {
     let quickRecordTrack: (@MainActor @Sendable (String, [String: String]) -> Void)? = nil
     var quickRecordRecognitionTimeout = QuickRecordingReleaseLifecycle.recognitionTimeout
     private var quickRecordingSession: QuickRecordingSession?
+    private var activeLongPressToken: UUID?
     private var pendingPressTimeApplication: FocusedApplicationIdentity?
     private var pendingPressTimeContext: FocusedContextSnapshot?
     // PRODUCTION_SESSION

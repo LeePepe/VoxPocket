@@ -60,6 +60,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     var quickRecordRecognitionTimeout = QuickRecordingReleaseLifecycle.recognitionTimeout
     private(set) var activeQuickCaptureMode: CaptureMode = .text
     private var quickRecordingSession: QuickRecordingSession?
+    private var activeLongPressToken: UUID?
     private var pendingPressTimeApplication: FocusedApplicationIdentity?
     private var pendingPressTimeContext: FocusedContextSnapshot?
     private struct QuickRecordingSession {
@@ -320,15 +321,24 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func handleLongPressQuickRecordStart(mode: CaptureMode = .text) async {
-        // Capture focused app synchronously before any permission await.
+        // Register the pending press BEFORE any await so an early Fn-up invalidates startup.
+        let pressToken = UUID()
+        activeLongPressToken = pressToken
         pendingPressTimeApplication = serviceContainer?.accessibilityService.focusedApplicationIdentity()
-        pendingPressTimeContext = await serviceContainer?.accessibilityService.focusedContextSnapshot()
-        guard await ensureQuickRecordingPermissions(mode: mode) else { return }
+        let capturedContext = await serviceContainer?.accessibilityService.focusedContextSnapshot()
+        guard activeLongPressToken == pressToken else { return }
+        pendingPressTimeContext = capturedContext
+        guard await ensureQuickRecordingPermissions(mode: mode) else {
+            if activeLongPressToken == pressToken { activeLongPressToken = nil }
+            return
+        }
+        guard activeLongPressToken == pressToken else { return }
         if quickRecordingSession == nil {
             activeQuickCaptureMode = mode
             serviceContainer.activeSessionCaptureMode = mode
         }
         await handleQuickRecordStart()
+        if activeLongPressToken == pressToken { activeLongPressToken = nil }
     }
 
     private func ensureQuickRecordingPermissions(mode: CaptureMode) async -> Bool {
@@ -483,6 +493,9 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// 处理快速录音结束（释放触发）
     private func handleQuickRecordStop() async {
+        activeLongPressToken = nil
+        pendingPressTimeApplication = nil
+        pendingPressTimeContext = nil
         let releasedAt = ContinuousClock.now
         quickRecordStopCount += 1
         logger.log(.debug, "Quick record stop triggered", context: ["call_count": quickRecordStopCount])

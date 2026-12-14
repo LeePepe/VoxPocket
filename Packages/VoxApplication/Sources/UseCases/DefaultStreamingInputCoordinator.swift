@@ -97,9 +97,6 @@ public final class DefaultStreamingInputCoordinator: StreamingInputCoordinator, 
             subscription.cancel()
             return
         }
-        if state.withLock({ $0.phase != .streaming(id) }) {
-            transcriptionUseCase.snapshotGateActive = false
-        }
     }
 
     public func stopStreaming() async {

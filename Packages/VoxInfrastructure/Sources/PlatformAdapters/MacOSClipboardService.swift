@@ -89,56 +89,66 @@ public final class MacOSClipboardService: ClipboardService, @unchecked Sendable 
         }
         guard !Task.isCancelled else { return false }
 
-        if let beforePost {
-            let passedAsyncPreCheck = await beforePost()
-            guard passedAsyncPreCheck, !Task.isCancelled else { return false }
-        }
-
-        // Final focus/ownership validation, event creation, and all four HID event posts
-        // execute synchronously in one MainActor turn with no suspension point between them.
-        let didPost = try await MainActor.run { () throws -> Bool in
-            guard !Task.isCancelled else { return false }
-            if let expectedChangeCount, pasteboard.changeCount != expectedChangeCount {
-                return false
-            }
-            if let finalCheck, !finalCheck() {
-                return false
-            }
-
-            // 使用 .privateState 隔离物理按键状态（避免刚松开 ⌥Space 时的 Option 修饰位混入 Cmd+V）
-            let source = CGEventSource(stateID: .privateState)
-            let vKeyCode: CGKeyCode = 9
-
-            guard let cmdDown = CGEvent(keyboardEventSource: source, virtualKey: CGKeyCode(kVK_Command), keyDown: true) else {
-                throw ClipboardError.eventCreationFailed
-            }
-            cmdDown.flags = .maskCommand
-
-            guard let vDown = CGEvent(keyboardEventSource: source, virtualKey: vKeyCode, keyDown: true) else {
-                throw ClipboardError.eventCreationFailed
-            }
-            vDown.flags = .maskCommand
-
-            guard let vUp = CGEvent(keyboardEventSource: source, virtualKey: vKeyCode, keyDown: false) else {
-                throw ClipboardError.eventCreationFailed
-            }
-            vUp.flags = .maskCommand
-
-            guard let cmdUp = CGEvent(keyboardEventSource: source, virtualKey: CGKeyCode(kVK_Command), keyDown: false) else {
-                throw ClipboardError.eventCreationFailed
-            }
-            cmdUp.flags = []
-
-            let tapLocation = CGEventTapLocation.cghidEventTap
-            cmdDown.post(tap: tapLocation)
-            vDown.post(tap: tapLocation)
-            vUp.post(tap: tapLocation)
-            cmdUp.post(tap: tapLocation)
-            return true
-        }
+        // Execute async target/selection validation and synchronous final ownership check +
+        // HID posting on MainActor with no extra executor hop between validation and posting.
+        let didPost = try await validateAndPostCmdV(
+            expectedChangeCount: expectedChangeCount,
+            beforePost: beforePost,
+            finalCheck: finalCheck
+        )
         guard didPost else { return false }
 
         logger.debug("Paste simulation complete")
+        return true
+    }
+
+    @MainActor
+    private func validateAndPostCmdV(
+        expectedChangeCount: Int?,
+        beforePost: (@MainActor @Sendable () async -> Bool)?,
+        finalCheck: (@MainActor @Sendable () -> Bool)?
+    ) async throws -> Bool {
+        if let beforePost {
+            let passedTargetCheck = await beforePost()
+            guard passedTargetCheck, !Task.isCancelled else { return false }
+        }
+        guard !Task.isCancelled else { return false }
+        if let expectedChangeCount, pasteboard.changeCount != expectedChangeCount {
+            return false
+        }
+        if let finalCheck, !finalCheck() {
+            return false
+        }
+
+        // 使用 .privateState 隔离物理按键状态（避免刚松开 ⌥Space 时的 Option 修饰位混入 Cmd+V）
+        let source = CGEventSource(stateID: .privateState)
+        let vKeyCode: CGKeyCode = 9
+
+        guard let cmdDown = CGEvent(keyboardEventSource: source, virtualKey: CGKeyCode(kVK_Command), keyDown: true) else {
+            throw ClipboardError.eventCreationFailed
+        }
+        cmdDown.flags = .maskCommand
+
+        guard let vDown = CGEvent(keyboardEventSource: source, virtualKey: vKeyCode, keyDown: true) else {
+            throw ClipboardError.eventCreationFailed
+        }
+        vDown.flags = .maskCommand
+
+        guard let vUp = CGEvent(keyboardEventSource: source, virtualKey: vKeyCode, keyDown: false) else {
+            throw ClipboardError.eventCreationFailed
+        }
+        vUp.flags = .maskCommand
+
+        guard let cmdUp = CGEvent(keyboardEventSource: source, virtualKey: CGKeyCode(kVK_Command), keyDown: false) else {
+            throw ClipboardError.eventCreationFailed
+        }
+        cmdUp.flags = []
+
+        let tapLocation = CGEventTapLocation.cghidEventTap
+        cmdDown.post(tap: tapLocation)
+        vDown.post(tap: tapLocation)
+        vUp.post(tap: tapLocation)
+        cmdUp.post(tap: tapLocation)
         return true
     }
 }
