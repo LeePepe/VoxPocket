@@ -127,9 +127,6 @@ public protocol AccessibilityService: AnyObject, Sendable {
     /// Captures only bounded non-secure focused context using parameterized ranges.
     func focusedContextSnapshot() async -> FocusedContextSnapshot?
 
-    /// Synchronously verifies at the Cmd+V posting boundary that the focused element and selection still match.
-    func matchesFocusedTargetSynchronously(_ target: FocusedContextSnapshot) -> Bool
-
     #if os(macOS)
     /// Reads only while the original process and AX element are still focused and non-secure.
     func focusedContextSnapshot(matching target: FocusedContextSnapshot) async -> FocusedContextSnapshot?
@@ -140,8 +137,6 @@ public extension AccessibilityService {
     func focusedApplicationIdentity() -> FocusedApplicationIdentity? { nil }
 
     func focusedContextSnapshot() async -> FocusedContextSnapshot? { nil }
-
-    func matchesFocusedTargetSynchronously(_ target: FocusedContextSnapshot) -> Bool { true }
 }
 
 #if os(macOS)

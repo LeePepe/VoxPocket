@@ -14,6 +14,7 @@ public final class MacOSAccessibilityService: AccessibilityService, @unchecked S
 
     public static let shared = MacOSAccessibilityService()
     private let logger: Logger = PrintLogger(subsystem: "Accessibility")
+    private let axReadQueue = DispatchQueue(label: "com.voxpocket.accessibility.read", qos: .userInitiated)
 
     // MARK: - 初始化
 
@@ -167,54 +168,42 @@ public final class MacOSAccessibilityService: AccessibilityService, @unchecked S
     }
 
     public func focusedContextSnapshot() async -> FocusedContextSnapshot? {
-        readFocusedContext(matching: nil)
+        await readFocusedContextOffMain(matching: nil)
     }
 
     public func focusedContextSnapshot(matching target: FocusedContextSnapshot) async -> FocusedContextSnapshot? {
         guard target.elementIdentity != nil else { return nil }
-        return readFocusedContext(matching: target)
+        return await readFocusedContextOffMain(matching: target)
     }
 
-    public func matchesFocusedTargetSynchronously(_ target: FocusedContextSnapshot) -> Bool {
-        guard AXIsProcessTrusted(),
-              let application = focusedApplicationIdentity(),
-              application == target.application,
-              let pid = application.processID,
-              let element = focusedUIElement() else {
-            return false
-        }
-        var elementPID: pid_t = 0
-        guard AXUIElementGetPid(element, &elementPID) == .success,
-              elementPID == pid,
-              classify(element) == .textInput else {
-            return false
-        }
-        if let targetIdentity = target.elementIdentity {
-            guard FocusedElementIdentity(element: element) == targetIdentity else { return false }
-        }
-        if copyElementIdentifier(element) != target.elementIdentifier {
-            return false
-        }
-        if let expectedRange = target.selectionRange {
-            guard let currentRange = copyRange(element, attribute: kAXSelectedTextRangeAttribute as CFString),
-                  currentRange.location == expectedRange.location,
-                  currentRange.length == expectedRange.length else {
-                return false
+    private func readFocusedContextOffMain(matching target: FocusedContextSnapshot?) async -> FocusedContextSnapshot? {
+        guard AXIsProcessTrusted() else { return nil }
+        guard let application = await MainActor.run(body: { self.focusedApplicationIdentity() }) else { return nil }
+        if let target, target.application != application { return nil }
+        let snapshot = await withCheckedContinuation { (continuation: CheckedContinuation<FocusedContextSnapshot?, Never>) in
+            axReadQueue.async {
+                continuation.resume(returning: self.readFocusedContext(application: application, matching: target))
             }
         }
-        return true
+        guard let snapshot, await MainActor.run(body: { self.focusedApplicationIdentity() }) == application else {
+            return nil
+        }
+        return snapshot
     }
 
-    private func readFocusedContext(matching target: FocusedContextSnapshot?) -> FocusedContextSnapshot? {
-        guard AXIsProcessTrusted(), let application = focusedApplicationIdentity(),
-              let element = focusedUIElement(), let pid = application.processID else { return nil }
+    private func readFocusedContext(
+        application: FocusedApplicationIdentity,
+        matching target: FocusedContextSnapshot?
+    ) -> FocusedContextSnapshot? {
+        guard let pid = application.processID,
+              let element = focusedUIElement(expectedPID: pid) else { return nil }
         let identity = FocusedElementIdentity(element: element)
         var elementPID: pid_t = 0
         guard AXUIElementGetPid(element, &elementPID) == .success, elementPID == pid,
               target == nil || (target?.application == application && target?.elementIdentity == identity) else { return nil }
         func isSafe() -> Bool {
-            focusedApplicationIdentity() == application && classify(element) == .textInput
-                && focusedUIElement().map { CFEqual($0, element) } == true
+            classify(element) == .textInput
+                && focusedUIElement(expectedPID: pid).map { CFEqual($0, element) } == true
         }
         var snapshot = FocusedContextSnapshotReader.read(
             application: application,
@@ -269,7 +258,7 @@ public final class MacOSAccessibilityService: AccessibilityService, @unchecked S
         return value >= 0 ? value : nil
     }
 
-    private func focusedUIElement() -> AXUIElement? {
+    private func focusedUIElement(expectedPID: pid_t? = nil) -> AXUIElement? {
         let systemWide = AXUIElementCreateSystemWide()
         var focusedApp: AnyObject?
         guard AXUIElementCopyAttributeValue(
@@ -279,6 +268,10 @@ public final class MacOSAccessibilityService: AccessibilityService, @unchecked S
         ) == .success, let focusedApp,
               CFGetTypeID(focusedApp) == AXUIElementGetTypeID() else { return nil }
         let app = focusedApp as! AXUIElement
+        if let expectedPID {
+            var appPID: pid_t = 0
+            guard AXUIElementGetPid(app, &appPID) == .success, appPID == expectedPID else { return nil }
+        }
 
         var focusedElement: AnyObject?
         guard AXUIElementCopyAttributeValue(

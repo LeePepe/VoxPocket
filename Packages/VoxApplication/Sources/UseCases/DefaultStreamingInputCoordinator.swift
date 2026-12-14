@@ -133,8 +133,12 @@ public final class DefaultStreamingInputCoordinator: StreamingInputCoordinator, 
         guard !candidate.isEmpty, !Task.isCancelled else { return }
         let output = await dictionaryUseCase?.applyLocally(to: candidate) ?? candidate
         await MainActor.run {
-            guard self.state.withLock({ $0.phase == .stopping(id) }), !Task.isCancelled else { return }
-            if !self.voiceZoneReflects(output) { try? self.editingUseCase.replaceVoiceZone(with: output) }
+            let applied = self.editorTransitionLock.withLock { _ -> Bool in
+                guard self.state.withLock({ $0.phase == .stopping(id) }), !Task.isCancelled else { return false }
+                if !self.voiceZoneReflects(output) { try? self.editingUseCase.replaceVoiceZone(with: output) }
+                return true
+            }
+            guard applied else { return }
             self.refinedVoiceTextSubject.send(output)
         }
     }
@@ -263,9 +267,12 @@ public final class DefaultStreamingInputCoordinator: StreamingInputCoordinator, 
     @MainActor
     private func publish(_ text: String, generation: UInt64) async {
         let output = await dictionaryUseCase?.applyLocally(to: text) ?? text
-        guard isCurrent(generation) else { return }
-        try? editingUseCase.replaceVoiceZone(with: output)
-        guard isCurrent(generation) else { return }
+        let applied = editorTransitionLock.withLock { _ -> Bool in
+            guard isCurrent(generation) else { return false }
+            try? editingUseCase.replaceVoiceZone(with: output)
+            return isCurrent(generation)
+        }
+        guard applied else { return }
         refinedVoiceTextSubject.send(output)
     }
 

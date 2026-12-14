@@ -584,7 +584,7 @@ public final class QuickRecordingViewModel: ObservableObject {
         pasteAllowed = false
         cancelPendingProcessing()
         notifyRecognitionEnded()
-        await restoreMuteOnce(sessionID: muteSessionID)
+        let sessionID = muteSessionID
 
         if needsDiscard, let control = recordingUseCase as? any QuickRecordingUseCase {
             if let snapshot = releaseSnapshot ?? (try? control.freezeQuickRecordingRelease()) {
@@ -594,6 +594,7 @@ public final class QuickRecordingViewModel: ObservableObject {
                 await abortUnverifiedRelease()
             }
         }
+        await restoreMuteOnce(sessionID: sessionID)
         await streamingCoordinator?.waitForCleanup()
         recorderStatus = .idle
         isProcessing = false
@@ -783,7 +784,9 @@ public final class QuickRecordingViewModel: ObservableObject {
         recorderStatus = .done
 
         let sessionID = muteSessionID
-        await restoreMuteOnce(sessionID: sessionID)
+        if releaseCompletionTask == nil {
+            await restoreMuteOnce(sessionID: sessionID)
+        }
         guard !isDiscardingRelease, !releaseOutputRevokedByCancellation, !Task.isCancelled,
               generation == sessionGeneration, pendingOutput != nil else {
             pasteAllowed = false
@@ -852,12 +855,9 @@ public final class QuickRecordingViewModel: ObservableObject {
                 finalCheck: { @MainActor [weak self] in
                     guard let self, self.pasteAllowed, !self.isDiscardingRelease, !self.releaseOutputRevokedByCancellation else { return false }
                     guard self.requiresFocusedApplicationValidation else { return true }
-                    guard let target = observationTarget,
-                          self.frontmostApplication != nil,
-                          self.accessibilityService?.focusedApplicationIdentity() == self.frontmostApplication else {
-                        return false
-                    }
-                    return self.accessibilityService?.matchesFocusedTargetSynchronously(target) ?? false
+                    return observationTarget != nil
+                        && self.frontmostApplication != nil
+                        && self.accessibilityService?.focusedApplicationIdentity() == self.frontmostApplication
                 }
             )
             guard !Task.isCancelled, !isDiscardingRelease, !releaseOutputRevokedByCancellation, pasteAllowed else { return }
