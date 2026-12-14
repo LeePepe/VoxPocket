@@ -32,11 +32,15 @@ public final class MacOSClipboardService: ClipboardService, @unchecked Sendable 
     }
 
     public func copyWithChangeCount(_ text: String) -> (succeeded: Bool, changeCount: Int?) {
-        pasteboard.clearContents()
+        let claimed = pasteboard.clearContents()
         guard pasteboard.setString(text, forType: .string) else { return (false, nil) }
-        let generation = pasteboard.changeCount
+        guard pasteboard.changeCount == claimed else {
+            // Another process wrote to the shared pasteboard during our write;
+            // refuse automatic paste so we never paste another app's contents.
+            return (false, nil)
+        }
         logger.log(.debug, "Copied text to pasteboard", context: ["char_count": text.count])
-        return (true, generation)
+        return (true, claimed)
     }
 
     public func paste() -> String? {

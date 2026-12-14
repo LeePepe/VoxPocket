@@ -175,6 +175,36 @@ public final class MacOSAccessibilityService: AccessibilityService, @unchecked S
         return readFocusedContext(matching: target)
     }
 
+    public func matchesFocusedTargetSynchronously(_ target: FocusedContextSnapshot) -> Bool {
+        guard AXIsProcessTrusted(),
+              let application = focusedApplicationIdentity(),
+              application == target.application,
+              let pid = application.processID,
+              let element = focusedUIElement() else {
+            return false
+        }
+        var elementPID: pid_t = 0
+        guard AXUIElementGetPid(element, &elementPID) == .success,
+              elementPID == pid,
+              classify(element) == .textInput else {
+            return false
+        }
+        if let targetIdentity = target.elementIdentity {
+            guard FocusedElementIdentity(element: element) == targetIdentity else { return false }
+        }
+        if copyElementIdentifier(element) != target.elementIdentifier {
+            return false
+        }
+        if let expectedRange = target.selectionRange {
+            guard let currentRange = copyRange(element, attribute: kAXSelectedTextRangeAttribute as CFString),
+                  currentRange.location == expectedRange.location,
+                  currentRange.length == expectedRange.length else {
+                return false
+            }
+        }
+        return true
+    }
+
     private func readFocusedContext(matching target: FocusedContextSnapshot?) -> FocusedContextSnapshot? {
         guard AXIsProcessTrusted(), let application = focusedApplicationIdentity(),
               let element = focusedUIElement(), let pid = application.processID else { return nil }

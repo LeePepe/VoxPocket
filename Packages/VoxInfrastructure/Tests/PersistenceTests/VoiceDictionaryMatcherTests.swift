@@ -85,4 +85,12 @@ final class VoiceDictionaryMatcherTests: XCTestCase {
         XCTAssertEqual(matcher.applying([entry], to: "CAFETERIA"), "CAFETERIA")
         XCTAssertEqual(matcher.applying([entry], to: "Visit CAFE today"), "Visit coffee shop today")
     }
+
+    func testExactMixedScriptEnforcesLatinWordBoundaries() {
+        let entry = VoiceDictionaryEntry(source: "AI助手", replacement: "智能助手", occurrences: 2)
+
+        XCTAssertTrue(matcher.topMatches(in: "XAI助手", entries: [entry], limit: 4).isEmpty)
+        XCTAssertEqual(matcher.applying([entry], to: "XAI助手"), "XAI助手")
+        XCTAssertEqual(matcher.applying([entry], to: "请用AI助手"), "请用智能助手")
+    }
 }

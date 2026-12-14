@@ -122,7 +122,9 @@ public struct VoiceDictionaryMatcher: Sendable {
         if isASCIIWordLike(key) {
             return asciiRanges(for: key, in: text, fuzzy: false)
         }
-        return graphemeRanges(for: key, source: source, in: text, fuzzy: false)
+        return graphemeRanges(for: key, source: source, in: text, fuzzy: false).filter {
+            !hasAdjacentASCIIWordCharacter(around: $0.range, in: text)
+        }
     }
 
     private func fuzzyRanges(for source: String, in text: String) -> [LocatedMatch] {
@@ -138,9 +140,22 @@ public struct VoiceDictionaryMatcher: Sendable {
         let key = normalized(source)
         guard !key.isEmpty, source.count <= maximumSourceLength,
               source.unicodeScalars.contains(where: isCJKScalar) else { return [] }
-        return graphemeRanges(for: key, source: source, in: text, fuzzy: true).filter {
-            !hasAdjacentASCIIWordCharacter(around: $0.range, in: text)
+        let keyLeadingASCII = leadingASCIIWord(in: key)
+        let keyTrailingASCII = trailingASCIIWord(in: key)
+        return graphemeRanges(for: key, source: source, in: text, fuzzy: true).filter { match in
+            guard !hasAdjacentASCIIWordCharacter(around: match.range, in: text) else { return false }
+            let candidate = normalized(String(text[match.range]))
+            return leadingASCIIWord(in: candidate) == keyLeadingASCII
+                && trailingASCIIWord(in: candidate) == keyTrailingASCII
         }
+    }
+
+    private func leadingASCIIWord(in text: String) -> String {
+        String(text.prefix(while: isASCIIWordCharacter))
+    }
+
+    private func trailingASCIIWord(in text: String) -> String {
+        String(text.reversed().prefix(while: isASCIIWordCharacter).reversed())
     }
 
     private func hasAdjacentASCIIWordCharacter(around range: Range<String.Index>, in text: String) -> Bool {

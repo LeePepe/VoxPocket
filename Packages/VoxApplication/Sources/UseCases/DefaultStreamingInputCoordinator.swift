@@ -110,7 +110,11 @@ public final class DefaultStreamingInputCoordinator: StreamingInputCoordinator, 
                 return nil
             }
         }) else { return }
-        transcriptionUseCase.snapshotGateActive = false
+        editorTransitionLock.withLock { _ in
+            if state.withLock({ $0.phase == .stopping(id) }) {
+                transcriptionUseCase.snapshotGateActive = false
+            }
+        }
         subscription?.cancel()
         defer { finish(session: id) }
 
@@ -145,7 +149,11 @@ public final class DefaultStreamingInputCoordinator: StreamingInputCoordinator, 
             defer { s.subscription = nil; s.work = nil }
             return (s.subscription, s.work)
         }) else { return }
-        transcriptionUseCase.snapshotGateActive = false
+        editorTransitionLock.withLock { _ in
+            if state.withLock({ $0.phase == .stopping(id) }) {
+                transcriptionUseCase.snapshotGateActive = false
+            }
+        }
         subscription?.cancel()
         work?.cancel()
         refinementUseCase.cancel()

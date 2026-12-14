@@ -784,6 +784,12 @@ public final class QuickRecordingViewModel: ObservableObject {
 
         let sessionID = muteSessionID
         await restoreMuteOnce(sessionID: sessionID)
+        guard !isDiscardingRelease, !releaseOutputRevokedByCancellation, !Task.isCancelled,
+              generation == sessionGeneration, pendingOutput != nil else {
+            pasteAllowed = false
+            pendingOutput = nil
+            return
+        }
         let copyReceipt = clipboardService.copyWithChangeCount(text)
         pasteAllowed = copyReceipt.succeeded
         let expectedChangeCount = copyReceipt.changeCount
@@ -795,7 +801,7 @@ public final class QuickRecordingViewModel: ObservableObject {
     }
 
     private func deliverPendingOutput() {
-        guard !releaseOutputRevokedByCancellation, !Task.isCancelled, let text = pendingOutput else {
+        guard !isDiscardingRelease, !releaseOutputRevokedByCancellation, !Task.isCancelled, let text = pendingOutput else {
             pendingOutput = nil
             return
         }
@@ -810,6 +816,7 @@ public final class QuickRecordingViewModel: ObservableObject {
         let observationTarget = pressTimeContext
         if requiresFocusedApplicationValidation {
             guard pasteAllowed,
+                  !isDiscardingRelease,
                   !releaseOutputRevokedByCancellation,
                   !Task.isCancelled,
                   let frontmostApplication,
@@ -819,13 +826,13 @@ public final class QuickRecordingViewModel: ObservableObject {
                 return
             }
         } else {
-            guard pasteAllowed, !releaseOutputRevokedByCancellation, !Task.isCancelled else { return }
+            guard pasteAllowed, !isDiscardingRelease, !releaseOutputRevokedByCancellation, !Task.isCancelled else { return }
         }
         do {
             let didPostPaste = try await clipboardService.simulatePaste(
                 expectedChangeCount: expectedChangeCount,
                 beforePost: { @MainActor [weak self] in
-                    guard let self, self.pasteAllowed, !self.releaseOutputRevokedByCancellation else { return false }
+                    guard let self, self.pasteAllowed, !self.isDiscardingRelease, !self.releaseOutputRevokedByCancellation else { return false }
                     guard self.requiresFocusedApplicationValidation else { return true }
                     guard let target = observationTarget,
                           self.frontmostApplication != nil,
@@ -835,6 +842,7 @@ public final class QuickRecordingViewModel: ObservableObject {
                     guard let currentContext = await self.accessibilityService?.focusedContextSnapshot(),
                           currentContext == target,
                           self.pasteAllowed,
+                          !self.isDiscardingRelease,
                           !self.releaseOutputRevokedByCancellation,
                           self.accessibilityService?.focusedApplicationIdentity() == self.frontmostApplication else {
                         return false
@@ -842,13 +850,17 @@ public final class QuickRecordingViewModel: ObservableObject {
                     return true
                 },
                 finalCheck: { @MainActor [weak self] in
-                    guard let self, self.pasteAllowed, !self.releaseOutputRevokedByCancellation else { return false }
+                    guard let self, self.pasteAllowed, !self.isDiscardingRelease, !self.releaseOutputRevokedByCancellation else { return false }
                     guard self.requiresFocusedApplicationValidation else { return true }
-                    return self.frontmostApplication != nil
-                        && self.accessibilityService?.focusedApplicationIdentity() == self.frontmostApplication
+                    guard let target = observationTarget,
+                          self.frontmostApplication != nil,
+                          self.accessibilityService?.focusedApplicationIdentity() == self.frontmostApplication else {
+                        return false
+                    }
+                    return self.accessibilityService?.matchesFocusedTargetSynchronously(target) ?? false
                 }
             )
-            guard !Task.isCancelled, !releaseOutputRevokedByCancellation, pasteAllowed else { return }
+            guard !Task.isCancelled, !isDiscardingRelease, !releaseOutputRevokedByCancellation, pasteAllowed else { return }
             if didPostPaste, let observationTarget {
                 postPasteObservation?.start(pastedText: text, replacing: observationTarget)
             }
