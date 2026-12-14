@@ -26,9 +26,14 @@ public protocol ClipboardService: AnyObject, Sendable {
 
     /// 剪贴板是否包含文本
     var hasText: Bool { get }
+
+    /// Monotonic pasteboard generation token used to verify write ownership before posting Cmd+V.
+    var pasteboardChangeCount: Int? { get }
 }
 
 public extension ClipboardService {
+    var pasteboardChangeCount: Int? { nil }
+
     func simulatePaste(beforePost: (@MainActor @Sendable () async -> Bool)?) async throws -> Bool {
         guard await (beforePost?() ?? true), !Task.isCancelled else { return false }
         try await simulatePaste()

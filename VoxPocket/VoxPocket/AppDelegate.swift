@@ -195,13 +195,21 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    public func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard let muteGuard = serviceContainer?.systemAudioMuteGuard else { return .terminateNow }
+        Task { @MainActor in
+            await muteGuard.restoreAll()
+            sender.reply(toApplicationShouldTerminate: true)
+        }
+        return .terminateLater
+    }
+
     public func applicationWillTerminate(_ notification: Notification) {
         logger.debug("Application will terminate")
         startupTask?.cancel()
 
         // 注销所有快捷键
         hotkeyService?.unregisterAll()
-        serviceContainer?.systemAudioMuteGuard.restoreSynchronously()
     }
 
     public func applicationWillResignActive(_ notification: Notification) {

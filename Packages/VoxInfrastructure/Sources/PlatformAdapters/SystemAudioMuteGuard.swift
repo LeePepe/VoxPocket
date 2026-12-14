@@ -4,7 +4,12 @@ import Synchronization
 public protocol SystemAudioMuteGuarding: AnyObject, Sendable {
     func muteAfterCueCompletion(sessionID: UUID) async
     func restore(sessionID: UUID) async
+    func restoreAll() async
     func restoreSynchronously()
+}
+
+public extension SystemAudioMuteGuarding {
+    func restoreAll() async { restoreSynchronously() }
 }
 
 public enum SystemAudioMuteRestorePolicy {
@@ -83,8 +88,16 @@ public final class SystemAudioMuteGuard: SystemAudioMuteGuarding {
         await enqueue { [self] in release(sessionID: sessionID) }
     }
 
+    public func restoreAll() async {
+        await enqueue { [self] in release(sessionID: nil) }
+    }
+
     public func restoreSynchronously() {
-        queue.sync { release(sessionID: nil) }
+        if Thread.isMainThread {
+            queue.async { [self] in release(sessionID: nil) }
+        } else {
+            queue.sync { release(sessionID: nil) }
+        }
     }
 
     private func enqueue(_ operation: @escaping @Sendable () -> Void) async {
@@ -107,20 +120,28 @@ public final class SystemAudioMuteGuard: SystemAudioMuteGuarding {
               let initialMuted = hardware.muteState(device) else { return }
         let observationID = UUID()
         var newLease = Lease(observationID: observationID, sessionID: sessionID, deviceID: device, initialMuted: initialMuted)
+        guard hardware.defaultOutputDevice() == device,
+              hardware.muteState(device) == initialMuted,
+              initialMuted || hardware.setMute(device, muted: true) else {
+            return
+        }
+        // Register listeners after applying our own mute write so any subsequent
+        // `.mute(device)` notification represents an external change (even if the user
+        // toggles unmute + remute before the delayed CoreAudio notification runs).
         for property in [SystemAudioProperty.mute(device), .defaultOutput] {
             guard let token = hardware.listen(to: property, on: queue, changed: { [weak self] in
                 self?.observeChange(property, observationID: observationID)
             }) else {
                 newLease.listeners.forEach { hardware.removeListener($0) }
+                if !initialMuted, hardware.muteState(device) == true {
+                    _ = hardware.setMute(device, muted: false)
+                }
                 return
             }
             newLease.listeners.append(token)
         }
-        guard hardware.defaultOutputDevice() == device,
-              hardware.muteState(device) == initialMuted,
-              initialMuted || hardware.setMute(device, muted: true) else {
-            newLease.listeners.forEach { hardware.removeListener($0) }
-            return
+        if !initialMuted, hardware.muteState(device) != true {
+            newLease.deviceMuteExternallyChanged = true
         }
         lease.withLock { $0 = newLease }
     }
@@ -130,9 +151,7 @@ public final class SystemAudioMuteGuard: SystemAudioMuteGuarding {
             guard let active = current, active.observationID == observationID else { return }
             switch property {
             case .mute(let device):
-                guard !active.deviceMuteExternallyChanged,
-                      device == active.deviceID,
-                      hardware.muteState(device) != true else { return }
+                guard device == active.deviceID else { return }
                 current?.deviceMuteExternallyChanged = true
             case .defaultOutput:
                 current?.outputRouteChanged = true
@@ -224,6 +243,7 @@ public final class SystemAudioMuteGuard: SystemAudioMuteGuarding {
     private init() {}
     public func muteAfterCueCompletion(sessionID: UUID) async {}
     public func restore(sessionID: UUID) async {}
+    public func restoreAll() async {}
     public func restoreSynchronously() {}
 }
 #endif

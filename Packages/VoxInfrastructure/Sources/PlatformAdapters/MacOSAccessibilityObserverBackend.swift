@@ -23,7 +23,7 @@ public final class MacOSAccessibilityObserverBackend: AccessibilityObserverBacke
             }, &observer) == .success, let observer else { return }
 
             let callback = Callback(onEvent)
-            let refcon = Unmanaged.passUnretained(callback).toOpaque()
+            let refconBox = RefconBox(Unmanaged.passRetained(callback).toOpaque())
             let application = AXUIElementCreateApplication(pid)
             let notifications: [(AXUIElement, String)] = [
                 (box.element, kAXValueChangedNotification),
@@ -31,7 +31,7 @@ public final class MacOSAccessibilityObserverBackend: AccessibilityObserverBacke
                 (application, kAXFocusedUIElementChangedNotification)
             ]
             let registered = notifications.filter {
-                AXObserverAddNotification(observer, $0.0, $0.1 as CFString, refcon) == .success
+                AXObserverAddNotification(observer, $0.0, $0.1 as CFString, refconBox.raw) == .success
             }
             let source = AXObserverGetRunLoopSource(observer)
             CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
@@ -40,7 +40,11 @@ public final class MacOSAccessibilityObserverBackend: AccessibilityObserverBacke
                 for (element, notification) in registered {
                     AXObserverRemoveNotification(observer, element, notification as CFString)
                 }
-                withExtendedLifetime(callback) {}
+                // Release on main queue after run-loop source removal so any callback already
+                // entering on the main run loop finishes before `callback` is deallocated.
+                DispatchQueue.main.async {
+                    Unmanaged<Callback>.fromOpaque(refconBox.raw).release()
+                }
             }
             if !registration.install(teardown) {
                 teardown.run()
@@ -51,6 +55,11 @@ public final class MacOSAccessibilityObserverBackend: AccessibilityObserverBacke
 
     private struct ElementBox: @unchecked Sendable {
         let element: AXUIElement
+    }
+
+    private struct RefconBox: @unchecked Sendable {
+        let raw: UnsafeMutableRawPointer
+        init(_ raw: UnsafeMutableRawPointer) { self.raw = raw }
     }
 
     private final class TeardownBox: @unchecked Sendable {

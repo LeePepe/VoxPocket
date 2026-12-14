@@ -135,6 +135,32 @@ final class FocusedContextSnapshotReaderTests: XCTestCase {
         }
     }
 
+    func testCaretAtEndOfDocumentBoundsSuffixToZeroWithoutOutOfBoundsRead() throws {
+        var requestedRanges: [(Int, Int)] = []
+        let result = FocusedContextSnapshotReader.read(
+            application: application,
+            operations: FocusedContextSnapshotReader.Operations(
+                classify: { .textInput },
+                selectedRange: { CFRange(location: 10, length: 0) },
+                stringForRange: { range in
+                    requestedRanges.append((range.location, range.length))
+                    guard range.location + range.length <= 10 else { return nil }
+                    return "0123456789"
+                },
+                elementIdentifier: { "editor" },
+                numberOfCharacters: { 10 }
+            )
+        )
+
+        let snapshot = try XCTUnwrap(result)
+        XCTAssertEqual(snapshot.prefix, "0123456789")
+        XCTAssertEqual(snapshot.selected, "")
+        XCTAssertEqual(snapshot.suffix, "")
+        XCTAssertEqual(requestedRanges.count, 1)
+        XCTAssertEqual(requestedRanges[0].0, 0)
+        XCTAssertEqual(requestedRanges[0].1, 10)
+    }
+
     private var application: FocusedApplicationIdentity {
         FocusedApplicationIdentity(bundleID: "example.editor", appName: "Editor")
     }

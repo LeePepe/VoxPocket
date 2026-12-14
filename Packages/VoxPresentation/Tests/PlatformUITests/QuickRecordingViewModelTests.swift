@@ -997,6 +997,82 @@ final class QuickRecordingViewModelTests: XCTestCase {
         XCTAssertEqual(viewModel.recorderStatus, .idle)
     }
 
+    func testAutoPasteIsSkippedWhenPasteboardChangesBeforePosting() async {
+        let application = FocusedApplicationIdentity(bundleID: "example.editor", appName: "Editor")
+        let context = snapshot(application, prefix: "before ", selected: "", suffix: " after")
+        let accessibility = FakeAccessibilityService(application: application, context: context)
+        let recording = FakeRecordingUseCase()
+        let transcription = FakeTranscriptionUseCase()
+        let dictionary = FakeVoiceDictionaryUseCase()
+        let backend = FakePostPasteObserverBackend()
+        let observation = DefaultPostPasteEditObservationUseCase(
+            accessibility: accessibility, dictionary: dictionary,
+            backend: backend, scheduler: ManualPostPasteScheduler()
+        )
+        let clipboard = FakeClipboardService()
+        clipboard.beforePostHook = { clipboard.simulateExternalCopy() }
+        recording.onStop = { transcription.sendFinalText("alpha") }
+        let viewModel = QuickRecordingViewModel(
+            recordingUseCase: recording,
+            transcriptionUseCase: transcription,
+            refinementUseCase: FakeRefinementUseCase(streamedChunks: ["alpha"]),
+            clipboardService: clipboard,
+            accessibilityService: accessibility,
+            dictionaryUseCase: dictionary,
+            postPasteObservation: observation,
+            frontmostApplication: application
+        )
+        viewModel.setPressTimeApplication(application, context: context)
+        let completed = AsyncTestSignal()
+        viewModel.onComplete = { _ in completed.signal() }
+        await viewModel.startRecording()
+        recording.recognizeApple("eligible")
+        await viewModel.stopRecording()
+        await completed.wait()
+
+        XCTAssertEqual(clipboard.postedPasteCount, 0)
+        XCTAssertFalse(backend.started)
+    }
+
+    func testCancellingStopRecordingDuringCoordinatorStopRevokesOutputAndWatchdog() async {
+        let events = TestEventRecorder()
+        let recording = FakeRecordingUseCase(events: events)
+        let transcription = FakeTranscriptionUseCase(events: events)
+        let clipboard = FakeClipboardService(events: events)
+        let muteGuard = FakeMuteGuard(events: events)
+        let deadlineScheduler = FakeQuickRecordingDeadlineScheduler(events: events)
+        let coordinator = FakeQuickStreamingCoordinator(events: events)
+        let stopGate = AsyncTestGate()
+        coordinator.onStop = { await stopGate.suspend() }
+        recording.onStop = { transcription.sendFinalText("raw text") }
+        let viewModel = QuickRecordingViewModel(
+            recordingUseCase: recording,
+            transcriptionUseCase: transcription,
+            refinementUseCase: FakeRefinementUseCase(streamedChunks: ["refined"]),
+            clipboardService: clipboard,
+            streamingCoordinator: coordinator,
+            muteGuard: muteGuard,
+            deadlineScheduler: deadlineScheduler
+        )
+        var delivered = 0
+        viewModel.onComplete = { _ in delivered += 1 }
+
+        await viewModel.startRecording()
+        recording.recognizeApple("eligible")
+        let stopTask = Task { await viewModel.stopRecording() }
+        await stopGate.waitUntilEntered()
+        stopTask.cancel()
+        stopGate.open()
+        await stopTask.value
+
+        deadlineScheduler.fire()
+        await Task.yield()
+
+        XCTAssertEqual(delivered, 0)
+        XCTAssertNil(clipboard.copiedText)
+        XCTAssertEqual(clipboard.postedPasteCount, 0)
+    }
+
     private func assertPostPasteCorrection(
         source: String, checkOutsideSpan: Bool = false, releaseViewModel: Bool = false
     ) async throws {
@@ -1527,10 +1603,12 @@ final class FakeClipboardService: ClipboardService, @unchecked Sendable {
     private(set) var copyCallCount = 0
     private let shouldPost: Bool
     private let shouldCopy: Bool
-    private let beforePostHook: (@Sendable () -> Void)?
+    var beforePostHook: (@Sendable () -> Void)?
     private let events: TestEventRecorder?
+    private let changeCounter = Mutex(0)
     private(set) var postedPasteCount = 0
     var hasText: Bool { false }
+    var pasteboardChangeCount: Int? { changeCounter.withLock { $0 } }
     init(
         shouldPost: Bool = true,
         shouldCopy: Bool = true,
@@ -1542,11 +1620,13 @@ final class FakeClipboardService: ClipboardService, @unchecked Sendable {
         self.beforePostHook = beforePostHook
         self.events = events
     }
+    func simulateExternalCopy() { changeCounter.withLock { $0 += 1 } }
     func copy(_ text: String) -> Bool {
         copyCallCount += 1
         events?.append("clipboard.copy")
         guard shouldCopy else { return false }
         copiedText = text
+        changeCounter.withLock { $0 += 1 }
         return true
     }
     func paste() -> String? { nil }

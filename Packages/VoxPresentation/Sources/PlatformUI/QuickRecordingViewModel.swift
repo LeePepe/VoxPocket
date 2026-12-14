@@ -480,40 +480,58 @@ public final class QuickRecordingViewModel: ObservableObject {
         let liveSnapshot = liveTranscription
         let finalResult = finalResultCapture
         defer { cancelFinalResultCapture() }
-        do {
-            try await completeQuickRecordingRelease(snapshot, using: control)
-        } catch {
-            if releaseOutputRevokedByCancellation || Task.isCancelled { throw error }
-            if releaseDeadlineExpired || hasCompletedOutput { return }
-            throw error
-        }
-        guard generation == sessionGeneration, !hasCompletedOutput, !releaseDeadlineExpired,
-              let finalResult else { return }
-        await muteGuard?.restore(sessionID: muteSessionID)
-        guard generation == sessionGeneration, !hasCompletedOutput else { return }
-        try Task.checkCancellation()
-        let captured = finalResult.capturedText ?? ""
-        let raw = captured.isEmpty
-            ? await waitForCompletedTranscription(finalResultTask: finalResult.task, liveSnapshot: liveSnapshot)
-            : captured
-        try Task.checkCancellation()
-        guard !hasCompletedOutput, !releaseDeadlineExpired, generation == sessionGeneration else { return }
-        rawTranscription = raw
-        notifyRecognitionEnded()
-        recordTranscriptionCompletion()
-        guard !rawTranscription.isEmpty else {
-            await finishWithoutResult(generation: generation)
-            return
-        }
-        recorderStatus = .refining
-        if let coordinator = streamingCoordinator {
-            await coordinator.stopStreaming()
-            guard generation == sessionGeneration, !releaseDeadlineExpired else { return }
-            await completeWithText(ensureSentenceTerminator(refinedText.isEmpty ? rawTranscription : refinedText), generation: generation)
-        } else {
-            try await transcriptionUseCase.commitCurrentTranscription()
-            guard generation == sessionGeneration, !hasCompletedOutput, !releaseDeadlineExpired else { return }
-            performRefinement(generation: generation)
+        try await withTaskCancellationHandler {
+            do {
+                try await completeQuickRecordingRelease(snapshot, using: control)
+            } catch {
+                if releaseOutputRevokedByCancellation || Task.isCancelled { throw error }
+                if releaseDeadlineExpired || hasCompletedOutput { return }
+                throw error
+            }
+            guard generation == sessionGeneration, !hasCompletedOutput, !releaseDeadlineExpired,
+                  !releaseOutputRevokedByCancellation, let finalResult else { return }
+            await muteGuard?.restore(sessionID: muteSessionID)
+            guard generation == sessionGeneration, !hasCompletedOutput, !releaseOutputRevokedByCancellation else { return }
+            try Task.checkCancellation()
+            let captured = finalResult.capturedText ?? ""
+            let raw = captured.isEmpty
+                ? await waitForCompletedTranscription(finalResultTask: finalResult.task, liveSnapshot: liveSnapshot)
+                : captured
+            try Task.checkCancellation()
+            guard !hasCompletedOutput, !releaseDeadlineExpired, !releaseOutputRevokedByCancellation,
+                  generation == sessionGeneration else { return }
+            rawTranscription = raw
+            notifyRecognitionEnded()
+            recordTranscriptionCompletion()
+            guard !rawTranscription.isEmpty else {
+                await finishWithoutResult(generation: generation)
+                return
+            }
+            recorderStatus = .refining
+            if let coordinator = streamingCoordinator {
+                await coordinator.stopStreaming()
+                try Task.checkCancellation()
+                guard generation == sessionGeneration, !releaseDeadlineExpired,
+                      !releaseOutputRevokedByCancellation else { return }
+                await completeWithText(ensureSentenceTerminator(refinedText.isEmpty ? rawTranscription : refinedText), generation: generation)
+            } else {
+                try await transcriptionUseCase.commitCurrentTranscription()
+                try Task.checkCancellation()
+                guard generation == sessionGeneration, !hasCompletedOutput, !releaseDeadlineExpired,
+                      !releaseOutputRevokedByCancellation else { return }
+                performRefinement(generation: generation)
+            }
+        } onCancel: {
+            Task { @MainActor [weak self] in
+                guard let self, self.sessionGeneration == generation, !self.hasCompletedOutput else { return }
+                self.releaseOutputRevokedByCancellation = true
+                self.hasCompletedOutput = true
+                self.pasteAllowed = false
+                self.pendingOutput = nil
+                self.cancelReleaseDeadline()
+                self.cancelReleaseCompletionTask()
+                self.streamingCoordinator?.cancel()
+            }
         }
     }
 
@@ -748,6 +766,7 @@ public final class QuickRecordingViewModel: ObservableObject {
             await finishWithoutResult(generation: generation)
             return
         }
+        guard generation == sessionGeneration, !hasCompletedOutput, !releaseOutputRevokedByCancellation, !Task.isCancelled else { return }
         hasCompletedOutput = true
         pendingOutput = text
         completeCallCount += 1
@@ -759,9 +778,10 @@ public final class QuickRecordingViewModel: ObservableObject {
         recorderStatus = .done
 
         pasteAllowed = clipboardService.copy(text)
+        let expectedChangeCount = clipboardService.pasteboardChangeCount
         // 超时降级先交付保存；AX 或合成粘贴挂起时只保留资源占用。
         if releaseDeadlineExpired { deliverPendingOutput() }
-        if pasteAllowed { await pasteOutput(text) }
+        if pasteAllowed { await pasteOutput(text, expectedChangeCount: expectedChangeCount) }
         pasteAllowed = false
         let sessionID = muteSessionID
         deliverPendingOutput()
@@ -776,7 +796,7 @@ public final class QuickRecordingViewModel: ObservableObject {
         onComplete?(text)
     }
 
-    private func pasteOutput(_ text: String) async {
+    private func pasteOutput(_ text: String, expectedChangeCount: Int?) async {
         let observationTarget = pressTimeContext
         let prePasteContext: FocusedContextSnapshot?
         if let observationTarget {
@@ -793,6 +813,9 @@ public final class QuickRecordingViewModel: ObservableObject {
             let didPostPaste = try await clipboardService.simulatePaste(
                 beforePost: { @MainActor [weak self] in
                     guard let self, self.pasteAllowed else { return false }
+                    if let expectedChangeCount, self.clipboardService.pasteboardChangeCount != expectedChangeCount {
+                        return false
+                    }
                     guard self.requiresFocusedApplicationValidation else { return true }
                     guard self.frontmostApplication != nil,
                           self.accessibilityService?.focusedApplicationIdentity() == self.frontmostApplication else {
@@ -804,6 +827,9 @@ public final class QuickRecordingViewModel: ObservableObject {
                               self.accessibilityService?.focusedApplicationIdentity() == self.frontmostApplication else {
                             return false
                         }
+                    }
+                    if let expectedChangeCount, self.clipboardService.pasteboardChangeCount != expectedChangeCount {
+                        return false
                     }
                     return true
                 }

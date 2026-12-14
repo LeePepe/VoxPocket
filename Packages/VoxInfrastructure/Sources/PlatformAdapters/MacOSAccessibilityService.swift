@@ -194,7 +194,8 @@ public final class MacOSAccessibilityService: AccessibilityService, @unchecked S
                     isSafe() ? self.copyRange(element, attribute: kAXSelectedTextRangeAttribute as CFString) : nil
                 },
                 stringForRange: { isSafe() ? self.copyParameterizedString(element, range: $0) : nil },
-                elementIdentifier: { self.copyElementIdentifier(element) }
+                elementIdentifier: { self.copyElementIdentifier(element) },
+                numberOfCharacters: { isSafe() ? self.copyCharacterCount(element) : nil }
             )
         )
         guard isSafe() else { return nil }
@@ -226,6 +227,16 @@ public final class MacOSAccessibilityService: AccessibilityService, @unchecked S
             return nil
         }
         return identifier as? String
+    }
+
+    private func copyCharacterCount(_ element: AXUIElement) -> Int? {
+        var count: AnyObject?
+        guard AXUIElementCopyAttributeValue(element, kAXNumberOfCharactersAttribute as CFString, &count) == .success,
+              let number = count as? NSNumber else {
+            return nil
+        }
+        let value = number.intValue
+        return value >= 0 ? value : nil
     }
 
     private func focusedUIElement() -> AXUIElement? {

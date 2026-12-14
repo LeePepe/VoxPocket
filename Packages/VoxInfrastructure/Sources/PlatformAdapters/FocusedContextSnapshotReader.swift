@@ -13,6 +13,21 @@ struct FocusedContextSnapshotReader {
         let selectedRange: () -> CFRange?
         let stringForRange: (CFRange) -> String?
         let elementIdentifier: () -> String?
+        let numberOfCharacters: () -> Int?
+
+        init(
+            classify: @escaping () -> Classification,
+            selectedRange: @escaping () -> CFRange?,
+            stringForRange: @escaping (CFRange) -> String?,
+            elementIdentifier: @escaping () -> String?,
+            numberOfCharacters: @escaping () -> Int? = { nil }
+        ) {
+            self.classify = classify
+            self.selectedRange = selectedRange
+            self.stringForRange = stringForRange
+            self.elementIdentifier = elementIdentifier
+            self.numberOfCharacters = numberOfCharacters
+        }
     }
 
     private static let selectedCharacterLimit = 1_200
@@ -40,8 +55,8 @@ struct FocusedContextSnapshotReader {
 
         guard let selectedRange = operations.selectedRange(),
               selectedRange.length <= selectedCharacterLimit,
-              let ranges = contextRanges(for: selectedRange),
-              let selected = operations.stringForRange(selectedRange) else { return nil }
+              let ranges = contextRanges(for: selectedRange, totalLength: operations.numberOfCharacters()),
+              let selected = selectedRange.length == 0 ? "" : operations.stringForRange(selectedRange) else { return nil }
 
         let prefix: String
         if ranges.prefix.length == 0 {
@@ -51,28 +66,41 @@ struct FocusedContextSnapshotReader {
             prefix = String(value.suffix(prefixCharacterLimit))
         }
 
-        guard let suffixValue = operations.stringForRange(ranges.suffix) else { return nil }
+        let suffix: String
+        if ranges.suffix.length == 0 {
+            suffix = ""
+        } else {
+            guard let suffixValue = operations.stringForRange(ranges.suffix) else { return nil }
+            suffix = String(suffixValue.prefix(suffixCharacterLimit))
+        }
         return FocusedContextSnapshot(
             application: application,
             elementIdentifier: operations.elementIdentifier(),
             prefix: prefix,
             selected: String(selected.prefix(selectedCharacterLimit)),
-            suffix: String(suffixValue.prefix(suffixCharacterLimit)),
+            suffix: suffix,
             selectionRange: NSRange(location: selectedRange.location, length: selectedRange.length)
         )
     }
 
-    private static func contextRanges(for selectedRange: CFRange) -> (prefix: CFRange, suffix: CFRange)? {
+    private static func contextRanges(for selectedRange: CFRange, totalLength: Int?) -> (prefix: CFRange, suffix: CFRange)? {
         guard selectedRange.location >= 0, selectedRange.length >= 0 else { return nil }
         let prefixLocation = max(0, selectedRange.location - prefixCharacterLimit)
         let prefixLength = min(prefixCharacterLimit, selectedRange.location)
         let (suffixLocation, suffixOverflow) = selectedRange.location.addingReportingOverflow(selectedRange.length)
         guard !suffixOverflow else { return nil }
-        let (_, suffixEndOverflow) = suffixLocation.addingReportingOverflow(suffixCharacterLimit)
-        guard !suffixEndOverflow else { return nil }
+        let suffixLength: Int
+        if let totalLength {
+            guard totalLength >= 0, suffixLocation <= totalLength else { return nil }
+            suffixLength = min(suffixCharacterLimit, totalLength - suffixLocation)
+        } else {
+            let (_, suffixEndOverflow) = suffixLocation.addingReportingOverflow(suffixCharacterLimit)
+            guard !suffixEndOverflow else { return nil }
+            suffixLength = suffixCharacterLimit
+        }
         return (
             CFRange(location: prefixLocation, length: prefixLength),
-            CFRange(location: suffixLocation, length: suffixCharacterLimit)
+            CFRange(location: suffixLocation, length: suffixLength)
         )
     }
 

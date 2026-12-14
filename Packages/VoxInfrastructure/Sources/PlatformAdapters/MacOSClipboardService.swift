@@ -46,6 +46,10 @@ public final class MacOSClipboardService: ClipboardService, @unchecked Sendable 
         pasteboard.string(forType: .string) != nil
     }
 
+    public var pasteboardChangeCount: Int? {
+        pasteboard.changeCount
+    }
+
     public func simulatePaste() async throws {
         _ = try await simulatePaste(beforePost: nil)
     }

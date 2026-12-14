@@ -75,11 +75,24 @@ final class SystemAudioMuteGuardTests: XCTestCase {
         let guardUnderTest = SystemAudioMuteGuard(hardware: hardware)
         let session = UUID()
         await guardUnderTest.muteAfterCueCompletion(sessionID: session)
-        guardUnderTest.restoreSynchronously()
+        await guardUnderTest.restoreAll()
         XCTAssertEqual(hardware.writes, [true, false])
         XCTAssertEqual(hardware.listenerCount, 0)
         await guardUnderTest.restore(sessionID: session)
         XCTAssertEqual(hardware.writes, [true, false])
+    }
+
+    func testDelayedExternalUnmuteAndRemuteStillSuppressesRestore() async {
+        let hardware = FakeSystemAudioHardware()
+        let guardUnderTest = SystemAudioMuteGuard(hardware: hardware)
+        let session = UUID()
+        await guardUnderTest.muteAfterCueCompletion(sessionID: session)
+        // Simulate delayed CoreAudio notification where device is already muted again
+        // by the time the callback executes.
+        hardware.changeExternally(.mute(1)) { $0.muted = true }
+        await guardUnderTest.restore(sessionID: session)
+        XCTAssertEqual(hardware.writes, [true])
+        XCTAssertEqual(hardware.listenerCount, 0)
     }
 }
 

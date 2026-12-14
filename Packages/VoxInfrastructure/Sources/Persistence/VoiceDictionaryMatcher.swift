@@ -109,7 +109,8 @@ public struct VoiceDictionaryMatcher: Sendable {
     }
 
     private func ranges(for source: String, in text: String) -> [LocatedMatch] {
-        let fuzzy = isASCIIWordLike(source)
+        let key = normalized(source)
+        let fuzzy = isASCIIWordLike(key)
             ? fuzzyRanges(for: source, in: text)
             : safeGraphemeFuzzyRanges(for: source, in: text)
         return exactRanges(for: source, in: text) + fuzzy
@@ -118,7 +119,7 @@ public struct VoiceDictionaryMatcher: Sendable {
     private func exactRanges(for source: String, in text: String) -> [LocatedMatch] {
         let key = normalized(source)
         guard !key.isEmpty, source.count <= maximumSourceLength else { return [] }
-        if isASCIIWordLike(source) {
+        if isASCIIWordLike(key) {
             return asciiRanges(for: key, in: text, fuzzy: false)
         }
         return graphemeRanges(for: key, source: source, in: text, fuzzy: false)
@@ -127,7 +128,7 @@ public struct VoiceDictionaryMatcher: Sendable {
     private func fuzzyRanges(for source: String, in text: String) -> [LocatedMatch] {
         let key = normalized(source)
         guard !key.isEmpty, source.count <= maximumSourceLength else { return [] }
-        if isASCIIWordLike(source) {
+        if isASCIIWordLike(key) {
             return asciiRanges(for: key, in: text, fuzzy: true)
         }
         return graphemeRanges(for: key, source: source, in: text, fuzzy: true)
@@ -240,8 +241,7 @@ public struct VoiceDictionaryMatcher: Sendable {
     }
 
     private func isASCIIWordCharacter(_ character: Character) -> Bool {
-        character.unicodeScalars.allSatisfy { scalar in
-            (scalar.value >= 48 && scalar.value <= 57) || (scalar.value >= 65 && scalar.value <= 90) || (scalar.value >= 97 && scalar.value <= 122)
-        }
+        let folded = normalized(String(character))
+        return !folded.isEmpty && isASCIIWordLike(folded)
     }
 }

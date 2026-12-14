@@ -77,4 +77,12 @@ final class VoiceDictionaryMatcherTests: XCTestCase {
 
         XCTAssertEqual(result.map(\.replacement), ["one"])
     }
+
+    func testDiacriticLatinSourceEnforcesWholeWordBoundariesAfterNormalization() {
+        let entry = VoiceDictionaryEntry(source: "café", replacement: "coffee shop", occurrences: 2)
+
+        XCTAssertTrue(matcher.topMatches(in: "CAFETERIA", entries: [entry], limit: 4).isEmpty)
+        XCTAssertEqual(matcher.applying([entry], to: "CAFETERIA"), "CAFETERIA")
+        XCTAssertEqual(matcher.applying([entry], to: "Visit CAFE today"), "Visit coffee shop today")
+    }
 }
