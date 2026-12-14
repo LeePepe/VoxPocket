@@ -91,6 +91,15 @@ final class VoiceDictionaryMatcherTests: XCTestCase {
 
         XCTAssertTrue(matcher.topMatches(in: "XAI助手", entries: [entry], limit: 4).isEmpty)
         XCTAssertEqual(matcher.applying([entry], to: "XAI助手"), "XAI助手")
+        XCTAssertTrue(matcher.topMatches(in: "AI助手X", entries: [entry], limit: 4).isEmpty)
+        XCTAssertEqual(matcher.applying([entry], to: "AI助手X"), "AI助手X")
+        XCTAssertFalse(matcher.contains(source: "AI助手", in: "XAI助手", allowingBoundedFuzzy: true))
+        XCTAssertFalse(matcher.contains(source: "AI助手", in: "AI助手X", allowingBoundedFuzzy: true))
         XCTAssertEqual(matcher.applying([entry], to: "请用AI助手"), "请用智能助手")
+
+        let boundaryCutoffText = String(repeating: "。", count: 4_093) + "AI助手X"
+        XCTAssertFalse(matcher.contains(source: "AI助手", in: boundaryCutoffText, allowingBoundedFuzzy: true))
+        XCTAssertTrue(matcher.topMatches(in: boundaryCutoffText, entries: [entry], limit: 4).isEmpty)
+        XCTAssertEqual(matcher.applying([entry], to: boundaryCutoffText), boundaryCutoffText)
     }
 }

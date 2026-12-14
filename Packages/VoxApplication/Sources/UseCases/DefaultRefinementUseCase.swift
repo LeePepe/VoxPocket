@@ -178,6 +178,7 @@ extension DefaultRefinementUseCase: RefinementUseCase {
                 continuation.yield(.state(refiningState))
 
                 do {
+                    guard !Task.isCancelled else { continuation.finish(); return }
                     let innerStream = try await runner.refineStreaming(request)
                     for try await chunk in innerStream {
                         guard !Task.isCancelled else { break }

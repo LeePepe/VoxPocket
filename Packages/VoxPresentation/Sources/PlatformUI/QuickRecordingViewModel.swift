@@ -2,6 +2,7 @@ import VoxRefine
 import VoxKitBridge
 #if os(macOS)
 import Foundation
+import Synchronization
 import Combine
 import CoreModels
 import VoxLLM
@@ -94,7 +95,17 @@ public final class QuickRecordingViewModel: ObservableObject {
     private var releasePreparationError: Error?
     private var recognitionEnded = false
     private var releaseDeadlineJob: (any QuickRecordingDeadlineJob)?
+    private final class RevokedGenerationSet: Sendable {
+        private let lock = Mutex<Set<UInt64>>([])
+        func insert(_ generation: UInt64) { _ = lock.withLock { $0.insert(generation) } }
+        func contains(_ generation: UInt64) -> Bool { lock.withLock { $0.contains(generation) } }
+    }
     private var releaseOutputRevokedByCancellation = false
+    private let revokedGenerations = RevokedGenerationSet()
+
+    private func isGenerationRevoked(_ generation: UInt64) -> Bool {
+        releaseOutputRevokedByCancellation || revokedGenerations.contains(generation)
+    }
     private var releaseCompletionTask: Task<Void, Error>?
     private var sessionGeneration: UInt64 = 0
     private var muteSessionID = UUID()
@@ -299,6 +310,7 @@ public final class QuickRecordingViewModel: ObservableObject {
         releaseDeadlineExpired = false
         hasCompletedOutput = false
         hasDeliveredOutput = false
+        releaseOutputRevokedByCancellation = false
         pendingOutput = nil
         cancelReleaseCompletionTask()
         shouldStopAfterStart = false
@@ -496,14 +508,14 @@ public final class QuickRecordingViewModel: ObservableObject {
                 throw error
             }
             guard generation == sessionGeneration, !hasCompletedOutput, !releaseDeadlineExpired,
-                  !releaseOutputRevokedByCancellation, let finalResult else { return }
+                  !isGenerationRevoked(sessionGeneration), let finalResult else { return }
             try Task.checkCancellation()
             let captured = finalResult.capturedText ?? ""
             let raw = captured.isEmpty
                 ? await waitForCompletedTranscription(finalResultTask: finalResult.task, liveSnapshot: liveSnapshot)
                 : captured
             try Task.checkCancellation()
-            guard !hasCompletedOutput, !releaseDeadlineExpired, !releaseOutputRevokedByCancellation,
+            guard !hasCompletedOutput, !releaseDeadlineExpired, !isGenerationRevoked(sessionGeneration),
                   generation == sessionGeneration else { return }
             rawTranscription = raw
             notifyRecognitionEnded()
@@ -517,16 +529,17 @@ public final class QuickRecordingViewModel: ObservableObject {
                 await coordinator.stopStreaming()
                 try Task.checkCancellation()
                 guard generation == sessionGeneration, !releaseDeadlineExpired,
-                      !releaseOutputRevokedByCancellation else { return }
+                      !isGenerationRevoked(sessionGeneration) else { return }
                 await completeWithText(ensureSentenceTerminator(refinedText.isEmpty ? rawTranscription : refinedText), generation: generation)
             } else {
                 try await transcriptionUseCase.commitCurrentTranscription()
                 try Task.checkCancellation()
                 guard generation == sessionGeneration, !hasCompletedOutput, !releaseDeadlineExpired,
-                      !releaseOutputRevokedByCancellation else { return }
+                      !isGenerationRevoked(sessionGeneration) else { return }
                 performRefinement(generation: generation)
             }
-        } onCancel: {
+        } onCancel: { [revokedGenerations] in
+            revokedGenerations.insert(generation)
             Task { @MainActor [weak self] in
                 guard let self, self.sessionGeneration == generation, !self.hasDeliveredOutput else { return }
                 self.releaseOutputRevokedByCancellation = true
@@ -772,7 +785,7 @@ public final class QuickRecordingViewModel: ObservableObject {
             await finishWithoutResult(generation: generation)
             return
         }
-        guard generation == sessionGeneration, !hasCompletedOutput, !releaseOutputRevokedByCancellation, !Task.isCancelled else { return }
+        guard generation == sessionGeneration, !hasCompletedOutput, !isGenerationRevoked(sessionGeneration), !Task.isCancelled else { return }
         hasCompletedOutput = true
         pendingOutput = text
         completeCallCount += 1
@@ -787,10 +800,16 @@ public final class QuickRecordingViewModel: ObservableObject {
         if releaseCompletionTask == nil {
             await restoreMuteOnce(sessionID: sessionID)
         }
-        guard !isDiscardingRelease, !releaseOutputRevokedByCancellation, !Task.isCancelled,
+        guard !isDiscardingRelease, !isGenerationRevoked(sessionGeneration), !Task.isCancelled,
               generation == sessionGeneration, pendingOutput != nil else {
             pasteAllowed = false
             pendingOutput = nil
+            if !hasDeliveredOutput, generation == sessionGeneration {
+                cancelReleaseDeadline()
+                isProcessing = false
+                recorderStatus = .idle
+                onNoResult?()
+            }
             return
         }
         let copyReceipt = clipboardService.copyWithChangeCount(text)
@@ -804,8 +823,14 @@ public final class QuickRecordingViewModel: ObservableObject {
     }
 
     private func deliverPendingOutput() {
-        guard !isDiscardingRelease, !releaseOutputRevokedByCancellation, !Task.isCancelled, let text = pendingOutput else {
+        guard !isDiscardingRelease, !isGenerationRevoked(sessionGeneration), !Task.isCancelled, let text = pendingOutput else {
             pendingOutput = nil
+            if !hasDeliveredOutput {
+                cancelReleaseDeadline()
+                isProcessing = false
+                recorderStatus = .idle
+                onNoResult?()
+            }
             return
         }
         pendingOutput = nil
@@ -820,7 +845,7 @@ public final class QuickRecordingViewModel: ObservableObject {
         if requiresFocusedApplicationValidation {
             guard pasteAllowed,
                   !isDiscardingRelease,
-                  !releaseOutputRevokedByCancellation,
+                  !isGenerationRevoked(sessionGeneration),
                   !Task.isCancelled,
                   let frontmostApplication,
                   let target = observationTarget,
@@ -829,13 +854,13 @@ public final class QuickRecordingViewModel: ObservableObject {
                 return
             }
         } else {
-            guard pasteAllowed, !isDiscardingRelease, !releaseOutputRevokedByCancellation, !Task.isCancelled else { return }
+            guard pasteAllowed, !isDiscardingRelease, !isGenerationRevoked(sessionGeneration), !Task.isCancelled else { return }
         }
         do {
             let didPostPaste = try await clipboardService.simulatePaste(
                 expectedChangeCount: expectedChangeCount,
                 beforePost: { @MainActor [weak self] in
-                    guard let self, self.pasteAllowed, !self.isDiscardingRelease, !self.releaseOutputRevokedByCancellation else { return false }
+                    guard let self, self.pasteAllowed, !self.isDiscardingRelease, !self.isGenerationRevoked(self.sessionGeneration) else { return false }
                     guard self.requiresFocusedApplicationValidation else { return true }
                     guard let target = observationTarget,
                           self.frontmostApplication != nil,
@@ -846,21 +871,21 @@ public final class QuickRecordingViewModel: ObservableObject {
                           currentContext == target,
                           self.pasteAllowed,
                           !self.isDiscardingRelease,
-                          !self.releaseOutputRevokedByCancellation,
+                          !self.isGenerationRevoked(self.sessionGeneration),
                           self.accessibilityService?.focusedApplicationIdentity() == self.frontmostApplication else {
                         return false
                     }
                     return true
                 },
                 finalCheck: { @MainActor [weak self] in
-                    guard let self, self.pasteAllowed, !self.isDiscardingRelease, !self.releaseOutputRevokedByCancellation else { return false }
+                    guard let self, self.pasteAllowed, !self.isDiscardingRelease, !self.isGenerationRevoked(self.sessionGeneration) else { return false }
                     guard self.requiresFocusedApplicationValidation else { return true }
                     return observationTarget != nil
                         && self.frontmostApplication != nil
                         && self.accessibilityService?.focusedApplicationIdentity() == self.frontmostApplication
                 }
             )
-            guard !Task.isCancelled, !isDiscardingRelease, !releaseOutputRevokedByCancellation, pasteAllowed else { return }
+            guard !Task.isCancelled, !isDiscardingRelease, !isGenerationRevoked(sessionGeneration), pasteAllowed else { return }
             if didPostPaste, let observationTarget {
                 postPasteObservation?.start(pastedText: text, replacing: observationTarget)
             }
@@ -890,7 +915,8 @@ public final class QuickRecordingViewModel: ObservableObject {
     }
 
     private func releaseDeadlineReached(generation: UInt64) async {
-        guard generation == sessionGeneration, releaseDeadlineJob != nil, !releaseDeadlineExpired else { return }
+        guard generation == sessionGeneration, releaseDeadlineJob != nil, !releaseDeadlineExpired,
+              !isGenerationRevoked(generation) else { return }
         guard releaseCompletionTask?.isCancelled != true else { return }
         releaseDeadlineExpired = true
         if hasCompletedOutput {

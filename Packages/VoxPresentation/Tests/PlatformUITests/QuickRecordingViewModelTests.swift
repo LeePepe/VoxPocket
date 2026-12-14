@@ -1272,7 +1272,9 @@ final class QuickRecordingViewModelTests: XCTestCase {
             streamingCoordinator: coordinator
         )
         var saved: [String] = []
+        var noResultCount = 0
         viewModel.onComplete = { saved.append($0) }
+        viewModel.onNoResult = { noResultCount += 1 }
 
         await viewModel.startRecording()
         recording.recognizeApple("eligible")
@@ -1286,6 +1288,55 @@ final class QuickRecordingViewModelTests: XCTestCase {
 
         XCTAssertEqual(clipboard.postedPasteCount, 0)
         XCTAssertTrue(saved.isEmpty)
+        XCTAssertEqual(viewModel.recorderStatus, .idle)
+        XCTAssertGreaterThanOrEqual(noResultCount, 1)
+
+        // Session claim released; next recording succeeds cleanly.
+        clipboard.onBeforePostAsync = nil
+        await viewModel.startRecording()
+        XCTAssertEqual(viewModel.recorderStatus, .listening)
+        recording.recognizeApple("second")
+        transcription.sendLiveText("second")
+        transcription.sendFinalText("second")
+        await viewModel.stopRecording()
+        XCTAssertEqual(saved, ["second。"])
+    }
+
+    func testQueuedWatchdogDoesNotSaveAfterSuspendedPasteIsCancelled() async {
+        let pasteGate = AsyncTestGate()
+        let scheduler = FakeQuickRecordingDeadlineScheduler()
+        let recording = FakeRecordingUseCase()
+        let transcription = FakeTranscriptionUseCase()
+        let coordinator = FakeQuickStreamingCoordinator()
+        let clipboard = FakeClipboardService(beforePostHook: {})
+        clipboard.onBeforePostAsync = { await pasteGate.suspend() }
+        let viewModel = QuickRecordingViewModel(
+            recordingUseCase: recording,
+            transcriptionUseCase: transcription,
+            refinementUseCase: FakeRefinementUseCase(),
+            clipboardService: clipboard,
+            streamingCoordinator: coordinator,
+            deadlineScheduler: scheduler
+        )
+        var saved: [String] = []
+        viewModel.onComplete = { saved.append($0) }
+
+        await viewModel.startRecording()
+        recording.recognizeApple("eligible")
+        transcription.sendLiveText("cancel before deadline")
+        transcription.sendFinalText("cancel before deadline")
+        let stopTask = Task { await viewModel.stopRecording() }
+        await pasteGate.waitUntilEntered()
+        // Queue the deadline task onto MainActor first, then cancel stopTask synchronously before yielding.
+        scheduler.fire()
+        stopTask.cancel()
+        await pasteGate.waitUntilCancelled()
+        await stopTask.value
+        await Task.yield()
+
+        XCTAssertEqual(clipboard.postedPasteCount, 0)
+        XCTAssertTrue(saved.isEmpty)
+        XCTAssertEqual(viewModel.recorderStatus, .idle)
     }
 
     private func snapshot(

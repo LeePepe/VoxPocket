@@ -25,16 +25,15 @@ public struct VoiceDictionaryMatcher: Sendable {
         guard !source.isEmpty, !text.isEmpty else { return false }
         if !exactRanges(for: source, in: text).isEmpty { return true }
         guard allowingBoundedFuzzy else { return false }
-        return !fuzzyRanges(for: source, in: text).isEmpty
+        return !ranges(for: source, in: text).isEmpty
     }
 
     public func topMatches(in text: String, entries: [VoiceDictionaryEntry], limit: Int) -> [VoiceDictionaryEntry] {
         guard limit > 0 else { return [] }
-        let boundedText = String(text.prefix(maximumTextGraphemes))
         let winners = Dictionary(grouping: entries.filter { $0.occurrences >= 2 }, by: { normalized($0.source) })
             .compactMap { _, group in group.max(by: preferredEntry) }
         return winners.compactMap { entry in
-            bestMatch(of: entry.source, in: boundedText).map { Match(entry: entry, quality: $0.quality) }
+            bestMatch(of: entry.source, in: text).map { Match(entry: entry, quality: $0.quality) }
         }
         .sorted(by: preferredMatch)
         .prefix(min(limit, 12))
@@ -142,8 +141,18 @@ public struct VoiceDictionaryMatcher: Sendable {
               source.unicodeScalars.contains(where: isCJKScalar) else { return [] }
         let keyLeadingASCII = leadingASCIIWord(in: key)
         let keyTrailingASCII = trailingASCIIWord(in: key)
+        let rejectedExactRanges = graphemeRanges(
+            for: key,
+            source: source,
+            in: text,
+            fuzzy: false,
+            lookaheadGraphemes: Array(key).count + 1
+        )
+            .filter { hasAdjacentASCIIWordCharacter(around: $0.range, in: text) }
+            .map(\.range)
         return graphemeRanges(for: key, source: source, in: text, fuzzy: true).filter { match in
             guard !hasAdjacentASCIIWordCharacter(around: match.range, in: text) else { return false }
+            guard !rejectedExactRanges.contains(where: { $0.overlaps(match.range) }) else { return false }
             let candidate = normalized(String(text[match.range]))
             return leadingASCIIWord(in: candidate) == keyLeadingASCII
                 && trailingASCIIWord(in: candidate) == keyTrailingASCII
@@ -168,11 +177,12 @@ public struct VoiceDictionaryMatcher: Sendable {
     }
 
     private func asciiRanges(for key: String, in text: String, fuzzy: Bool) -> [LocatedMatch] {
+        let scanLimit = text.index(text.startIndex, offsetBy: maximumTextGraphemes, limitedBy: text.endIndex) ?? text.endIndex
         var result: [LocatedMatch] = []
         var index = text.startIndex
-        while index < text.endIndex {
-            while index < text.endIndex && !isASCIIWordCharacter(text[index]) { index = text.index(after: index) }
-            guard index < text.endIndex else { break }
+        while index < scanLimit {
+            while index < scanLimit && !isASCIIWordCharacter(text[index]) { index = text.index(after: index) }
+            guard index < scanLimit else { break }
             let start = index
             while index < text.endIndex && isASCIIWordCharacter(text[index]) { index = text.index(after: index) }
             let range = start..<index
@@ -183,12 +193,19 @@ public struct VoiceDictionaryMatcher: Sendable {
         return result
     }
 
-    private func graphemeRanges(for key: String, source: String, in text: String, fuzzy: Bool) -> [LocatedMatch] {
-        let graphemes = Array(text.prefix(maximumTextGraphemes))
+    private func graphemeRanges(
+        for key: String,
+        source: String,
+        in text: String,
+        fuzzy: Bool,
+        lookaheadGraphemes: Int = 0
+    ) -> [LocatedMatch] {
+        let graphemes = Array(text.prefix(maximumTextGraphemes + lookaheadGraphemes))
+        let startLimit = min(maximumTextGraphemes, graphemes.count)
         let sourceCount = Array(normalized(source)).count
-        guard sourceCount > (fuzzy ? 2 : 0), !graphemes.isEmpty else { return [] }
+        guard sourceCount > (fuzzy ? 2 : 0), startLimit > 0 else { return [] }
         var result: [LocatedMatch] = []
-        for start in graphemes.indices {
+        for start in 0..<startLimit {
             let minimumLength = max(1, sourceCount - 1)
             let maximumLength = min(graphemes.count - start, sourceCount + 1)
             guard minimumLength <= maximumLength else { continue }
