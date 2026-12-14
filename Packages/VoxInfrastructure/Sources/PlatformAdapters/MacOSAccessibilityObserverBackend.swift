@@ -1,42 +1,61 @@
 #if os(macOS)
 import ApplicationServices
 import Foundation
+import Synchronization
 
 public final class MacOSAccessibilityObserverBackend: AccessibilityObserverBackend, Sendable {
     public static let shared = MacOSAccessibilityObserverBackend()
+    private let queue = DispatchQueue(label: "VoxPocket.MacOSAccessibilityObserverBackend", qos: .utility)
     private init() {}
 
-    @MainActor
     public func start(for target: FocusedContextSnapshot, onEvent: @escaping @Sendable () -> Void) -> any AccessibilityObserverToken {
         guard let pid = target.application.processID, let element = target.elementIdentity?.element else {
-            return Registration()
+            return Registration(queue: queue)
         }
-        var observer: AXObserver?
-        guard AXObserverCreate(pid, { _, _, _, refcon in
-            guard let refcon else { return }
-            Unmanaged<Callback>.fromOpaque(refcon).takeUnretainedValue().invoke()
-        }, &observer) == .success, let observer else { return Registration() }
+        let registration = Registration(queue: queue)
+        let box = ElementBox(element: element)
+        queue.async { [registration] in
+            guard !registration.isCancelled else { return }
+            var observer: AXObserver?
+            guard AXObserverCreate(pid, { _, _, _, refcon in
+                guard let refcon else { return }
+                Unmanaged<Callback>.fromOpaque(refcon).takeUnretainedValue().invoke()
+            }, &observer) == .success, let observer else { return }
 
-        let callback = Callback(onEvent)
-        let refcon = Unmanaged.passUnretained(callback).toOpaque()
-        let application = AXUIElementCreateApplication(pid)
-        let notifications: [(AXUIElement, String)] = [
-            (element, kAXValueChangedNotification),
-            (element, kAXSelectedTextChangedNotification),
-            (application, kAXFocusedUIElementChangedNotification)
-        ]
-        let registered = notifications.filter {
-            AXObserverAddNotification(observer, $0.0, $0.1 as CFString, refcon) == .success
-        }
-        let source = AXObserverGetRunLoopSource(observer)
-        CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
-        return Registration {
-            CFRunLoopRemoveSource(CFRunLoopGetMain(), source, .commonModes)
-            for (element, notification) in registered {
-                AXObserverRemoveNotification(observer, element, notification as CFString)
+            let callback = Callback(onEvent)
+            let refcon = Unmanaged.passUnretained(callback).toOpaque()
+            let application = AXUIElementCreateApplication(pid)
+            let notifications: [(AXUIElement, String)] = [
+                (box.element, kAXValueChangedNotification),
+                (box.element, kAXSelectedTextChangedNotification),
+                (application, kAXFocusedUIElementChangedNotification)
+            ]
+            let registered = notifications.filter {
+                AXObserverAddNotification(observer, $0.0, $0.1 as CFString, refcon) == .success
             }
-            withExtendedLifetime(callback) {}
+            let source = AXObserverGetRunLoopSource(observer)
+            CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
+            let teardown = TeardownBox {
+                CFRunLoopRemoveSource(CFRunLoopGetMain(), source, .commonModes)
+                for (element, notification) in registered {
+                    AXObserverRemoveNotification(observer, element, notification as CFString)
+                }
+                withExtendedLifetime(callback) {}
+            }
+            if !registration.install(teardown) {
+                teardown.run()
+            }
         }
+        return registration
+    }
+
+    private struct ElementBox: @unchecked Sendable {
+        let element: AXUIElement
+    }
+
+    private final class TeardownBox: @unchecked Sendable {
+        let run: () -> Void
+        init(_ run: @escaping () -> Void) { self.run = run }
     }
 
     private final class Callback: Sendable {
@@ -44,13 +63,35 @@ public final class MacOSAccessibilityObserverBackend: AccessibilityObserverBacke
         init(_ invoke: @escaping @Sendable () -> Void) { self.invoke = invoke }
     }
 
-    @MainActor
-    private final class Registration: AccessibilityObserverToken {
-        private var cleanup: (() -> Void)?
-        init(_ cleanup: (() -> Void)? = nil) { self.cleanup = cleanup }
+    private final class Registration: AccessibilityObserverToken, Sendable {
+        private struct State {
+            var cancelled = false
+            var teardown: TeardownBox?
+        }
+        private let queue: DispatchQueue
+        private let state = Mutex(State())
+
+        init(queue: DispatchQueue) { self.queue = queue }
+
+        var isCancelled: Bool { state.withLock { $0.cancelled } }
+
+        func install(_ teardown: TeardownBox) -> Bool {
+            state.withLock { current in
+                guard !current.cancelled else { return false }
+                current.teardown = teardown
+                return true
+            }
+        }
+
         func cancel() {
-            cleanup?()
-            cleanup = nil
+            let teardown = state.withLock { current -> TeardownBox? in
+                current.cancelled = true
+                defer { current.teardown = nil }
+                return current.teardown
+            }
+            if let teardown {
+                queue.async { teardown.run() }
+            }
         }
     }
 }

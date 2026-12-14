@@ -56,11 +56,11 @@ public enum AccessibilityPermissionStatus: Sendable {
 
 #if os(macOS)
 public protocol AccessibilityObserverToken: Sendable {
-    @MainActor func cancel()
+    func cancel()
 }
 
 public protocol AccessibilityObserverBackend: Sendable {
-    @MainActor func start(for target: FocusedContextSnapshot, onEvent: @escaping @Sendable () -> Void) -> any AccessibilityObserverToken
+    func start(for target: FocusedContextSnapshot, onEvent: @escaping @Sendable () -> Void) -> any AccessibilityObserverToken
 }
 
 public protocol AccessibilityObservationScheduler: Sendable {

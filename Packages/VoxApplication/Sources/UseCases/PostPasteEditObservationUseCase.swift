@@ -10,6 +10,9 @@ public protocol PostPasteEditObservationUseCase: AnyObject {
 @MainActor
 public final class DefaultPostPasteEditObservationUseCase: PostPasteEditObservationUseCase {
     public static let observationDuration: Duration = .seconds(15)
+    public static let replacementSettleDuration: Duration = .milliseconds(750)
+
+    enum Event: Sendable { case axEvent, settled(UInt64) }
     private let accessibility: any AccessibilityService
     private let backend: any AccessibilityObserverBackend
     private let scheduler: any AccessibilityObservationScheduler
@@ -34,30 +37,51 @@ public final class DefaultPostPasteEditObservationUseCase: PostPasteEditObservat
               !pastedText.isEmpty, pastedText.utf16.count <= 1_200,
               selection.location <= Int.max - pastedText.utf16.count else { return }
         let span = NSRange(location: selection.location, length: pastedText.utf16.count)
-        let events = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
-        let token = backend.start(for: target) { events.continuation.yield(()) }
+        let events = AsyncStream<Event>.makeStream()
+        let token = backend.start(for: target) { events.continuation.yield(.axEvent) }
         let timeout = Task { [scheduler] in
             defer { events.continuation.finish() }
             try await scheduler.sleep(for: Self.observationDuration)
         }
-        observation = Task { [accessibility, dictionary] in
+        observation = Task { [accessibility, dictionary, scheduler] in
+            var settleTask: Task<Void, Error>?
             defer {
+                settleTask?.cancel()
                 timeout.cancel()
                 token.cancel()
                 events.continuation.finish()
             }
             guard await dictionary.isLearningEnabled(), !Task.isCancelled else { return }
             var selected: FocusedContextSnapshot?
-            for await _ in events.stream {
-                guard !Task.isCancelled, let current = await accessibility.focusedContextSnapshot(matching: target),
+            var pendingCandidate: (source: String, replacement: String)?
+            var settleGeneration: UInt64 = 0
+            for await event in events.stream {
+                guard !Task.isCancelled else { return }
+                if case let .settled(generation) = event {
+                    guard generation == settleGeneration, let pendingCandidate else { continue }
+                    _ = await dictionary.recordCorrection(source: pendingCandidate.source, replacement: pendingCandidate.replacement)
+                    return
+                }
+                guard let current = await accessibility.focusedContextSnapshot(matching: target),
                       !Task.isCancelled, current.application == target.application,
                       current.elementIdentity == target.elementIdentity,
                       current.elementIdentifier == target.elementIdentifier else { return }
-                if let selected, let correction = Self.replacement(from: selected, to: current, original: pastedText, span: span) {
-                    _ = await dictionary.recordCorrection(source: correction.source, replacement: correction.replacement)
-                    return
+                settleTask?.cancel()
+                if !current.selected.isEmpty {
+                    selected = current
+                    pendingCandidate = nil
+                } else if let selected, let correction = Self.replacement(from: selected, to: current, original: pastedText, span: span) {
+                    pendingCandidate = correction
+                    settleGeneration += 1
+                    settleTask = Task { [generation = settleGeneration] in
+                        try await scheduler.sleep(for: Self.replacementSettleDuration)
+                        try Task.checkCancellation()
+                        events.continuation.yield(.settled(generation))
+                    }
+                } else {
+                    pendingCandidate = nil
+                    selected = nil
                 }
-                selected = current.selected.isEmpty ? nil : current
             }
         }
     }

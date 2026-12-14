@@ -19,9 +19,9 @@ struct FocusedContextSnapshotReader {
     private static let prefixCharacterLimit = 200
     private static let suffixCharacterLimit = 100
 
-    static func classify(role: String?, subrole: String?) -> Classification {
-        guard let role, let subrole else { return .unreadable }
-        if [role, subrole].contains(where: isSensitiveRole) { return .secure }
+    static func classify(role: String?, subrole: String?, subroleReadFailed: Bool = false) -> Classification {
+        guard let role, !subroleReadFailed else { return .unreadable }
+        if isSensitiveRole(role) || (subrole.map(isSensitiveRole) == true) { return .secure }
 
         let textRoles = [
             "AXTextField",

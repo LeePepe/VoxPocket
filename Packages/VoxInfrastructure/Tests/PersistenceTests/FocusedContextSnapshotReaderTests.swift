@@ -5,7 +5,9 @@ import XCTest
 final class FocusedContextSnapshotReaderTests: XCTestCase {
     func testSecureAndPasswordClassificationsRejectBeforeReadingText() {
         XCTAssertEqual(FocusedContextSnapshotReader.classify(role: nil, subrole: "AXPasswordField"), .unreadable)
-        XCTAssertEqual(FocusedContextSnapshotReader.classify(role: "AXTextField", subrole: nil), .unreadable)
+        XCTAssertEqual(FocusedContextSnapshotReader.classify(role: "AXTextField", subrole: nil, subroleReadFailed: true), .unreadable)
+        XCTAssertEqual(FocusedContextSnapshotReader.classify(role: "AXTextField", subrole: nil, subroleReadFailed: false), .textInput)
+        XCTAssertEqual(FocusedContextSnapshotReader.classify(role: "AXSecureTextField", subrole: nil), .secure)
         XCTAssertEqual(
             FocusedContextSnapshotReader.classify(role: "AXTextField", subrole: "AXSecureTextField"),
             .secure

@@ -1,5 +1,6 @@
 #if os(macOS)
 import XCTest
+import Synchronization
 import PlatformAdapters
 import Persistence
 import Preferences
@@ -13,12 +14,34 @@ final class PostPasteEditObservationUseCaseTests: XCTestCase {
                 let token = fixture.start()
                 await fixture.emit(snapshot(prefix: "😀", selected: "alpha", location: 2, length: 5), through: token)
                 await fixture.emit(snapshot(prefix: "😀beta", location: 6), through: token)
+                let settleWait = await fixture.nextSettleWait()
+                settleWait?.gate.finish()
                 await token.waitForCancellation()
                 let entries = await fixture.store.entries()
                 XCTAssertEqual(entries.map(\.occurrences), [occurrence])
                 let matches = await fixture.dictionary.topMatches(in: "alpha")
                 XCTAssertEqual(matches.map(\.replacement), occurrence == 2 ? ["beta"] : [])
             }
+        }
+    }
+
+    func testMultiKeystrokeReplacementWaitsToSettleBeforeRecording() async throws {
+        try await withFixture { fixture in
+            let token = fixture.start()
+            await fixture.emit(snapshot(prefix: "😀", selected: "alpha", location: 2, length: 5), through: token)
+            for replacement in ["b", "be", "bet", "beta"] {
+                await fixture.emit(snapshot(prefix: "😀\(replacement)", location: 2 + replacement.utf16.count), through: token)
+                let settleWait = await fixture.nextSettleWait()
+                let entries = await fixture.store.entries()
+                XCTAssertTrue(entries.isEmpty)
+                if replacement == "beta" { settleWait?.gate.finish() }
+            }
+            await token.waitForCancellation()
+            let entries = await fixture.store.entries()
+            XCTAssertEqual(entries.count, 1)
+            XCTAssertEqual(entries.map(\.source), ["alpha"])
+            XCTAssertEqual(entries.map(\.replacement), ["beta"])
+            XCTAssertEqual(entries.map(\.occurrences), [1])
         }
     }
 
@@ -115,6 +138,13 @@ private final class Fixture {
         _ = await reads.next()
     }
 
+    func nextSettleWait() async -> ManualScheduler.Wait? {
+        var waits = scheduler.settleWaits.stream.makeAsyncIterator()
+        let wait = await waits.next()
+        XCTAssertEqual(wait?.duration, .milliseconds(750))
+        return wait
+    }
+
     func expire(_ token: FakeToken) async {
         var waits = scheduler.waits.stream.makeAsyncIterator()
         let wait = await waits.next()
@@ -142,25 +172,25 @@ private actor FakeAccessibility: AccessibilityService {
     }
 }
 
-@MainActor
 private final class FakeBackend: AccessibilityObserverBackend {
-    private(set) var tokens: [FakeToken] = []
+    private let storedTokens = Mutex<[FakeToken]>([])
+    var tokens: [FakeToken] { storedTokens.withLock { $0 } }
     func start(for target: FocusedContextSnapshot, onEvent: @escaping @Sendable () -> Void) -> any AccessibilityObserverToken {
         let token = FakeToken(onEvent: onEvent)
-        tokens.append(token)
+        storedTokens.withLock { $0.append(token) }
         return token
     }
 }
 
-@MainActor
 private final class FakeToken: AccessibilityObserverToken {
     let onEvent: @Sendable () -> Void
     private let cancellations = AsyncStream<Void>.makeStream()
-    private(set) var isCancelled = false
+    private let cancelled = Mutex(false)
+    var isCancelled: Bool { cancelled.withLock { $0 } }
 
     init(onEvent: @escaping @Sendable () -> Void) { self.onEvent = onEvent }
     func cancel() {
-        isCancelled = true
+        cancelled.withLock { $0 = true }
         cancellations.continuation.finish()
     }
     func waitForCancellation() async {
@@ -174,10 +204,12 @@ private struct ManualScheduler: AccessibilityObservationScheduler {
         let gate: AsyncStream<Void>.Continuation
     }
     let waits = AsyncStream<Wait>.makeStream()
+    let settleWaits = AsyncStream<Wait>.makeStream()
 
     func sleep(for duration: Duration) async throws {
         let deadline = AsyncStream<Void>.makeStream()
-        waits.continuation.yield(Wait(duration: duration, gate: deadline.continuation))
+        let stream = duration == .seconds(15) ? waits : settleWaits
+        stream.continuation.yield(Wait(duration: duration, gate: deadline.continuation))
         var iterator = deadline.stream.makeAsyncIterator()
         _ = await iterator.next()
         try Task.checkCancellation()

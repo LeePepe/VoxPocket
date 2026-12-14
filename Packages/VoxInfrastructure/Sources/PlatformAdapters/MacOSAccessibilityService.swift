@@ -208,10 +208,16 @@ public final class MacOSAccessibilityService: AccessibilityService, @unchecked S
         var role: AnyObject?
         var subrole: AnyObject?
         let roleStatus = AXUIElementCopyAttributeValue(element, kAXRoleAttribute as CFString, &role)
+        guard roleStatus == .success, let roleValue = role as? String else { return .unreadable }
         let subroleStatus = AXUIElementCopyAttributeValue(element, kAXSubroleAttribute as CFString, &subrole)
-        let roleValue = roleStatus == .success ? role as? String : nil
-        let subroleValue = subroleStatus == .success ? subrole as? String : nil
-        return FocusedContextSnapshotReader.classify(role: roleValue, subrole: subroleValue)
+        switch subroleStatus {
+        case .success:
+            return FocusedContextSnapshotReader.classify(role: roleValue, subrole: subrole as? String, subroleReadFailed: false)
+        case .noValue, .attributeUnsupported:
+            return FocusedContextSnapshotReader.classify(role: roleValue, subrole: nil, subroleReadFailed: false)
+        default:
+            return .unreadable
+        }
     }
 
     private func copyElementIdentifier(_ element: AXUIElement) -> String? {

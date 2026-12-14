@@ -46,15 +46,16 @@ public final class SystemAudioMuteGuard: SystemAudioMuteGuarding {
         let deviceID: AudioDeviceID
         let initialMuted: Bool
         var listeners: [UUID] = []
-        var externalChangeDetected = false
+        var deviceMuteExternallyChanged = false
+        var outputRouteChanged = false
 
         func restore(using hardware: any SystemAudioHardwareAdapter) {
             defer { listeners.forEach { hardware.removeListener($0) } }
-            guard !initialMuted, !externalChangeDetected, hardware.defaultOutputDevice() == deviceID else { return }
+            guard !initialMuted, !deviceMuteExternallyChanged else { return }
             let currentMute = hardware.muteState(deviceID)
             if SystemAudioMuteRestorePolicy.shouldRestore(
                 wasMuted: initialMuted, currentMute: currentMute,
-                userChangedMute: externalChangeDetected, deviceAvailable: currentMute != nil
+                userChangedMute: deviceMuteExternallyChanged, deviceAvailable: currentMute != nil
             ) {
                 _ = hardware.setMute(deviceID, muted: false)
             }
@@ -126,14 +127,16 @@ public final class SystemAudioMuteGuard: SystemAudioMuteGuarding {
 
     private func observeChange(_ property: SystemAudioProperty, observationID: UUID) {
         lease.withLock { current in
-            guard let active = current, active.observationID == observationID, !active.externalChangeDetected else { return }
+            guard let active = current, active.observationID == observationID else { return }
             switch property {
             case .mute(let device):
-                guard device == active.deviceID, hardware.muteState(device) != true else { return }
+                guard !active.deviceMuteExternallyChanged,
+                      device == active.deviceID,
+                      hardware.muteState(device) != true else { return }
+                current?.deviceMuteExternallyChanged = true
             case .defaultOutput:
-                break
+                current?.outputRouteChanged = true
             }
-            current?.externalChangeDetected = true
         }
     }
 

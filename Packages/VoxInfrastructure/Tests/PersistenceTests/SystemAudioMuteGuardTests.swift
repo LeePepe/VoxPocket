@@ -40,15 +40,15 @@ final class SystemAudioMuteGuardTests: XCTestCase {
         XCTAssertEqual(hardware.listenerCount, 0)
     }
 
-    func testDefaultOutputSwitchLatchesEvenAfterSwitchingBack() async {
+    func testDefaultOutputSwitchStillRestoresLeasedDeviceWhenItsMuteWasUntouched() async {
         let hardware = FakeSystemAudioHardware()
         let guardUnderTest = SystemAudioMuteGuard(hardware: hardware)
         let session = UUID()
         await guardUnderTest.muteAfterCueCompletion(sessionID: session)
         hardware.changeExternally(.defaultOutput) { $0.device = 2 }
-        hardware.changeExternally(.defaultOutput) { $0.device = 1 }
         await guardUnderTest.restore(sessionID: session)
-        XCTAssertEqual(hardware.writes, [true])
+        XCTAssertEqual(hardware.writes, [true, false])
+        XCTAssertEqual(hardware.muteState(1), false)
         XCTAssertEqual(hardware.listenerCount, 0)
     }
 

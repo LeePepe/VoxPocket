@@ -959,6 +959,44 @@ final class QuickRecordingViewModelTests: XCTestCase {
         try await assertPostPasteCorrection(source: "alpha", releaseViewModel: true)
     }
 
+    func testCancellingStopRecordingPropagatesCancellationToReleaseShutdownAndRevokesOutput() async {
+        let events = TestEventRecorder()
+        let recording = FakeRecordingUseCase(events: events)
+        let releaseGate = AsyncTestGate()
+        recording.onReleaseComplete = { await releaseGate.suspend() }
+        let transcription = FakeTranscriptionUseCase(events: events)
+        let clipboard = FakeClipboardService(events: events)
+        let muteGuard = FakeMuteGuard(events: events)
+        let deadlineScheduler = FakeQuickRecordingDeadlineScheduler(events: events)
+        let viewModel = QuickRecordingViewModel(
+            recordingUseCase: recording,
+            transcriptionUseCase: transcription,
+            refinementUseCase: FakeRefinementUseCase(streamedChunks: ["refined"]),
+            clipboardService: clipboard,
+            muteGuard: muteGuard,
+            deadlineScheduler: deadlineScheduler
+        )
+        var delivered = 0
+        viewModel.onComplete = { _ in delivered += 1 }
+
+        await viewModel.startRecording()
+        recording.recognizeApple("eligible")
+        let stopTask = Task { await viewModel.stopRecording() }
+        await releaseGate.waitUntilEntered()
+        stopTask.cancel()
+        await releaseGate.waitUntilCancelled()
+        await stopTask.value
+
+        deadlineScheduler.fire()
+        await Task.yield()
+
+        XCTAssertEqual(delivered, 0)
+        XCTAssertNil(clipboard.copiedText)
+        XCTAssertEqual(clipboard.postedPasteCount, 0)
+        XCTAssertEqual(events.values.filter { $0 == "restore" }.count, 1)
+        XCTAssertEqual(viewModel.recorderStatus, .idle)
+    }
+
     private func assertPostPasteCorrection(
         source: String, checkOutsideSpan: Bool = false, releaseViewModel: Bool = false
     ) async throws {
@@ -1523,23 +1561,39 @@ final class FakeClipboardService: ClipboardService, @unchecked Sendable {
     }
 }
 
-@MainActor
-private final class FakePostPasteObserverBackend: AccessibilityObserverBackend, AccessibilityObserverToken {
-    private var onEvent: (@Sendable () -> Void)?
-    private(set) var started = false
-    var onCancel: (() -> Void)?
+private final class FakePostPasteObserverBackend: AccessibilityObserverBackend, AccessibilityObserverToken, Sendable {
+    private struct State {
+        var onEvent: (@Sendable () -> Void)?
+        var started = false
+        var onCancel: (@Sendable () -> Void)?
+    }
+    private let state = Mutex(State())
+
+    var started: Bool { state.withLock { $0.started } }
+    var onCancel: (@Sendable () -> Void)? {
+        get { state.withLock { $0.onCancel } }
+        set { state.withLock { $0.onCancel = newValue } }
+    }
 
     func start(for target: FocusedContextSnapshot, onEvent: @escaping @Sendable () -> Void) -> any AccessibilityObserverToken {
-        started = true
-        self.onEvent = onEvent
+        state.withLock {
+            $0.started = true
+            $0.onEvent = onEvent
+        }
         return self
     }
 
-    func emit() { onEvent?() }
+    func emit() {
+        let callback = state.withLock { $0.onEvent }
+        callback?()
+    }
 
     func cancel() {
-        onEvent = nil
-        onCancel?()
+        let callback = state.withLock { current -> (@Sendable () -> Void)? in
+            current.onEvent = nil
+            return current.onCancel
+        }
+        callback?()
     }
 }
 
@@ -1548,6 +1602,7 @@ private final class ManualPostPasteScheduler: AccessibilityObservationScheduler 
     let duration = Mutex<Duration?>(nil)
 
     func sleep(for duration: Duration) async throws {
+        guard duration >= .seconds(15) else { return }
         self.duration.withLock { $0 = duration }
         await gate.suspend()
     }

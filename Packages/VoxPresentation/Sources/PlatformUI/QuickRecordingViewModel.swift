@@ -94,6 +94,7 @@ public final class QuickRecordingViewModel: ObservableObject {
     private var releasePreparationError: Error?
     private var recognitionEnded = false
     private var releaseDeadlineJob: (any QuickRecordingDeadlineJob)?
+    private var releaseOutputRevokedByCancellation = false
     private var releaseCompletionTask: Task<Void, Error>?
     private var sessionGeneration: UInt64 = 0
     private var muteSessionID = UUID()
@@ -440,12 +441,23 @@ public final class QuickRecordingViewModel: ObservableObject {
                 try await discardEmptyRecording(snapshot, sessionID: sessionID)
             }
         } catch {
-            if !hasCompletedOutput {
+            let cancelled = Task.isCancelled || releaseOutputRevokedByCancellation
+            if !hasCompletedOutput || releaseOutputRevokedByCancellation {
+                releaseOutputRevokedByCancellation = false
+                if cancelled {
+                    hasCompletedOutput = true
+                    pasteAllowed = false
+                    pendingOutput = nil
+                }
                 notifyRecognitionEnded()
                 cancelPendingProcessing()
                 await muteGuard?.restore(sessionID: sessionID)
-                errorMessage = "录音处理失败，请重试。"
-                recorderStatus = .error
+                if cancelled {
+                    recorderStatus = .idle
+                } else {
+                    errorMessage = "录音处理失败，请重试。"
+                    recorderStatus = .error
+                }
                 isProcessing = false
             }
         }
@@ -471,6 +483,7 @@ public final class QuickRecordingViewModel: ObservableObject {
         do {
             try await completeQuickRecordingRelease(snapshot, using: control)
         } catch {
+            if releaseOutputRevokedByCancellation || Task.isCancelled { throw error }
             if releaseDeadlineExpired || hasCompletedOutput { return }
             throw error
         }
@@ -826,6 +839,7 @@ public final class QuickRecordingViewModel: ObservableObject {
 
     private func releaseDeadlineReached(generation: UInt64) async {
         guard generation == sessionGeneration, releaseDeadlineJob != nil, !releaseDeadlineExpired else { return }
+        guard releaseCompletionTask?.isCancelled != true else { return }
         releaseDeadlineExpired = true
         if hasCompletedOutput {
             pasteAllowed = false
@@ -866,7 +880,22 @@ public final class QuickRecordingViewModel: ObservableObject {
         let task = Task { try await control.completeQuickRecordingRelease(snapshot) }
         releaseCompletionTask = task
         defer { releaseCompletionTask = nil }
-        try await task.value
+        let generation = sessionGeneration
+        try await withTaskCancellationHandler {
+            try await task.value
+            try Task.checkCancellation()
+        } onCancel: {
+            task.cancel()
+            Task { @MainActor [weak self] in
+                guard let self, self.sessionGeneration == generation,
+                      self.releaseCompletionTask != nil, !self.hasCompletedOutput else { return }
+                self.releaseOutputRevokedByCancellation = true
+                self.hasCompletedOutput = true
+                self.pasteAllowed = false
+                self.pendingOutput = nil
+                self.cancelReleaseDeadline()
+            }
+        }
     }
 
     private func cancelReleaseCompletionTask() {
