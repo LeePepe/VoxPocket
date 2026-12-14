@@ -507,9 +507,9 @@ public final class QuickRecordingViewModel: ObservableObject {
                 if releaseDeadlineExpired || hasCompletedOutput { return }
                 throw error
             }
+            try Task.checkCancellation()
             guard generation == sessionGeneration, !hasCompletedOutput, !releaseDeadlineExpired,
                   !isGenerationRevoked(sessionGeneration), let finalResult else { return }
-            try Task.checkCancellation()
             let captured = finalResult.capturedText ?? ""
             let raw = captured.isEmpty
                 ? await waitForCompletedTranscription(finalResultTask: finalResult.task, liveSnapshot: liveSnapshot)

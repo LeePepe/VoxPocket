@@ -178,13 +178,30 @@ public struct VoiceDictionaryMatcher: Sendable {
 
     private func asciiRanges(for key: String, in text: String, fuzzy: Bool) -> [LocatedMatch] {
         let scanLimit = text.index(text.startIndex, offsetBy: maximumTextGraphemes, limitedBy: text.endIndex) ?? text.endIndex
+        let maximumTokenCharacters = Array(key).count + 3
         var result: [LocatedMatch] = []
         var index = text.startIndex
         while index < scanLimit {
             while index < scanLimit && !isASCIIWordCharacter(text[index]) { index = text.index(after: index) }
             guard index < scanLimit else { break }
             let start = index
-            while index < text.endIndex && isASCIIWordCharacter(text[index]) { index = text.index(after: index) }
+            var count = 0
+            var oversized = false
+            while index < text.endIndex && isASCIIWordCharacter(text[index]) {
+                index = text.index(after: index)
+                count += 1
+                if count > maximumTokenCharacters {
+                    oversized = true
+                    while index < scanLimit && isASCIIWordCharacter(text[index]) {
+                        index = text.index(after: index)
+                    }
+                    break
+                }
+            }
+            if oversized {
+                if index >= scanLimit { break }
+                continue
+            }
             let range = start..<index
             let token = normalized(String(text[range]))
             guard let distance = boundedDistance(key, token), (fuzzy ? distance > 0 : distance == 0) else { continue }

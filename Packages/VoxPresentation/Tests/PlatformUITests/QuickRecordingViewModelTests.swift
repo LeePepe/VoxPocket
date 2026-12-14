@@ -1339,6 +1339,58 @@ final class QuickRecordingViewModelTests: XCTestCase {
         XCTAssertEqual(viewModel.recorderStatus, .idle)
     }
 
+    func testCancellingDuringMuteRestoreResetsToIdleAndAllowsNextRecording() async {
+        final class GatedMuteGuard: SystemAudioMuteGuarding, @unchecked Sendable {
+            let restoreGate = AsyncTestGate()
+            var gateFirstRestore = true
+            func muteAfterCueCompletion(sessionID: UUID) async {}
+            func restore(sessionID: UUID) async {
+                if gateFirstRestore {
+                    gateFirstRestore = false
+                    await restoreGate.suspend()
+                }
+            }
+            func restoreSynchronously() {}
+            func restoreAll() async {}
+            func shutdown() async {}
+        }
+        let muteGuard = GatedMuteGuard()
+        let recording = FakeRecordingUseCase()
+        let transcription = FakeTranscriptionUseCase()
+        let clipboard = FakeClipboardService()
+        let viewModel = QuickRecordingViewModel(
+            recordingUseCase: recording,
+            transcriptionUseCase: transcription,
+            refinementUseCase: FakeRefinementUseCase(),
+            clipboardService: clipboard,
+            streamingCoordinator: FakeQuickStreamingCoordinator(),
+            muteGuard: muteGuard
+        )
+        var saved: [String] = []
+        viewModel.onComplete = { saved.append($0) }
+
+        await viewModel.startRecording()
+        recording.recognizeApple("eligible")
+        transcription.sendLiveText("muted")
+        transcription.sendFinalText("muted")
+        let stopTask = Task { await viewModel.stopRecording() }
+        await muteGuard.restoreGate.waitUntilEntered()
+        stopTask.cancel()
+        await muteGuard.restoreGate.waitUntilCancelled()
+        await stopTask.value
+
+        XCTAssertTrue(saved.isEmpty)
+        XCTAssertEqual(viewModel.recorderStatus, .idle)
+
+        await viewModel.startRecording()
+        XCTAssertEqual(viewModel.recorderStatus, .listening)
+        recording.recognizeApple("recovered")
+        transcription.sendLiveText("recovered")
+        transcription.sendFinalText("recovered")
+        await viewModel.stopRecording()
+        XCTAssertEqual(saved, ["recovered。"])
+    }
+
     private func snapshot(
         _ application: FocusedApplicationIdentity,
         prefix: String,

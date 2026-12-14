@@ -101,5 +101,11 @@ final class VoiceDictionaryMatcherTests: XCTestCase {
         XCTAssertFalse(matcher.contains(source: "AI助手", in: boundaryCutoffText, allowingBoundedFuzzy: true))
         XCTAssertTrue(matcher.topMatches(in: boundaryCutoffText, entries: [entry], limit: 4).isEmpty)
         XCTAssertEqual(matcher.applying([entry], to: boundaryCutoffText), boundaryCutoffText)
+
+        let asciiEntry = VoiceDictionaryEntry(source: "alpha", replacement: "ALPHA", occurrences: 2)
+        let oversizedASCII = String(repeating: " ", count: 4_093) + "alpha" + String(repeating: "x", count: 20_000)
+        XCTAssertFalse(matcher.contains(source: "alpha", in: oversizedASCII, allowingBoundedFuzzy: true))
+        XCTAssertTrue(matcher.topMatches(in: oversizedASCII, entries: [asciiEntry], limit: 4).isEmpty)
+        XCTAssertEqual(matcher.applying([asciiEntry], to: oversizedASCII), oversizedASCII)
     }
 }
