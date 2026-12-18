@@ -1486,7 +1486,17 @@ private struct IOSWorkspaceSettingsSheet: View {
                 }
 
                 Section {
-                    Picker("识别模式", selection: Binding(
+                    Picker("本地模型", selection: Binding(
+                        get: { providerSettings.localASR },
+                        set: { model in Task { await providerSettings.updateLocalASR(model) } }
+                    )) {
+                        ForEach(LocalASRSelection.allCases, id: \.self) { model in
+                            Text(model.displayName).tag(model)
+                        }
+                    }
+                    .accessibilityIdentifier("vox.ios.settings.localASR")
+
+                    Picker("云端识别模式", selection: Binding(
                         get: { providerSettings.speechModel },
                         set: { model in Task { await providerSettings.updateSpeechModel(model) } }
                     )) {
@@ -1496,12 +1506,22 @@ private struct IOSWorkspaceSettingsSheet: View {
                     }
                     .accessibilityIdentifier("vox.ios.settings.speechModel")
 
+                    Picker("多路汇聚策略", selection: Binding(
+                        get: { providerSettings.convergenceStrategy },
+                        set: { strategy in Task { await providerSettings.updateConvergenceStrategy(strategy) } }
+                    )) {
+                        ForEach(ConvergenceStrategy.allCases, id: \.self) { strategy in
+                            Text(strategy.displayName).tag(strategy)
+                        }
+                    }
+                    .accessibilityIdentifier("vox.ios.settings.convergenceStrategy")
+
                     Label(providerSettings.speechStatus, systemImage: "waveform")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                         .accessibilityIdentifier("vox.ios.settings.speechStatus")
 
-                    if providerSettings.speechModel == .realtime {
+                    if providerSettings.speechModel == .realtime && providerSettings.convergenceStrategy != .localOnly {
                         Picker("流式远端模型", selection: Binding(
                             get: { providerSettings.realtimeStreamModel },
                             set: { kind in Task { await providerSettings.updateRealtimeStreamModel(kind) } }
@@ -1558,6 +1578,12 @@ private struct IOSWorkspaceSettingsSheet: View {
                 }
 
                 Section {
+                    Toggle("启用大模型优化", isOn: Binding(
+                        get: { providerSettings.refinementEnabled },
+                        set: { enabled in Task { await providerSettings.updateRefinementEnabled(enabled) } }
+                    ))
+                    .accessibilityIdentifier("vox.ios.settings.refinementEnabled")
+
                     Picker("精炼与拆解模型", selection: Binding(
                         get: { providerSettings.selectedProvider },
                         set: { provider in Task { await providerSettings.updateProvider(provider) } }
@@ -1566,6 +1592,7 @@ private struct IOSWorkspaceSettingsSheet: View {
                             Text(provider.displayName).tag(provider)
                         }
                     }
+                    .disabled(!providerSettings.refinementEnabled)
                     .accessibilityIdentifier("vox.ios.settings.llmProvider")
                 } header: {
                     Text("3 · 文本精炼与 Stage 4 待办拆解")
@@ -1602,6 +1629,9 @@ private struct IOSWorkspaceSettingsSheet: View {
             }
             .task {
                 await providerSettings.load()
+            }
+            .onReceive(NotificationCenter.default.publisher(for: PreferencesNotification.stageModelsDidChange)) { _ in
+                Task { await providerSettings.load() }
             }
         }
         .presentationDetents([.medium, .large])

@@ -39,6 +39,7 @@ public final class QuickRecordingViewModel: ObservableObject {
     private let refinementUseCase: RefinementUseCase
     private let clipboardService: ClipboardService
     private let streamingCoordinator: (any StreamingInputCoordinator)?
+    private let autoRefinementGate: AutoRefinementGate
     private let logger: Logger
     private let telemetryService: (any TelemetryService)?
     private let accessibilityService: (any AccessibilityService)?
@@ -200,6 +201,7 @@ public final class QuickRecordingViewModel: ObservableObject {
         refinementUseCase: RefinementUseCase,
         clipboardService: ClipboardService,
         streamingCoordinator: (any StreamingInputCoordinator)? = nil,
+        autoRefinementGate: AutoRefinementGate = AutoRefinementGate(enabled: true),
         logger: Logger? = nil,
         telemetryService: (any TelemetryService)? = nil,
         accessibilityService: (any AccessibilityService)? = nil,
@@ -216,6 +218,7 @@ public final class QuickRecordingViewModel: ObservableObject {
         self.refinementUseCase = refinementUseCase
         self.clipboardService = clipboardService
         self.streamingCoordinator = streamingCoordinator
+        self.autoRefinementGate = autoRefinementGate
         self.logger = logger ?? PrintLogger(subsystem: "QuickRecordingVM")
         self.telemetryService = telemetryService
         self.accessibilityService = accessibilityService
@@ -536,7 +539,11 @@ public final class QuickRecordingViewModel: ObservableObject {
                 try Task.checkCancellation()
                 guard generation == sessionGeneration, !hasCompletedOutput, !releaseDeadlineExpired,
                       !isGenerationRevoked(sessionGeneration) else { return }
-                performRefinement(generation: generation)
+                if !autoRefinementGate.isEnabled {
+                    await completeWithText(ensureSentenceTerminator(rawTranscription), generation: generation)
+                } else {
+                    performRefinement(generation: generation)
+                }
             }
         } onCancel: { [revokedGenerations] in
             revokedGenerations.insert(generation)

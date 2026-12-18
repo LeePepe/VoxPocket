@@ -14,6 +14,7 @@ public final class VoxWorkspaceViewModel: ObservableObject, VoxWorkspaceViewStat
     private let transcriptionUseCase: (any TranscriptionUseCase)?
     private let editingUseCase: (any EditingUseCase)?
     private let refinementUseCase: (any RefinementUseCase)?
+    private let autoRefinementGate: AutoRefinementGate
     public let modelSettingsAvailability: ModelSettingsAvailability
     private var reloadTask: Task<Void, Never>?
     private var captureStartTask: Task<Bool, Never>?
@@ -63,7 +64,8 @@ public final class VoxWorkspaceViewModel: ObservableObject, VoxWorkspaceViewStat
         recordingUseCase: (any RecordingUseCase)? = nil,
         transcriptionUseCase: (any TranscriptionUseCase)? = nil,
         editingUseCase: (any EditingUseCase)? = nil,
-        refinementUseCase: (any RefinementUseCase)? = nil
+        refinementUseCase: (any RefinementUseCase)? = nil,
+        autoRefinementGate: AutoRefinementGate = AutoRefinementGate(enabled: true)
     ) {
         self.useCase = useCase
         self.projectBindings = projectBindings
@@ -77,6 +79,7 @@ public final class VoxWorkspaceViewModel: ObservableObject, VoxWorkspaceViewStat
         self.transcriptionUseCase = transcriptionUseCase
         self.editingUseCase = editingUseCase
         self.refinementUseCase = refinementUseCase
+        self.autoRefinementGate = autoRefinementGate
         bindRecordingTelemetry()
         reloadTask = Task { [weak self] in
             await self?.loadPreferredCaptureDestination(defaultMode: defaultCaptureMode)
@@ -393,7 +396,7 @@ public final class VoxWorkspaceViewModel: ObservableObject, VoxWorkspaceViewStat
                     "hex": "#9480E6"
                 ]
             )
-            if refined.isEmpty, let refinementUseCase, refinementUseCase.isConfigured {
+            if refined.isEmpty, autoRefinementGate.isEnabled, let refinementUseCase, refinementUseCase.isConfigured {
                 try await refinementUseCase.refine(customPrompt: nil)
                 if let current = editingUseCase?.currentText, !current.isEmpty {
                     refined = current

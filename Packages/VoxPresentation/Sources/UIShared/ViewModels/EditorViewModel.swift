@@ -25,6 +25,7 @@ public final class EditorViewModel: ObservableObject, EditorViewState {
     private let sessionUseCase: SessionUseCase?
     private let inboxService: (any ClaudeInboxService)?
     private let streamingCoordinator: (any StreamingInputCoordinator)?
+    private let autoRefinementGate: AutoRefinementGate
     private let logger: Logger
 
     /// 用于在录音被阻止时显示 snackbar 通知（可选，由外部注入）
@@ -75,6 +76,7 @@ public final class EditorViewModel: ObservableObject, EditorViewState {
         session: SessionUseCase? = nil,
         inbox: (any ClaudeInboxService)? = nil,
         streamingCoordinator: (any StreamingInputCoordinator)? = nil,
+        autoRefinementGate: AutoRefinementGate = AutoRefinementGate(enabled: true),
         logger: Logger? = nil
     ) {
         self.recordingUseCase = recording
@@ -86,6 +88,7 @@ public final class EditorViewModel: ObservableObject, EditorViewState {
         self.sessionUseCase = session
         self.inboxService = inbox
         self.streamingCoordinator = streamingCoordinator
+        self.autoRefinementGate = autoRefinementGate
         self.logger = logger ?? PrintLogger(subsystem: "EditorViewModel")
 
         bindUseCases()
@@ -374,6 +377,7 @@ public final class EditorViewModel: ObservableObject, EditorViewState {
 
     /// 自动触发优化
     private func autoRefine() async {
+        guard autoRefinementGate.isEnabled else { return }
         guard !rawTranscription.isEmpty else { return }
         guard refinementUseCase.isConfigured else { return }
         await performStreaming()

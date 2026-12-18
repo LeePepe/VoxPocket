@@ -471,7 +471,15 @@ struct MacOSTextSettingsPane: View {
 
     private var speechSection: some View {
         Section {
-                Picker("识别模型", selection: Binding(get: { viewModel.speechModel }, set: { model in
+                Picker("本地模型", selection: Binding(get: { viewModel.localASR }, set: { model in
+                    Task { await viewModel.updateLocalASR(model) }
+                })) {
+                    ForEach(LocalASRSelection.allCases, id: \.self) { model in
+                        Text(model.displayName).tag(model)
+                    }
+                }
+                .accessibilityIdentifier("vox.settings.localASR")
+                Picker("云端识别模型", selection: Binding(get: { viewModel.speechModel }, set: { model in
                     Task { await viewModel.updateSpeechModel(model) }
                 })) {
                     Text("流式云端转写（默认）").tag(SpeechModelSelection.realtime)
@@ -479,8 +487,16 @@ struct MacOSTextSettingsPane: View {
                     Text("Apple Speech · 系统识别").tag(SpeechModelSelection.appleSpeech)
                 }
                 .accessibilityIdentifier("vox.settings.speechModel")
+                Picker("多路汇聚策略", selection: Binding(get: { viewModel.convergenceStrategy }, set: { strategy in
+                    Task { await viewModel.updateConvergenceStrategy(strategy) }
+                })) {
+                    ForEach(ConvergenceStrategy.allCases, id: \.self) { strategy in
+                        Text(strategy.displayName).tag(strategy)
+                    }
+                }
+                .accessibilityIdentifier("vox.settings.convergenceStrategy")
                 speechStatus
-                if viewModel.speechModel == .realtime {
+                if viewModel.speechModel == .realtime && viewModel.convergenceStrategy != .localOnly {
                     Text("边录音边发送音频；服务失败时回退整段转写。配置就绪不代表已通过真实音频验证。")
                         .font(.callout).foregroundStyle(.secondary)
                     Picker("流式远端模型", selection: Binding(
@@ -493,13 +509,6 @@ struct MacOSTextSettingsPane: View {
                     }
                     .accessibilityIdentifier("vox.settings.realtimeStreamModel")
                     DisclosureGroup("实时部署配置", isExpanded: $deploymentExpanded) {
-                        TextField("GPT 流式部署名", text: $viewModel.gptRealtimeDeploymentDraft,
-                                  prompt: Text(viewModel.availability.gptRealtimeDeployment
-                                               .isEmpty ? (viewModel.availability.realtimeDeployment.isEmpty
-                                                           ? "例如 example-gpt-live" : viewModel.availability.realtimeDeployment)
-                                                        : viewModel.availability.gptRealtimeDeployment))
-                            .textFieldStyle(.roundedBorder)
-                            .accessibilityIdentifier("vox.settings.gptRealtimeDeployment")
                         TextField("MAI-Transcribe-2 部署名", text: $viewModel.maiRealtimeDeploymentDraft,
                                   prompt: Text(viewModel.availability.maiRealtimeDeployment
                                                .isEmpty ? (viewModel.availability.realtimeDeployment.isEmpty
@@ -507,6 +516,13 @@ struct MacOSTextSettingsPane: View {
                                                         : viewModel.availability.maiRealtimeDeployment))
                             .textFieldStyle(.roundedBorder)
                             .accessibilityIdentifier("vox.settings.maiRealtimeDeployment")
+                        TextField("GPT 流式部署名", text: $viewModel.gptRealtimeDeploymentDraft,
+                                  prompt: Text(viewModel.availability.gptRealtimeDeployment
+                                               .isEmpty ? (viewModel.availability.realtimeDeployment.isEmpty
+                                                           ? "例如 example-gpt-live" : viewModel.availability.realtimeDeployment)
+                                                        : viewModel.availability.gptRealtimeDeployment))
+                            .textFieldStyle(.roundedBorder)
+                            .accessibilityIdentifier("vox.settings.gptRealtimeDeployment")
                         Button("保存部署配置") { Task { await viewModel.saveStreamDeployments() } }
                             .accessibilityIdentifier("vox.settings.saveRealtimeDeployment")
                         Text("部署名不一定等于模型名。留空使用本机配置；这里只保存部署名，不保存密钥。")
@@ -517,7 +533,7 @@ struct MacOSTextSettingsPane: View {
                                 .accessibilityIdentifier("vox.settings.deploymentMessage")
                         }
                     }
-                } else if viewModel.speechModel == .batch {
+                } else if viewModel.speechModel == .batch && viewModel.convergenceStrategy != .localOnly {
                     Text("Apple Speech 提供预览；松手后上传整段音频获取终稿。")
                         .font(.callout).foregroundStyle(.secondary)
                 }
@@ -527,16 +543,17 @@ struct MacOSTextSettingsPane: View {
     private var analysisSection: some View {
         Section {
                 Toggle("跳过意图与语气分析", isOn: skipAnalysisBinding)
+                    .disabled(!viewModel.refinementEnabled)
                     .accessibilityIdentifier("vox.settings.skipAnalysis")
                 Picker("意图模型", selection: Binding(get: { viewModel.intentModel }, set: { model in
                     Task { await viewModel.updateIntentModel(model) }
                 })) { analysisOptions }
-                    .disabled(viewModel.skipContentAnalysis)
+                    .disabled(!viewModel.refinementEnabled || viewModel.skipContentAnalysis)
                     .accessibilityIdentifier("vox.settings.intentModel")
                 Picker("语气模型", selection: Binding(get: { viewModel.toneModel }, set: { model in
                     Task { await viewModel.updateToneModel(model) }
                 })) { analysisOptions }
-                    .disabled(viewModel.skipContentAnalysis)
+                    .disabled(!viewModel.refinementEnabled || viewModel.skipContentAnalysis)
                     .accessibilityIdentifier("vox.settings.toneModel")
                 Text("跳过可减少前置处理步骤，仍会执行文本精炼。")
                     .font(.callout).foregroundStyle(.secondary)
@@ -545,18 +562,24 @@ struct MacOSTextSettingsPane: View {
 
     private var refinementSection: some View {
         Section {
+                Toggle("启用大模型优化", isOn: Binding(
+                    get: { viewModel.refinementEnabled },
+                    set: { enabled in Task { await viewModel.updateRefinementEnabled(enabled) } }
+                ))
+                .accessibilityIdentifier("vox.settings.refinementEnabled")
                 Picker("精炼模型", selection: providerBinding) {
                     Text("Apple Intelligence").tag(LLMProviderSelection.appleIntelligence)
                     Text(viewModel.cloudModelLabel).tag(LLMProviderSelection.azureFoundry)
                 }
+                .disabled(!viewModel.refinementEnabled)
                 .accessibilityIdentifier("vox.settings.llmProvider")
-                Text("云端模型会接收对应阶段的文本。Apple Intelligence 需要设备支持并已启用。")
+                Text("关闭后将直接输出转写终稿。开启时云端模型会接收对应阶段的文本。")
                     .font(.callout).foregroundStyle(.secondary)
-                if !viewModel.availability.textConfigured &&
-                    (viewModel.selectedProvider == .azureFoundry || (!viewModel.skipContentAnalysis &&
-                     (viewModel.intentModel == .azureFoundry || viewModel.toneModel == .azureFoundry))) {
+                if viewModel.hasTextWarning || (viewModel.refinementEnabled && !viewModel.availability.textConfigured &&
+                    !viewModel.skipContentAnalysis &&
+                    (viewModel.intentModel == .azureFoundry || viewModel.toneModel == .azureFoundry)) {
                     Label {
-                        Text("意图、语气或精炼所选的云端模型尚未配置，请检查本机模型配置。")
+                        Text("意图、语气、合并或精炼所选的云端模型尚未配置，请检查本机模型配置。")
                     } icon: {
                         Image(systemName: "exclamationmark.triangle").foregroundStyle(.orange)
                     }
