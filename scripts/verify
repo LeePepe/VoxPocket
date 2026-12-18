@@ -40,7 +40,8 @@ export VOXKIT_IOS_DESTINATION="${VOXKIT_IOS_DESTINATION:-platform=iOS Simulator,
 mode="changed"
 layer=""
 case "${1:-}" in
-    ""|--changed) mode="changed" ;;
+    ""|--changed)
+        if [ "${VERIFY_ALL:-0}" = "1" ]; then mode="all"; else mode="changed"; fi ;;
     --all) mode="all" ;;
     --app-unit-tests) mode="app-unit-tests" ;;
     --app-unit-tests-ios) mode="app-unit-tests-ios" ;;
@@ -118,10 +119,11 @@ no_transcript_in_logs() {
     fi
 }
 
-run_layer() {
+run_layers() {
+    [ "$#" -gt 0 ] || return 0
     local gate_mode="local"
     [ "${VERIFY_MODE:-}" = "ci" ] && gate_mode="ci"
-    "${context[@]}" run "$1" --mode "$gate_mode"
+    "${context[@]}" run "$@" --mode "$gate_mode"
 }
 
 heavy_app_build() {
@@ -136,7 +138,7 @@ case "$mode" in
     policy) policy; echo "[verify] ok: policy"; exit 0 ;;
     layer)
         fetch_deps
-        run_layer "$layer"
+        run_layers "$layer"
         echo "[verify] ok: $layer"
         exit 0
         ;;
@@ -144,7 +146,8 @@ case "$mode" in
         policy
         fetch_deps
         layers="$("${context[@]}" layers --all)"
-        for name in $layers; do run_layer "$name"; done
+        # shellcheck disable=SC2086
+        run_layers $layers
         heavy_app_build
         echo "[verify] ok: all layers ($(echo $layers | tr '\n' ' '))"
         exit 0 ;;
@@ -153,7 +156,7 @@ esac
 # ---- changed mode (what .githooks/pre-push runs) ------------------------------
 # Contract audit + workflow-lint + the existing deterministic push gate
 # (scripts/gates/gate-prepush.sh: private config guard, frontmatter anti-rot,
-# changed-source-needs-tests, docs-only shortcut, fast swift test per changed
+# changed-source-needs-tests, docs-only shortcut, parallel swift test per changed
 # package), then resolver-selected gates for changed layers outside Packages/.
 "${context[@]}" audit >/dev/null
 python3 "$shared_ci/scripts/lint/workflows.py" --root . >/dev/null
@@ -164,9 +167,13 @@ base="$(git merge-base "${VERIFY_BASE:-origin/main}" HEAD)"
 changed="$(git diff --name-only "$base" HEAD)"
 [ -n "$changed" ] || exit 0
 layers="$(printf '%s\n' "$changed" | "${context[@]}" layers --stdin)"
+remaining=()
 for name in $layers; do
     [ -d "Packages/$name" ] && continue # already tested by gate-prepush.sh
-    run_layer "$name"
+    remaining+=("$name")
 done
+if [ "${#remaining[@]}" -gt 0 ]; then
+    run_layers "${remaining[@]}"
+fi
 case " $(echo $layers) " in *" VoxPocketApp "*) heavy_app_build ;; esac
 echo "[verify] ok: changed layers: $(echo ${layers:-none})"
