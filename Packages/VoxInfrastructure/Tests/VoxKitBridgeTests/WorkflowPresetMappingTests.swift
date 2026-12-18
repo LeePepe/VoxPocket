@@ -9,6 +9,44 @@ import Preferences
 @testable import VoxKitBridge
 
 final class WorkflowPresetMappingTests: XCTestCase {
+    func testConvergenceStrategyControlsLocalOnlyAndLLMMergerInPresets() {
+        let localOnly = StagePresetMapping.exportedPipeline(
+            settings: .init(speech: .realtime, convergence: .localOnly),
+            batchConfigured: true, realtimeConfigured: true, azureTextConfigured: true
+        )
+        XCTAssertEqual(localOnly.speech, ["capture.microphone", "speech.apple"])
+        XCTAssertFalse(localOnly.realtime)
+        XCTAssertFalse(localOnly.merger)
+
+        let cloudOnly = StagePresetMapping.exportedPipeline(
+            settings: .init(speech: .realtime, convergence: .cloudOnly),
+            batchConfigured: true, realtimeConfigured: true, azureTextConfigured: true
+        )
+        XCTAssertTrue(cloudOnly.realtime)
+        XCTAssertFalse(cloudOnly.merger)
+
+        let merged = StagePresetMapping.exportedPipeline(
+            settings: .init(speech: .realtime, convergence: .llmMerge),
+            batchConfigured: true, realtimeConfigured: true, azureTextConfigured: true
+        )
+        XCTAssertTrue(merged.realtime)
+        XCTAssertTrue(merged.merger)
+
+        let iosLocal = IOSPresetMapping(
+            batchConfigured: true, realtimeConfigured: true, azureTextConfigured: true,
+            speech: .realtime, convergence: .localOnly
+        ).exportedPipeline()
+        XCTAssertEqual(iosLocal.speech, ["capture.microphone", "speech.apple"])
+        XCTAssertFalse(iosLocal.merger)
+
+        let iosMerged = IOSPresetMapping(
+            batchConfigured: true, realtimeConfigured: true, azureTextConfigured: true,
+            speech: .realtime, convergence: .llmMerge
+        ).exportedPipeline()
+        XCTAssertTrue(iosMerged.realtime)
+        XCTAssertTrue(iosMerged.merger)
+    }
+
     func testWorkflowCoordinatorForwardsSpeechPermissionFromSource() {
         let source = QuickReleaseProbeSource()
         let combineCoordinator: any TranscriptionCoordinator = CombineTranscriptionCoordinator.wrap(source)
