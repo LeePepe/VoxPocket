@@ -103,8 +103,8 @@ enum LLMAppConfig {
             deployment = explicit
         } else {
             deployment = nonempty(environment["AZURE_REALTIME_TRANSCRIPTION_DEPLOYMENT"])
-                ?? nonempty(environment["AZURE_GPT_REALTIME_TRANSCRIPTION_DEPLOYMENT"])
                 ?? nonempty(environment["AZURE_MAI_REALTIME_TRANSCRIPTION_DEPLOYMENT"])
+                ?? nonempty(environment["AZURE_GPT_REALTIME_TRANSCRIPTION_DEPLOYMENT"])
         }
         guard let deployment,
               StageModelSettings.validDeploymentOverride(deployment),
