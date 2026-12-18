@@ -12,6 +12,7 @@ public final class DefaultStreamingInputCoordinator: StreamingInputCoordinator, 
     private let logger: Logger
     private let stopTimeout: Duration
     private let dictionaryUseCase: (any VoiceDictionaryUseCase)?
+    private let autoRefinementGate: AutoRefinementGate
 
     private enum Phase: Equatable {
         case idle, starting(UUID), streaming(UUID), stopping(UUID)
@@ -55,7 +56,8 @@ public final class DefaultStreamingInputCoordinator: StreamingInputCoordinator, 
         refinement: RefinementUseCase,
         logger: Logger? = nil,
         stopTimeout: Duration = .seconds(5),
-        dictionaryUseCase: (any VoiceDictionaryUseCase)? = nil
+        dictionaryUseCase: (any VoiceDictionaryUseCase)? = nil,
+        autoRefinementGate: AutoRefinementGate = AutoRefinementGate(enabled: true)
     ) {
         editingUseCase = editing
         transcriptionUseCase = transcription
@@ -63,6 +65,7 @@ public final class DefaultStreamingInputCoordinator: StreamingInputCoordinator, 
         self.logger = logger ?? PrintLogger(subsystem: "StreamingInputCoordinator")
         self.stopTimeout = stopTimeout
         self.dictionaryUseCase = dictionaryUseCase
+        self.autoRefinementGate = autoRefinementGate
     }
 
     public func startStreaming() async {
@@ -213,6 +216,14 @@ public final class DefaultStreamingInputCoordinator: StreamingInputCoordinator, 
     }
 
     private func refine(_ snapshot: String, generation: UInt64) async {
+        if !autoRefinementGate.isEnabled {
+            guard isCurrent(generation) else { return }
+            state.withLock { s in
+                if s.generation == generation { s.result = snapshot }
+            }
+            await publish(snapshot, generation: generation)
+            return
+        }
         guard var windows = state.withLock({ $0.generation == generation ? $0.windows : nil }) else { return }
         var lastPublished: String?
         do {
