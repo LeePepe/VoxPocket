@@ -870,14 +870,14 @@ public final class ServiceContainer: ObservableObject {
             let seconds = (note.userInfo?["seconds"] as? Int) ?? 0
             let startedAt = note.userInfo?["startedAt"] as? Date
             let audioBars = (note.userInfo?["audioBars"] as? [Double]) ?? VoxCaptureIslandDisplayMapper.defaultRestBars
-            let previewText = note.userInfo?["previewText"] as? String
+            let characterCount = (note.userInfo?["characterCount"] as? Int) ?? 0
             MainActor.assumeIsolated {
                 self?.updateIOSCaptureLiveActivityStream(
                     modeRaw: modeRaw,
                     elapsedSeconds: seconds,
                     startedAt: startedAt,
                     audioBars: audioBars,
-                    previewText: previewText
+                    characterCount: characterCount
                 )
             }
         }
@@ -889,15 +889,13 @@ public final class ServiceContainer: ObservableObject {
             let phaseRaw = (note.userInfo?["phase"] as? String) ?? "transcribing"
             let modeRaw = (note.userInfo?["mode"] as? String) ?? CaptureMode.todo.rawValue
             let title = (note.userInfo?["title"] as? String) ?? "处理中…"
-            let subtitle = note.userInfo?["subtitle"] as? String
-            let previewText = note.userInfo?["previewText"] as? String
+            let characterCount = (note.userInfo?["characterCount"] as? Int) ?? 0
             MainActor.assumeIsolated {
                 self?.transitionIOSCaptureLiveActivityPhase(
                     phaseRaw: phaseRaw,
                     modeRaw: modeRaw,
                     title: title,
-                    subtitle: subtitle,
-                    previewText: previewText
+                    characterCount: characterCount
                 )
             }
         }
@@ -912,7 +910,7 @@ public final class ServiceContainer: ObservableObject {
             let priority = (note.userInfo?["priority"] as? String) ?? "P0"
             let completedSubtasks = (note.userInfo?["completedSubtasks"] as? Int) ?? 0
             let totalSubtasks = (note.userInfo?["totalSubtasks"] as? Int) ?? 0
-            let previewText = note.userInfo?["previewText"] as? String
+            let characterCount = (note.userInfo?["characterCount"] as? Int) ?? 0
             MainActor.assumeIsolated {
                 self?.completeIOSCaptureLiveActivityWithReceipt(
                     modeRaw: modeRaw,
@@ -921,7 +919,7 @@ public final class ServiceContainer: ObservableObject {
                     priority: priority,
                     completedSubtasks: completedSubtasks,
                     totalSubtasks: totalSubtasks,
-                    previewText: previewText
+                    characterCount: characterCount
                 )
             }
         }
@@ -971,7 +969,7 @@ public final class ServiceContainer: ObservableObject {
         elapsedSeconds: Int,
         startedAt: Date?,
         audioBars: [Double],
-        previewText: String?
+        characterCount: Int
     ) {
         #if canImport(ActivityKit)
         guard #available(iOS 16.2, *) else { return }
@@ -980,7 +978,7 @@ public final class ServiceContainer: ObservableObject {
             elapsedSeconds: elapsedSeconds,
             startedAt: startedAt,
             audioBars: audioBars,
-            previewText: previewText
+            characterCount: characterCount
         )
         #endif
     }
@@ -989,8 +987,7 @@ public final class ServiceContainer: ObservableObject {
         phaseRaw: String,
         modeRaw: String,
         title: String,
-        subtitle: String?,
-        previewText: String?
+        characterCount: Int
     ) {
         #if canImport(ActivityKit)
         guard #available(iOS 16.2, *) else { return }
@@ -998,8 +995,7 @@ public final class ServiceContainer: ObservableObject {
             phaseRaw: phaseRaw,
             modeRaw: modeRaw,
             title: title,
-            subtitle: subtitle,
-            previewText: previewText
+            characterCount: characterCount
         )
         #endif
     }
@@ -1011,7 +1007,7 @@ public final class ServiceContainer: ObservableObject {
         priority: String,
         completedSubtasks: Int,
         totalSubtasks: Int,
-        previewText: String?
+        characterCount: Int
     ) {
         #if canImport(ActivityKit)
         guard #available(iOS 16.2, *) else { return }
@@ -1022,7 +1018,7 @@ public final class ServiceContainer: ObservableObject {
             priority: priority,
             completedSubtasks: completedSubtasks,
             totalSubtasks: totalSubtasks,
-            previewText: previewText
+            characterCount: characterCount
         )
         #endif
     }

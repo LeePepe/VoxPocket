@@ -65,9 +65,8 @@ scripts/verify --policy   # policy only; scripts/verify --layer VoxDomain = one 
   `scripts/verify` runs `scripts/ci/fetch-external-deps.sh`, which checks out AppleUITesting at its pinned SHA when
   missing. `scripts/verify` needs Python 3.11+ first on `PATH`.
 - `pre-commit` keeps the fast staged-layer build/test plus docs map/freshness checks.
-- 6DQ local verification (`scripts/verify`, `pre-commit`, `pre-push`) runs only fast, zero-popup
-  logic tests (`mode: both`); GUI/OCR rendering targets, app-shell GUI/remote probes (`mode: ci`),
-  and `xcodebuild` run in required PR CI (`VERIFY_MODE=ci`) or locally with `RUN_HEAVY=1`.
+- 6DQ local verification (`scripts/verify`, `pre-commit`, `pre-push`) runs only fast, zero-popup logic tests (`mode: both`);
+  GUI/OCR rendering targets, app-shell GUI/remote probes (`mode: ci`), and `xcodebuild` run in required PR CI (`VERIFY_MODE=ci`) or locally with `RUN_HEAVY=1`.
 - Never `--no-verify`, never weaken or skip tests, never edit policy/gates to pass.
 
 ## Required checks

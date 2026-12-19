@@ -6,76 +6,71 @@ import UseCases
 @testable import UIShared
 
 final class VoxLiveActivityPipelineTests: XCTestCase {
-    func testThrottlerLimitsFrequencyAndEmitsOnMeaningfulWaveformOrTextChange() {
-        var throttler = VoxLiveActivityUpdateThrottler(minInterval: 0.30, barChangeThreshold: 0.06, maxPreviewLength: 40)
+    func testThrottlerLimitsFrequencyAndEmitsOnMeaningfulWaveformOrCountChange() {
+        var throttler = VoxLiveActivityUpdateThrottler(minInterval: 0.30, barChangeThreshold: 0.06)
         let t0 = Date(timeIntervalSince1970: 1_000)
 
-        // 空白初始文本（如 clearLiveText()）不应空转消耗首个节流窗口
-        XCTAssertNil(throttler.ingest(audioLevel: nil, previewText: "", now: t0))
+        // 零字数初始事件（如 clearLiveText()）不应空转消耗首个节流窗口
+        XCTAssertNil(throttler.ingest(audioLevel: nil, characterCount: 0, now: t0))
 
-        // 首次有声波输入立即产出 5 柱波形
-        let first = throttler.ingest(audioLevel: 0.75, previewText: "你好世界", now: t0)
+        // 首次有声波与字数输入立即产出 5 柱波形与非敏感字数
+        let first = throttler.ingest(audioLevel: 0.75, characterCount: 4, now: t0)
         XCTAssertNotNil(first)
         XCTAssertEqual(first?.audioBars.count, 5)
-        XCTAssertEqual(first?.previewText, "你好世界")
+        XCTAssertEqual(first?.characterCount, 4)
 
         // 在 300ms 间隔内的高频输入被节流吞并
-        let suppressed = throttler.ingest(audioLevel: 0.90, previewText: "你好世界，继续说话", now: t0.addingTimeInterval(0.10))
+        let suppressed = throttler.ingest(audioLevel: 0.90, characterCount: 10, now: t0.addingTimeInterval(0.10))
         XCTAssertNil(suppressed)
 
-        // 超过 300ms 且文本/波形变化时合并发射
-        let second = throttler.ingest(audioLevel: 0.90, previewText: "你好世界，继续说话", now: t0.addingTimeInterval(0.35))
+        // 超过 300ms 且波形/字数变化时合并发射
+        let second = throttler.ingest(audioLevel: 0.90, characterCount: 10, now: t0.addingTimeInterval(0.35))
         XCTAssertNotNil(second)
-        XCTAssertEqual(second?.previewText, "你好世界，继续说话")
+        XCTAssertEqual(second?.characterCount, 10)
 
         // 超过 300ms 但无变化时不重复推送
-        let duplicate = throttler.ingest(audioLevel: nil, previewText: "你好世界，继续说话", now: t0.addingTimeInterval(0.80))
+        let duplicate = throttler.ingest(audioLevel: nil, characterCount: 10, now: t0.addingTimeInterval(0.80))
         XCTAssertNil(duplicate)
-
-        // 长文本自动截断至 maxPreviewLength
-        let longText = String(repeating: "测", count: 60)
-        let truncated = throttler.ingest(audioLevel: nil, previewText: longText, now: t0.addingTimeInterval(1.20))
-        XCTAssertEqual(truncated?.previewText?.count, 40)
-        XCTAssertTrue(truncated?.previewText?.hasSuffix("…") == true)
     }
 
-    func testThrottlerRetainsSuppressedPreviewForSubsequentAudioOnlyOrTrailingFlush() {
-        var throttler = VoxLiveActivityUpdateThrottler(minInterval: 0.30, barChangeThreshold: 0.06, maxPreviewLength: 80)
+    func testThrottlerRetainsSuppressedCharacterCountForSubsequentAudioOnlyOrTrailingFlush() {
+        var throttler = VoxLiveActivityUpdateThrottler(minInterval: 0.30, barChangeThreshold: 0.06)
         let t0 = Date(timeIntervalSince1970: 2_000)
 
-        let first = throttler.ingest(audioLevel: 0.5, previewText: "你好", now: t0)
-        XCTAssertEqual(first?.previewText, "你好")
-        XCTAssertFalse(throttler.hasPendingPreviewUpdate)
+        let first = throttler.ingest(audioLevel: 0.5, characterCount: 2, now: t0)
+        XCTAssertEqual(first?.characterCount, 2)
+        XCTAssertFalse(throttler.hasPendingCharacterCountUpdate)
 
-        // 100ms 后收到更完整的字幕，节流窗口内先抑制但必须暂存
-        let suppressed = throttler.ingest(audioLevel: nil, previewText: "你好世界", now: t0.addingTimeInterval(0.10))
+        // 100ms 后识别出更多字数，节流窗口内先抑制但必须暂存
+        let suppressed = throttler.ingest(audioLevel: nil, characterCount: 8, now: t0.addingTimeInterval(0.10))
         XCTAssertNil(suppressed)
-        XCTAssertTrue(throttler.hasPendingPreviewUpdate)
-        XCTAssertEqual(throttler.remainingDelayForPendingPreview(now: t0.addingTimeInterval(0.10)) ?? -1, 0.20, accuracy: 0.001)
+        XCTAssertTrue(throttler.hasPendingCharacterCountUpdate)
+        XCTAssertEqual(throttler.remainingDelayForPendingUpdate(now: t0.addingTimeInterval(0.10)) ?? -1, 0.20, accuracy: 0.001)
 
-        // 场景 A：窗口外仅收到音频电平事件（无新文本），仍必须带出暂存的“你好世界”
-        let audioFollowUp = throttler.ingest(audioLevel: 0.5, previewText: nil, now: t0.addingTimeInterval(0.35))
-        XCTAssertEqual(audioFollowUp?.previewText, "你好世界")
-        XCTAssertFalse(throttler.hasPendingPreviewUpdate)
+        // 场景 A：窗口外仅收到音频电平事件（无新字数），仍必须带出暂存的 8 字
+        let audioFollowUp = throttler.ingest(audioLevel: 0.5, characterCount: nil, now: t0.addingTimeInterval(0.35))
+        XCTAssertEqual(audioFollowUp?.characterCount, 8)
+        XCTAssertFalse(throttler.hasPendingCharacterCountUpdate)
 
-        // 场景 B：再次在窗口内收到文本后保持静默（无后续音频或文本事件），通过 flushPending 送出尾随更新
-        let suppressedAgain = throttler.ingest(audioLevel: nil, previewText: "你好世界，晚上好", now: t0.addingTimeInterval(0.45))
+        // 场景 B：再次在窗口内更新字数后保持静默，通过 flushPending 送出尾随更新
+        let suppressedAgain = throttler.ingest(audioLevel: nil, characterCount: 15, now: t0.addingTimeInterval(0.45))
         XCTAssertNil(suppressedAgain)
-        XCTAssertTrue(throttler.hasPendingPreviewUpdate)
+        XCTAssertTrue(throttler.hasPendingCharacterCountUpdate)
         XCTAssertNil(throttler.flushPending(now: t0.addingTimeInterval(0.50)))
         let flushed = throttler.flushPending(now: t0.addingTimeInterval(0.70))
-        XCTAssertEqual(flushed?.previewText, "你好世界，晚上好")
-        XCTAssertFalse(throttler.hasPendingPreviewUpdate)
+        XCTAssertEqual(flushed?.characterCount, 15)
+        XCTAssertFalse(throttler.hasPendingCharacterCountUpdate)
     }
 
     @MainActor
-    func testViewModelTrailingFlushDeliversSuppressedLivePreviewWhenSpeechPauses() async throws {
-        final class PreviewCollector: @unchecked Sendable {
+    func testViewModelTrailingFlushDeliversSuppressedCharacterCountWhenSpeechPauses() async throws {
+        final class CountCollector: @unchecked Sendable {
             // Sendable: mutated synchronously on MainActor via NotificationCenter main queue posts.
-            var previews: [String] = []
+            var counts: [Int] = []
+            var leakedSecret = false
         }
 
-        let collector = PreviewCollector()
+        let collector = CountCollector()
         let transcription = WorkspaceTranscriptionProbe()
         let vm = VoxWorkspaceViewModel(
             useCase: PipelineFakeUseCase(),
@@ -84,40 +79,54 @@ final class VoxLiveActivityPipelineTests: XCTestCase {
             transcriptionUseCase: transcription,
             editingUseCase: DefaultEditingUseCase()
         )
+        let canary = "绝密语音正文CANARY"
         let token = NotificationCenter.default.addObserver(
             forName: Notification.Name("vox.liveActivity.liveStreamUpdated"),
             object: nil,
             queue: nil
         ) { note in
-            if let preview = note.userInfo?["previewText"] as? String {
-                collector.previews.append(preview)
+            if let count = note.userInfo?["characterCount"] as? Int {
+                collector.counts.append(count)
+            }
+            if note.userInfo?.values.contains(where: { "\($0)".contains(canary) }) == true {
+                collector.leakedSecret = true
             }
         }
         defer { NotificationCenter.default.removeObserver(token) }
 
         _ = await vm.startCaptureAndWait(mode: .text)
         transcription.send("你好")
-        transcription.send("你好世界")
+        transcription.send(canary)
 
-        // 超过 300ms 节流窗口后，无需任何新事件，尾随 flush 自动送达“你好世界”
+        // 超过 300ms 节流窗口后，无需任何新事件，尾随 flush 自动送达最新字数且绝不泄露原文
         try await Task.sleep(for: .milliseconds(450))
-        XCTAssertEqual(collector.previews.last, "你好世界")
+        XCTAssertEqual(collector.counts.last, canary.count)
+        XCTAssertFalse(collector.leakedSecret)
         vm.cancelCapture()
     }
 
     @MainActor
-    func testViewModelPostsLiveStreamPreviewClipboardReceiptAndErrorAlertOnEmptySpeech() async throws {
+    func testViewModelPostsMetricsOnlyClipboardReceiptWithoutLeakingTranscriptAndErrorAlertOnEmptySpeech() async throws {
         final class EventCollector: @unchecked Sendable {
             // Sendable: only mutated on MainActor via NotificationCenter main queue or synchronous MainActor posts.
             var startedDates: [Date] = []
-            var streamPreviews: [String] = []
+            var streamCounts: [Int] = []
             var completedMode: String?
             var completedTitle: String?
-            var completedPreview: String?
+            var completedCharCount: Int?
             var completedTotalSubtasks: Int?
             var failedReasons: [String] = []
+            var leakedCanary = false
+
+            func inspectForCanary(_ userInfo: [AnyHashable: Any]?, canary: String) {
+                guard let userInfo else { return }
+                for value in userInfo.values where "\(value)".contains(canary) {
+                    leakedCanary = true
+                }
+            }
         }
 
+        let canary = "PRIVATE_CANARY_SPEECH_TEXT_9912"
         let collector = EventCollector()
         let transcription = WorkspaceTranscriptionProbe()
         let editing = DefaultEditingUseCase()
@@ -137,6 +146,7 @@ final class VoxLiveActivityPipelineTests: XCTestCase {
             object: nil,
             queue: nil
         ) { note in
+            collector.inspectForCanary(note.userInfo, canary: canary)
             if let startedAt = note.userInfo?["startedAt"] as? Date {
                 collector.startedDates.append(startedAt)
             }
@@ -146,18 +156,27 @@ final class VoxLiveActivityPipelineTests: XCTestCase {
             object: nil,
             queue: nil
         ) { note in
-            if let preview = note.userInfo?["previewText"] as? String {
-                collector.streamPreviews.append(preview)
+            collector.inspectForCanary(note.userInfo, canary: canary)
+            if let count = note.userInfo?["characterCount"] as? Int {
+                collector.streamCounts.append(count)
             }
+        }
+        let phaseToken = NotificationCenter.default.addObserver(
+            forName: Notification.Name("vox.liveActivity.phaseUpdated"),
+            object: nil,
+            queue: nil
+        ) { note in
+            collector.inspectForCanary(note.userInfo, canary: canary)
         }
         let completeToken = NotificationCenter.default.addObserver(
             forName: Notification.Name("vox.liveActivity.completedReceipt"),
             object: nil,
             queue: nil
         ) { note in
+            collector.inspectForCanary(note.userInfo, canary: canary)
             collector.completedMode = note.userInfo?["mode"] as? String
             collector.completedTitle = note.userInfo?["title"] as? String
-            collector.completedPreview = note.userInfo?["previewText"] as? String
+            collector.completedCharCount = note.userInfo?["characterCount"] as? Int
             collector.completedTotalSubtasks = note.userInfo?["totalSubtasks"] as? Int
         }
         let failToken = NotificationCenter.default.addObserver(
@@ -165,6 +184,7 @@ final class VoxLiveActivityPipelineTests: XCTestCase {
             object: nil,
             queue: nil
         ) { note in
+            collector.inspectForCanary(note.userInfo, canary: canary)
             if let reason = note.userInfo?["reason"] as? String {
                 collector.failedReasons.append(reason)
             }
@@ -172,28 +192,31 @@ final class VoxLiveActivityPipelineTests: XCTestCase {
         defer {
             NotificationCenter.default.removeObserver(startToken)
             NotificationCenter.default.removeObserver(streamToken)
+            NotificationCenter.default.removeObserver(phaseToken)
             NotificationCenter.default.removeObserver(completeToken)
             NotificationCenter.default.removeObserver(failToken)
         }
 
-        // 1. 正常剪贴板录音链路：启动携带 startedAt，流式转写推送 previewText，完成携带剪贴板回执与摘要
+        // 1. 正常剪贴板录音链路：正文写入剪贴板，但 Live Activity 通知负载严禁携带任何转写/润色正文，仅传字数指标
         let started = await vm.startCaptureAndWait(mode: .text)
         XCTAssertTrue(started)
         XCTAssertEqual(collector.startedDates.count, 1)
 
-        transcription.send("请帮我把这段语音整理复制到剪贴板")
+        transcription.send(canary)
         let drained = expectation(description: "Live text delivered")
         DispatchQueue.main.async { drained.fulfill() }
         await fulfillment(of: [drained], timeout: 2)
-        XCTAssertTrue(collector.streamPreviews.contains("请帮我把这段语音整理复制到剪贴板"))
+        XCTAssertTrue(collector.streamCounts.contains(canary.count))
 
-        try editing.replaceAll(with: "请帮我把这段语音整理复制到剪贴板。")
+        let finalRefined = "\(canary)."
+        try editing.replaceAll(with: finalRefined)
         await vm.completeCapture(deviceSource: .iPhone)
-        XCTAssertEqual(copied, ["请帮我把这段语音整理复制到剪贴板。"])
+        XCTAssertEqual(copied, [finalRefined])
         XCTAssertEqual(collector.completedMode, CaptureMode.text.rawValue)
         XCTAssertEqual(collector.completedTitle, "已复制到剪贴板")
-        XCTAssertEqual(collector.completedPreview, "请帮我把这段语音整理复制到剪贴板。")
+        XCTAssertEqual(collector.completedCharCount, finalRefined.count)
         XCTAssertEqual(collector.completedTotalSubtasks, 0)
+        XCTAssertFalse(collector.leakedCanary, "Live Activity notifications must never leak transcript or refined text")
 
         // 2. 空语音链路：发出 captureFailed（驱动 .errorAlert）而非静默销毁
         _ = await vm.startCaptureAndWait(mode: .text)

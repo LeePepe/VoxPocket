@@ -118,11 +118,9 @@ public struct VoxIslandSubtaskPayload: Identifiable, Codable, Equatable, Hashabl
     }
 }
 
-/// 跨平台可单测的灵动岛展示与文案映射器（纯值计算，不含日志/遥测）。
+/// 跨平台可单测的灵动岛展示与文案映射器（遵守宪法 IV 隐私红线：仅使用状态与字数等非敏感指标，绝不透出用户转写/润色正文）。
 public enum VoxCaptureIslandDisplayMapper {
     public static let waveformBarCount = 5
-    public static let maxLivePreviewLength = 80
-    public static let maxClipboardSummaryLength = 60
     public static let defaultRestBars: [Double] = [0.22, 0.34, 0.42, 0.34, 0.22]
 
     public static func normalizedBars(_ rawBars: [Double]) -> [Double] {
@@ -136,20 +134,6 @@ public enum VoxCaptureIslandDisplayMapper {
         }
         let padding = Array(repeating: clamped.last ?? 0.22, count: waveformBarCount - clamped.count)
         return clamped + padding
-    }
-
-    public static func sanitizePreviewText(_ text: String?, maxLength: Int = maxLivePreviewLength) -> String? {
-        guard let text else { return nil }
-        let collapsed = text
-            .replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !collapsed.isEmpty else { return nil }
-        guard maxLength > 0 else { return nil }
-        if collapsed.count <= maxLength {
-            return collapsed
-        }
-        let prefixLength = max(1, maxLength - 1)
-        return String(collapsed.prefix(prefixLength)) + "…"
     }
 
     public static func compactTrailingBadge(
@@ -207,39 +191,54 @@ public enum VoxCaptureIslandDisplayMapper {
         }
     }
 
-    public static func defaultReceiptBanner(for destination: VoxCaptureIslandDestination) -> String {
-        destination == .clipboard ? "已复制到剪贴板" : "已存入待办"
+    public static func defaultReceiptBanner(
+        for destination: VoxCaptureIslandDestination,
+        characterCount: Int = 0
+    ) -> String {
+        switch destination {
+        case .clipboard:
+            return characterCount > 0 ? "已复制 · \(characterCount) 字" : "已复制到剪贴板"
+        case .todo:
+            return "已存入待办"
+        }
     }
 
-    public static func primaryPreviewText(
+    /// 灵动岛展开态/锁屏态的主状态说明（仅基于阶段、目标与字数指标，绝不包含任何用户转写/润色正文）。
+    public static func statusDetailText(
         phase: VoxCaptureIslandPhase,
         destination: VoxCaptureIslandDestination,
-        livePreviewText: String?,
-        subtitle: String?,
-        title: String
+        characterCount: Int,
+        errorMessage: String? = nil
     ) -> String {
-        if let preview = sanitizePreviewText(
-            livePreviewText,
-            maxLength: (phase == .completedReceipt && destination == .clipboard) ? maxClipboardSummaryLength : maxLivePreviewLength
-        ) {
-            return preview
-        }
-        if let subtitle = sanitizePreviewText(subtitle, maxLength: maxLivePreviewLength) {
-            return subtitle
-        }
+        let count = max(0, characterCount)
         switch phase {
         case .listening:
-            return "请开始说话…"
+            if count > 0 {
+                return "已识别 \(count) 字 · 语音实时采集"
+            }
+            return destination == .clipboard ? "正在聆听，说完点按完成即可复制" : "正在聆听，请开始说话…"
         case .transcribing:
+            if count > 0 {
+                return "正在转写语音（约 \(count) 字）…"
+            }
             return "正在识别语音内容…"
         case .refining:
-            return "正在整理润色文字…"
+            if count > 0 {
+                return "AI 正在整理润色（\(count) 字）…"
+            }
+            return "AI 正在整理润色文字…"
         case .completedReceipt:
-            return destination == .clipboard ? "内容已写入系统剪贴板，可直接粘贴" : title
+            if destination == .clipboard {
+                return count > 0
+                    ? "已复制 \(count) 字到系统剪贴板，可直接粘贴"
+                    : "已写入系统剪贴板，可直接粘贴"
+            }
+            return "新语音待办已整理入库"
         case .todoFocusPinned:
-            return title
+            return "新语音待办已整理入库"
         case .errorAlert:
-            return title.isEmpty ? "未检测到有效语音，请重试" : title
+            let cleaned = errorMessage?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            return cleaned.isEmpty ? "未检测到有效语音，请重试" : cleaned
         }
     }
 

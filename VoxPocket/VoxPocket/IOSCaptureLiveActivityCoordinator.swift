@@ -67,35 +67,50 @@ struct SystemCaptureLiveActivityClient: CaptureLiveActivityClient {
     }
 }
 
-/// 串行且按 generation 校验的 iOS 灵动岛生命周期协调器。
+/// 串行且按 generation 校验的 iOS 灵动岛生命周期协调器（遵守宪法 IV 隐私红线：绝不向 ActivityKit 提交转写/精炼正文，仅发送计时、波形、阶段与字数指标）。
 ///
-/// 解决 `start` 在 `await endAllExistingImmediately()` 挂起期间被取消/完成/失败/再次启动打断而残留幽灵录音卡片的竞态：
 /// - 所有写操作按提交顺序串行排队执行；
-/// - 每次 `start` 递增 `generation`，在挂起点前后重新校验当前仍属于该 `generation` 且处于 `isListeningGenerationActive`；
-/// - 若在清理旧 Activity 期间收到取消/失败/完成事件，先置 `isListeningGenerationActive = false` 并推进代次，`start` 恢复后直接放弃 `Activity.request`。
+/// - 每次 `start` 递增 `generation`，在挂起点前后重新校验当前仍属于该 `generation` 且处于 `isListeningGenerationActive`，
+///   防止清理旧 Activity 期间收到取消/失败/完成事件后残留幽灵录音卡片；
+/// - `ActivityUIDismissalPolicy.after` 仅控制锁屏保留时间，调用 `end` 会立即从灵动岛移除活动；
+///   因此在完成剪贴板回执 / 错误提示时，先保持活动处于完成/错误态短暂展示（默认 5s / 4s，且按 generation 守护、可被新一轮 `start` 或 `abort` 立即取消），
+///   窗口期满后再结束活动，并设置 `staleDate` 作为后台挂起时的系统兜底。
 @available(iOS 16.2, *)
 @MainActor
 final class IOSCaptureLiveActivityCoordinator {
     private let client: any CaptureLiveActivityClient
+    private let clipboardReceiptDisplayDuration: Duration
+    private let errorAlertDisplayDuration: Duration
     private let onRequestError: (@MainActor (_ destinationRaw: String) -> Void)?
 
     private var generation: UInt64 = 0
     private var isListeningGenerationActive = false
     private var activeStartedAt: Date?
     private var activeBars: [Double] = VoxCaptureIslandDisplayMapper.defaultRestBars
-    private var activePreviewText: String?
+    private var activeCharacterCount: Int = 0
     private var tailTask: Task<Void, Never>?
+    private var scheduledDismissTask: Task<Void, Never>?
 
     init(
         client: (any CaptureLiveActivityClient)? = nil,
+        clipboardReceiptDisplayDuration: Duration = .seconds(5),
+        errorAlertDisplayDuration: Duration = .seconds(4),
         onRequestError: (@MainActor (_ destinationRaw: String) -> Void)? = nil
     ) {
         self.client = client ?? SystemCaptureLiveActivityClient()
+        self.clipboardReceiptDisplayDuration = clipboardReceiptDisplayDuration
+        self.errorAlertDisplayDuration = errorAlertDisplayDuration
         self.onRequestError = onRequestError
     }
 
-    /// 供测试同步等待已入队的全部生命周期操作完成。
+    /// 供测试同步等待已入队的全部生命周期操作完成（不含仍在倒计时的延迟收起任务）。
     func waitForIdle() async {
+        await tailTask?.value
+    }
+
+    /// 供测试等待延迟收起任务也全部结束。
+    func waitForScheduledDismiss() async {
+        await scheduledDismissTask?.value
         await tailTask?.value
     }
 
@@ -110,13 +125,38 @@ final class IOSCaptureLiveActivityCoordinator {
         return next
     }
 
+    private func cancelScheduledDismiss() {
+        scheduledDismissTask?.cancel()
+        scheduledDismissTask = nil
+    }
+
+    private func scheduleDynamicIslandDismiss(
+        after delay: Duration,
+        expectedGeneration: UInt64,
+        finalContent: ActivityContent<VoxCaptureActivityAttributes.ContentState>
+    ) {
+        cancelScheduledDismiss()
+        scheduledDismissTask = Task { @MainActor [weak self] in
+            if delay > .zero {
+                try? await Task.sleep(for: delay)
+            }
+            guard !Task.isCancelled, let self, self.generation == expectedGeneration else { return }
+            self.scheduledDismissTask = nil
+            self.enqueue { [weak self] in
+                guard let self, self.generation == expectedGeneration else { return }
+                await self.client.endAll(content: finalContent, dismissalPolicy: .immediate)
+            }
+        }
+    }
+
     func start(modeRaw: String, startedAt: Date) {
+        cancelScheduledDismiss()
         generation &+= 1
         let expectedGeneration = generation
         isListeningGenerationActive = true
         activeStartedAt = startedAt
         activeBars = VoxCaptureIslandDisplayMapper.defaultRestBars
-        activePreviewText = nil
+        activeCharacterCount = 0
 
         enqueue { [weak self] in
             guard let self else { return }
@@ -140,7 +180,7 @@ final class IOSCaptureLiveActivityCoordinator {
                     isRecording: true,
                     phase: .listening,
                     audioBars: self.activeBars,
-                    livePreviewText: self.activePreviewText,
+                    characterCount: self.activeCharacterCount,
                     title: "正在聆听…"
                 ),
                 staleDate: nil
@@ -161,16 +201,14 @@ final class IOSCaptureLiveActivityCoordinator {
         elapsedSeconds: Int,
         startedAt: Date?,
         audioBars: [Double],
-        previewText: String?
+        characterCount: Int
     ) {
         let expectedGeneration = generation
         guard isListeningGenerationActive else { return }
         activeBars = VoxCaptureIslandDisplayMapper.normalizedBars(audioBars)
-        if let previewText {
-            activePreviewText = previewText
-        }
+        activeCharacterCount = max(0, characterCount)
         let capturedBars = activeBars
-        let capturedPreview = activePreviewText
+        let capturedCount = activeCharacterCount
         let resolvedStart = startedAt ?? activeStartedAt
 
         enqueue { [weak self] in
@@ -186,7 +224,7 @@ final class IOSCaptureLiveActivityCoordinator {
                     isRecording: true,
                     phase: .listening,
                     audioBars: capturedBars,
-                    livePreviewText: capturedPreview,
+                    characterCount: capturedCount,
                     title: "正在聆听…"
                 ),
                 staleDate: nil
@@ -199,17 +237,14 @@ final class IOSCaptureLiveActivityCoordinator {
         phaseRaw: String,
         modeRaw: String,
         title: String,
-        subtitle: String?,
-        previewText: String?
+        characterCount: Int
     ) {
         let expectedGeneration = generation
-        // 进入转写/润色阶段表示采集录音态已结束，但不递增值以免丢弃后续属于同一次采集的阶段切换。
+        // 进入转写/润色阶段表示采集录音态已结束，但不递增代次以免丢弃后续属于同一次采集的阶段切换。
         isListeningGenerationActive = false
-        if let previewText {
-            activePreviewText = previewText
-        }
+        activeCharacterCount = max(0, characterCount)
         let capturedBars = activeBars
-        let capturedPreview = previewText ?? activePreviewText
+        let capturedCount = activeCharacterCount
 
         enqueue { [weak self] in
             guard let self else { return }
@@ -225,9 +260,9 @@ final class IOSCaptureLiveActivityCoordinator {
                     isRecording: false,
                     phase: phase,
                     audioBars: capturedBars,
-                    livePreviewText: capturedPreview,
+                    characterCount: capturedCount,
                     title: title,
-                    subtitle: subtitle
+                    subtitle: nil
                 ),
                 staleDate: nil
             )
@@ -242,21 +277,24 @@ final class IOSCaptureLiveActivityCoordinator {
         priority: String,
         completedSubtasks: Int,
         totalSubtasks: Int,
-        previewText: String?
+        characterCount: Int
     ) {
         // 标记当前录音代次结束，阻止挂起中的 start 恢复后创建新的 listening Activity。
         isListeningGenerationActive = false
         let expectedGeneration = generation
-        let capturedPreview = previewText ?? activePreviewText
+        let capturedCount = max(0, characterCount)
         activeStartedAt = nil
-        activePreviewText = nil
+        activeCharacterCount = 0
 
         enqueue { [weak self] in
             guard let self else { return }
             guard self.generation == expectedGeneration else { return }
             let destination = VoxCaptureIslandDestination.inferred(from: modeRaw)
             let hasInteractiveTodo = destination == .todo && (todoID != nil && !(todoID?.isEmpty ?? true))
-            let receiptBanner = VoxCaptureIslandDisplayMapper.defaultReceiptBanner(for: destination)
+            let receiptBanner = VoxCaptureIslandDisplayMapper.defaultReceiptBanner(
+                for: destination,
+                characterCount: capturedCount
+            )
             let resolvedTitle = destination == .clipboard ? receiptBanner : title
             let finalState = VoxCaptureActivityAttributes.ContentState(
                 mode: destination.legacyModeLabel,
@@ -266,9 +304,10 @@ final class IOSCaptureLiveActivityCoordinator {
                 isRecording: false,
                 phase: hasInteractiveTodo ? .todoFocusPinned : .completedReceipt,
                 audioBars: VoxCaptureIslandDisplayMapper.defaultRestBars,
-                livePreviewText: capturedPreview,
+                characterCount: capturedCount,
                 todoID: hasInteractiveTodo ? todoID : nil,
                 title: resolvedTitle,
+                subtitle: nil,
                 priorityBadge: priority,
                 completedSubtasks: hasInteractiveTodo ? completedSubtasks : 0,
                 totalSubtasks: hasInteractiveTodo ? totalSubtasks : 0,
@@ -279,12 +318,15 @@ final class IOSCaptureLiveActivityCoordinator {
                 staleDate: Date().addingTimeInterval(hasInteractiveTodo ? 8 * 3600 : 10)
             )
             // 录音已结束且 AVAudioSession 已释放：可通过 AlertConfiguration 触发系统展开提示，
-            // 让用户在后台快捷指令录音完成后明确感知结果。
+            // 让用户在后台快捷指令录音完成后明确感知结果（仅状态与字数指标，不含正文）。
             let alertConfig: AlertConfiguration = {
                 if destination == .clipboard {
+                    let bodyText = capturedCount > 0
+                        ? "已复制 \(capturedCount) 字到系统剪贴板，可直接粘贴"
+                        : "文字已写入系统剪贴板，可直接粘贴"
                     return AlertConfiguration(
                         title: "已复制到剪贴板",
-                        body: "润色文字已写入剪贴板，可直接粘贴",
+                        body: LocalizedStringResource(stringLiteral: bodyText),
                         sound: .default
                     )
                 } else {
@@ -297,11 +339,12 @@ final class IOSCaptureLiveActivityCoordinator {
             }()
             await self.client.updateAll(content: finalContent, alertConfiguration: alertConfig)
             if !hasInteractiveTodo {
-                // 使用系统级 dismissalPolicy(.after) 替代依赖后台易挂起的 Task.sleep，
-                // 确保剪贴板回执展示足够时间（6 秒）后自动优雅收起。
-                await self.client.endAll(
-                    content: finalContent,
-                    dismissalPolicy: .after(Date().addingTimeInterval(6))
+                // ActivityUIDismissalPolicy.after 仅控制锁屏保留时长，调用 end 会立即从灵动岛撤下活动；
+                // 因此先保持活动处于完成态短暂展示（默认 5 秒）供用户确认灵动岛回执，到期后再结束活动。
+                self.scheduleDynamicIslandDismiss(
+                    after: self.clipboardReceiptDisplayDuration,
+                    expectedGeneration: expectedGeneration,
+                    finalContent: finalContent
                 )
             }
         }
@@ -311,7 +354,7 @@ final class IOSCaptureLiveActivityCoordinator {
         isListeningGenerationActive = false
         let expectedGeneration = generation
         activeStartedAt = nil
-        activePreviewText = nil
+        activeCharacterCount = 0
 
         enqueue { [weak self] in
             guard let self else { return }
@@ -325,8 +368,9 @@ final class IOSCaptureLiveActivityCoordinator {
                 isRecording: false,
                 phase: .errorAlert,
                 audioBars: VoxCaptureIslandDisplayMapper.defaultRestBars,
-                livePreviewText: reason,
+                characterCount: 0,
                 title: reason,
+                subtitle: nil,
                 statusReceiptText: "请重试"
             )
             let errorContent = ActivityContent(
@@ -339,19 +383,21 @@ final class IOSCaptureLiveActivityCoordinator {
                 sound: .default
             )
             await self.client.updateAll(content: errorContent, alertConfiguration: alertConfig)
-            await self.client.endAll(
-                content: errorContent,
-                dismissalPolicy: .after(Date().addingTimeInterval(4))
+            self.scheduleDynamicIslandDismiss(
+                after: self.errorAlertDisplayDuration,
+                expectedGeneration: expectedGeneration,
+                finalContent: errorContent
             )
         }
     }
 
     func abort() {
+        cancelScheduledDismiss()
         generation &+= 1
         let expectedGeneration = generation
         isListeningGenerationActive = false
         activeStartedAt = nil
-        activePreviewText = nil
+        activeCharacterCount = 0
 
         enqueue { [weak self] in
             guard let self else { return }

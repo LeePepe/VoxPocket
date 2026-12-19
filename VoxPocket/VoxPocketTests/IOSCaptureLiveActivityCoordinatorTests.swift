@@ -75,7 +75,11 @@ struct IOSCaptureLiveActivityCoordinatorTests {
     @Test func abortDuringStaleActivityCleanupPreventsGhostListeningActivity() async {
         let client = FakeCaptureLiveActivityClient()
         client.shouldSuspendOnCleanup = true
-        let coordinator = IOSCaptureLiveActivityCoordinator(client: client)
+        let coordinator = IOSCaptureLiveActivityCoordinator(
+            client: client,
+            clipboardReceiptDisplayDuration: .milliseconds(50),
+            errorAlertDisplayDuration: .milliseconds(50)
+        )
 
         coordinator.start(modeRaw: "text", startedAt: Date(timeIntervalSince1970: 1_000))
         await client.waitUntilCleanupEntered()
@@ -94,7 +98,11 @@ struct IOSCaptureLiveActivityCoordinatorTests {
     @Test func completionDuringStaleActivityCleanupPreventsGhostListeningActivityAfterCaptureEnded() async {
         let client = FakeCaptureLiveActivityClient()
         client.shouldSuspendOnCleanup = true
-        let coordinator = IOSCaptureLiveActivityCoordinator(client: client)
+        let coordinator = IOSCaptureLiveActivityCoordinator(
+            client: client,
+            clipboardReceiptDisplayDuration: .milliseconds(30),
+            errorAlertDisplayDuration: .milliseconds(30)
+        )
 
         coordinator.start(modeRaw: "text", startedAt: Date(timeIntervalSince1970: 1_000))
         await client.waitUntilCleanupEntered()
@@ -107,7 +115,7 @@ struct IOSCaptureLiveActivityCoordinatorTests {
             priority: "P1",
             completedSubtasks: 0,
             totalSubtasks: 0,
-            previewText: "快速语音文本"
+            characterCount: 12
         )
         client.resumeCleanup()
         await coordinator.waitForIdle()
@@ -115,15 +123,25 @@ struct IOSCaptureLiveActivityCoordinatorTests {
         #expect(client.requestedStates.isEmpty)
         #expect(client.updatedStates.last?.phase == .completedReceipt)
         #expect(client.updatedStates.last?.destination == .clipboard)
-        #expect(client.updatedStates.last?.statusReceiptText == "已复制到剪贴板")
+        #expect(client.updatedStates.last?.characterCount == 12)
+        #expect(client.updatedStates.last?.statusReceiptText == "已复制 · 12 字")
+        // 回执刚发出时保持活跃以留在灵动岛展示，不立即调用 endAll
+        #expect(client.endedPhases.isEmpty)
+
+        // 展示窗口期满后再结束活动
+        await coordinator.waitForScheduledDismiss()
         #expect(client.endedPhases.last == .completedReceipt)
     }
 
     @available(iOS 16.2, *)
     @MainActor
-    @Test func serializesNormalClipboardLifecycleAndErrorAlert() async throws {
+    @Test func serializesNormalClipboardLifecycleKeepsReceiptWindowAndHandlesErrorAlert() async throws {
         let client = FakeCaptureLiveActivityClient()
-        let coordinator = IOSCaptureLiveActivityCoordinator(client: client)
+        let coordinator = IOSCaptureLiveActivityCoordinator(
+            client: client,
+            clipboardReceiptDisplayDuration: .milliseconds(40),
+            errorAlertDisplayDuration: .milliseconds(40)
+        )
 
         let startedAt = Date(timeIntervalSince1970: 2_000)
         coordinator.start(modeRaw: "text", startedAt: startedAt)
@@ -132,7 +150,7 @@ struct IOSCaptureLiveActivityCoordinatorTests {
             elapsedSeconds: 2,
             startedAt: startedAt,
             audioBars: [0.3, 0.6, 0.9, 0.6, 0.3],
-            previewText: "测试实时字幕"
+            characterCount: 6
         )
         await coordinator.waitForIdle()
 
@@ -140,8 +158,7 @@ struct IOSCaptureLiveActivityCoordinatorTests {
             phaseRaw: "refining",
             modeRaw: "text",
             title: "AI 润色中…",
-            subtitle: nil,
-            previewText: "测试实时字幕"
+            characterCount: 6
         )
         coordinator.completeWithReceipt(
             modeRaw: "text",
@@ -150,7 +167,7 @@ struct IOSCaptureLiveActivityCoordinatorTests {
             priority: "P1",
             completedSubtasks: 0,
             totalSubtasks: 0,
-            previewText: "测试实时字幕。"
+            characterCount: 7
         )
         await coordinator.waitForIdle()
 
@@ -158,17 +175,20 @@ struct IOSCaptureLiveActivityCoordinatorTests {
         #expect(client.requestedStates.count == 1)
         #expect(firstRequested.phase == .listening)
         #expect(firstRequested.destination == .clipboard)
+        // 回执窗口内尚未 end，确保剪贴板回执在灵动岛短暂停留
         #expect(client.events == [
             "cleanup-begin",
             "cleanup-end",
             "request:listening",
             "update:listening:alert=false",
             "update:refining:alert=false",
-            "update:completedReceipt:alert=true",
-            "end:completedReceipt"
+            "update:completedReceipt:alert=true"
         ])
 
-        // 验证空语音/失败路径进入 .errorAlert 并弹出提醒
+        await coordinator.waitForScheduledDismiss()
+        #expect(client.events.last == "end:completedReceipt")
+
+        // 验证空语音/失败路径进入 .errorAlert、先短暂停留再自动结束
         coordinator.start(modeRaw: "text", startedAt: Date(timeIntervalSince1970: 3_000))
         await coordinator.waitForIdle()
         coordinator.fail(modeRaw: "text", reason: "未检测到语音")
@@ -176,7 +196,42 @@ struct IOSCaptureLiveActivityCoordinatorTests {
         #expect(client.requestedStates.count == 2)
         #expect(client.updatedStates.last?.phase == .errorAlert)
         #expect(client.updatedStates.last?.title == "未检测到语音")
+        #expect(client.endedPhases.count == 1)
+
+        await coordinator.waitForScheduledDismiss()
         #expect(client.endedPhases.last == .errorAlert)
+    }
+
+    @available(iOS 16.2, *)
+    @MainActor
+    @Test func newStartCancelsPendingReceiptDismissalFromPreviousGeneration() async {
+        let client = FakeCaptureLiveActivityClient()
+        let coordinator = IOSCaptureLiveActivityCoordinator(
+            client: client,
+            clipboardReceiptDisplayDuration: .milliseconds(120),
+            errorAlertDisplayDuration: .milliseconds(120)
+        )
+
+        coordinator.start(modeRaw: "text", startedAt: Date(timeIntervalSince1970: 4_000))
+        await coordinator.waitForIdle()
+        coordinator.completeWithReceipt(
+            modeRaw: "text",
+            todoID: nil,
+            title: "已复制到剪贴板",
+            priority: "P1",
+            completedSubtasks: 0,
+            totalSubtasks: 0,
+            characterCount: 10
+        )
+        await coordinator.waitForIdle()
+
+        // 在旧回执 120ms 倒计时结束前开启新一轮录音：旧倒计时必须被取消，绝不能误杀新录音活动
+        coordinator.start(modeRaw: "text", startedAt: Date(timeIntervalSince1970: 4_001))
+        await coordinator.waitForIdle()
+        try? await Task.sleep(for: .milliseconds(180))
+
+        #expect(client.requestedStates.count == 2)
+        #expect(client.endedPhases.isEmpty)
     }
 }
 #endif

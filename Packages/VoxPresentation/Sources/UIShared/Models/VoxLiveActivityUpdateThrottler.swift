@@ -1,55 +1,52 @@
 import Foundation
 
-/// 灵动岛实时更新快照（纯值类型；文本仅在内存态传递，严禁写入日志或遥测）。
+/// 灵动岛实时更新快照（纯值类型；遵守宪法 IV 隐私红线：仅携带 5 柱波形与非敏感字数指标，绝不携带转写/精炼文本）。
 public struct VoxLiveActivityStreamUpdate: Equatable, Sendable {
     public let audioBars: [Double]
-    public let previewText: String?
+    public let characterCount: Int
 
-    public init(audioBars: [Double], previewText: String?) {
+    public init(audioBars: [Double], characterCount: Int) {
         self.audioBars = audioBars
-        self.previewText = previewText
+        self.characterCount = max(0, characterCount)
     }
 }
 
-/// 纯 Swift 节流器 + 5 柱波形采样器：合并高频音频电平与实时转写/润色文本，
+/// 纯 Swift 节流器 + 5 柱波形采样器：合并高频音频电平与非敏感识别字数，
 /// 按 250ms–350ms 最小间隔且仅在发生实质变化时触发灵动岛更新，避免 ActivityKit 限流。
-/// 被节流窗口抑制的最新预览文本会被暂存，并在后续任意更新或尾随 flush（`flushPending(now:)`）时完整送达，不丢字。
+/// 被节流窗口抑制的最新字数变化会被暂存，并在后续任意更新或尾随 flush（`flushPending(now:)`）时送达。
 public struct VoxLiveActivityUpdateThrottler: Sendable {
     public static let barCount = 5
     public static let restBars: [Double] = [0.20, 0.30, 0.38, 0.30, 0.20]
 
     public let minInterval: TimeInterval
     private let barChangeThreshold: Double
-    private let maxPreviewLength: Int
 
     private var lastEmitDate: Date?
     private var lastEmittedBars: [Double]?
-    private var lastEmittedPreview: String?
-    private var latestPreview: String?
-    private var hasPendingPreview = false
+    private var lastEmittedCharacterCount: Int = 0
+    private var latestCharacterCount: Int = 0
+    private var hasPendingCharacterCount = false
     private var history: [Double]
     private var smoothedLevel: Double = 0
     private var hasReceivedAudioSample = false
 
     public init(
         minInterval: TimeInterval = 0.30,
-        barChangeThreshold: Double = 0.06,
-        maxPreviewLength: Int = 80
+        barChangeThreshold: Double = 0.06
     ) {
         self.minInterval = max(0.05, minInterval)
         self.barChangeThreshold = max(0.01, barChangeThreshold)
-        self.maxPreviewLength = max(12, maxPreviewLength)
         self.history = Self.restBars
     }
 
-    /// 是否存在因节流窗口暂未推送的最新预览文本。
-    public var hasPendingPreviewUpdate: Bool {
-        hasPendingPreview && latestPreview != lastEmittedPreview
+    /// 是否存在因节流窗口暂未推送的最新字数更新。
+    public var hasPendingCharacterCountUpdate: Bool {
+        hasPendingCharacterCount && latestCharacterCount != lastEmittedCharacterCount
     }
 
     /// 距离下一次允许发送尾随更新还需等待的秒数（无待发送更新时返回 `nil`）。
-    public func remainingDelayForPendingPreview(now: Date = Date()) -> TimeInterval? {
-        guard hasPendingPreviewUpdate else { return nil }
+    public func remainingDelayForPendingUpdate(now: Date = Date()) -> TimeInterval? {
+        guard hasPendingCharacterCountUpdate else { return nil }
         guard let lastEmitDate else { return 0 }
         let elapsed = now.timeIntervalSince(lastEmitDate)
         return max(0, minInterval - elapsed)
@@ -58,9 +55,9 @@ public struct VoxLiveActivityUpdateThrottler: Sendable {
     public mutating func reset() {
         lastEmitDate = nil
         lastEmittedBars = nil
-        lastEmittedPreview = nil
-        latestPreview = nil
-        hasPendingPreview = false
+        lastEmittedCharacterCount = 0
+        latestCharacterCount = 0
+        hasPendingCharacterCount = false
         history = Self.restBars
         smoothedLevel = 0
         hasReceivedAudioSample = false
@@ -68,7 +65,7 @@ public struct VoxLiveActivityUpdateThrottler: Sendable {
 
     public mutating func ingest(
         audioLevel: Float? = nil,
-        previewText: String? = nil,
+        characterCount: Int? = nil,
         now: Date = Date(),
         force: Bool = false
     ) -> VoxLiveActivityStreamUpdate? {
@@ -77,17 +74,17 @@ public struct VoxLiveActivityUpdateThrottler: Sendable {
             advanceWaveform(with: audioLevel)
         }
 
-        if let previewText {
-            let sanitized = Self.sanitizePreview(previewText, maxLength: maxPreviewLength)
-            if sanitized != latestPreview {
-                latestPreview = sanitized
+        if let characterCount {
+            let clamped = max(0, characterCount)
+            if clamped != latestCharacterCount {
+                latestCharacterCount = clamped
             }
-            hasPendingPreview = (latestPreview != lastEmittedPreview)
+            hasPendingCharacterCount = (latestCharacterCount != lastEmittedCharacterCount)
         }
 
-        let targetPreview = latestPreview
+        let targetCount = latestCharacterCount
         let currentBars = shapedBars()
-        let previewChanged = targetPreview != lastEmittedPreview
+        let countChanged = targetCount != lastEmittedCharacterCount
         let barsChanged: Bool
         if audioLevel != nil || hasReceivedAudioSample {
             barsChanged = Self.barsSignificantlyChanged(
@@ -99,27 +96,35 @@ public struct VoxLiveActivityUpdateThrottler: Sendable {
             barsChanged = false
         }
 
-        guard force || previewChanged || barsChanged else {
+        guard force || countChanged || barsChanged else {
             return nil
         }
 
-        // 首次识别出非空转写文字时不受前一次纯音频节流窗口阻塞，让用户立刻看到首句实时字幕。
-        let isFirstNonEmptyPreview = (lastEmittedPreview == nil && targetPreview != nil)
-        if !force && !isFirstNonEmptyPreview, let lastEmitDate, now.timeIntervalSince(lastEmitDate) < minInterval {
+        // 首次识别出有效字数时不受前一次纯音频节流窗口阻塞，让用户立刻看到采集进度反馈。
+        let isFirstNonZeroCount = (lastEmittedCharacterCount == 0 && targetCount > 0)
+        if !force && !isFirstNonZeroCount, let lastEmitDate, now.timeIntervalSince(lastEmitDate) < minInterval {
             return nil
         }
 
         lastEmitDate = now
         lastEmittedBars = currentBars
-        lastEmittedPreview = targetPreview
-        hasPendingPreview = false
-        return VoxLiveActivityStreamUpdate(audioBars: currentBars, previewText: targetPreview)
+        lastEmittedCharacterCount = targetCount
+        hasPendingCharacterCount = false
+        return VoxLiveActivityStreamUpdate(audioBars: currentBars, characterCount: targetCount)
     }
 
-    /// 在节流窗口结束后刷新被暂存的尾随预览更新（如说话停顿或精炼最后一段后无新事件到来时）。
+    /// 在节流窗口结束后刷新被暂存的尾随字数更新（如说话停顿或精炼收尾无新事件到来时）。
     public mutating func flushPending(now: Date = Date(), force: Bool = false) -> VoxLiveActivityStreamUpdate? {
-        guard hasPendingPreviewUpdate else { return nil }
-        return ingest(audioLevel: nil, previewText: nil, now: now, force: force)
+        guard hasPendingCharacterCountUpdate else { return nil }
+        return ingest(audioLevel: nil, characterCount: nil, now: now, force: force)
+    }
+
+    /// 计算去除首尾与多余空白后的可见字符数（仅返回整型计数，不保留原文）。
+    public static func nonWhitespaceCharacterCount(of text: String) -> Int {
+        text
+            .replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .count
     }
 
     private mutating func advanceWaveform(with rawLevel: Float) {
@@ -153,16 +158,5 @@ public struct VoxLiveActivityUpdateThrottler: Sendable {
             return true
         }
         return false
-    }
-
-    public static func sanitizePreview(_ text: String, maxLength: Int = 80) -> String? {
-        let collapsed = text
-            .replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !collapsed.isEmpty else { return nil }
-        if collapsed.count <= maxLength {
-            return collapsed
-        }
-        return String(collapsed.prefix(max(1, maxLength - 1))) + "…"
     }
 }

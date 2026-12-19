@@ -6,6 +6,7 @@ import AppIntents
 import WidgetKit
 
 public struct VoxCaptureActivityAttributes: ActivityAttributes {
+    /// 灵动岛状态负载（遵守宪法 IV 隐私红线：绝不携带实时转写、精炼正文或剪贴板文本内容，仅携带计时、波形、阶段与字数指标）。
     public struct ContentState: Codable, Hashable, Sendable {
         public var mode: String
         public var destination: VoxCaptureIslandDestination
@@ -14,7 +15,7 @@ public struct VoxCaptureActivityAttributes: ActivityAttributes {
         public var isRecording: Bool
         public var phase: VoxCaptureIslandPhase
         public var audioBars: [Double]
-        public var livePreviewText: String?
+        public var characterCount: Int
         public var todoID: String?
         public var title: String
         public var subtitle: String?
@@ -32,7 +33,7 @@ public struct VoxCaptureActivityAttributes: ActivityAttributes {
             isRecording: Bool = true,
             phase: VoxCaptureIslandPhase = .listening,
             audioBars: [Double] = VoxCaptureIslandDisplayMapper.defaultRestBars,
-            livePreviewText: String? = nil,
+            characterCount: Int = 0,
             todoID: String? = nil,
             title: String = "正在聆听…",
             subtitle: String? = nil,
@@ -50,13 +51,7 @@ public struct VoxCaptureActivityAttributes: ActivityAttributes {
             self.isRecording = isRecording
             self.phase = phase
             self.audioBars = VoxCaptureIslandDisplayMapper.normalizedBars(audioBars)
-            let previewLimit = (phase == .completedReceipt && resolvedDestination == .clipboard)
-                ? VoxCaptureIslandDisplayMapper.maxClipboardSummaryLength
-                : VoxCaptureIslandDisplayMapper.maxLivePreviewLength
-            self.livePreviewText = VoxCaptureIslandDisplayMapper.sanitizePreviewText(
-                livePreviewText,
-                maxLength: previewLimit
-            )
+            self.characterCount = max(0, characterCount)
             self.todoID = todoID
             self.title = String(title.prefix(24))
             self.subtitle = subtitle.map { String($0.prefix(64)) }
@@ -69,7 +64,7 @@ public struct VoxCaptureActivityAttributes: ActivityAttributes {
 
         private enum CodingKeys: String, CodingKey {
             case mode, destination, elapsedSeconds, recordingStartedAt, isRecording, phase
-            case audioBars, livePreviewText, todoID, title, subtitle, priorityBadge
+            case audioBars, characterCount, todoID, title, subtitle, priorityBadge
             case subtasks, completedSubtasks, totalSubtasks, statusReceiptText
         }
 
@@ -84,7 +79,7 @@ public struct VoxCaptureActivityAttributes: ActivityAttributes {
             let phase = try container.decodeIfPresent(VoxCaptureIslandPhase.self, forKey: .phase) ?? .listening
             let audioBars = try container.decodeIfPresent([Double].self, forKey: .audioBars)
                 ?? VoxCaptureIslandDisplayMapper.defaultRestBars
-            let livePreviewText = try container.decodeIfPresent(String.self, forKey: .livePreviewText)
+            let characterCount = try container.decodeIfPresent(Int.self, forKey: .characterCount) ?? 0
             let todoID = try container.decodeIfPresent(String.self, forKey: .todoID)
             let title = try container.decodeIfPresent(String.self, forKey: .title) ?? ""
             let subtitle = try container.decodeIfPresent(String.self, forKey: .subtitle)
@@ -101,7 +96,7 @@ public struct VoxCaptureActivityAttributes: ActivityAttributes {
                 isRecording: isRecording,
                 phase: phase,
                 audioBars: audioBars,
-                livePreviewText: livePreviewText,
+                characterCount: characterCount,
                 todoID: todoID,
                 title: title,
                 subtitle: subtitle,
@@ -306,12 +301,11 @@ private struct VoxIslandExpandedBottomBody: View {
 
     var body: some View {
         let accent = state.phase.accentColor
-        let preview = VoxCaptureIslandDisplayMapper.primaryPreviewText(
+        let statusDetail = VoxCaptureIslandDisplayMapper.statusDetailText(
             phase: state.phase,
             destination: state.destination,
-            livePreviewText: state.livePreviewText,
-            subtitle: state.subtitle,
-            title: state.title
+            characterCount: state.characterCount,
+            errorMessage: state.phase == .errorAlert ? state.title : nil
         )
 
         if state.isRecording {
@@ -324,9 +318,9 @@ private struct VoxIslandExpandedBottomBody: View {
                         spacing: 3,
                         maxHeight: 24
                     )
-                    Text(preview)
+                    Text(statusDetail)
                         .font(.subheadline.weight(.medium))
-                        .foregroundStyle(state.livePreviewText == nil ? .white.opacity(0.60) : .white)
+                        .foregroundStyle(state.characterCount > 0 ? .white : .white.opacity(0.72))
                         .lineLimit(2)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
@@ -360,17 +354,15 @@ private struct VoxIslandExpandedBottomBody: View {
                     spacing: 2.5,
                     maxHeight: 20
                 )
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(preview)
-                        .font(.footnote.weight(.medium))
-                        .foregroundStyle(.white.opacity(0.92))
-                        .lineLimit(2)
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
+                Text(statusDetail)
+                    .font(.footnote.weight(.medium))
+                    .foregroundStyle(.white.opacity(0.92))
+                    .lineLimit(2)
+                    .frame(maxWidth: .infinity, alignment: .leading)
             }
         } else if state.phase == .errorAlert {
             HStack(spacing: 8) {
-                Text(preview)
+                Text(statusDetail)
                     .font(.footnote.weight(.medium))
                     .foregroundStyle(.white.opacity(0.9))
                     .lineLimit(2)
@@ -383,17 +375,22 @@ private struct VoxIslandExpandedBottomBody: View {
                 .tint(accent)
             }
         } else if state.destination == .clipboard || state.todoID == nil || (state.todoID?.isEmpty ?? true) {
-            VStack(alignment: .leading, spacing: 4) {
-                Text(preview)
-                    .font(.footnote.weight(.medium))
-                    .foregroundStyle(.white.opacity(0.92))
-                    .lineLimit(2)
-                Text("已复制到系统剪贴板，可直接粘贴")
-                    .font(.caption2)
-                    .foregroundStyle(accent.opacity(0.92))
-                    .lineLimit(1)
+            HStack(spacing: 8) {
+                Image(systemName: "doc.on.clipboard.fill")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(accent)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(statusDetail)
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(.white.opacity(0.94))
+                        .lineLimit(2)
+                    Text("正文仅保留在 App 与系统剪贴板内")
+                        .font(.caption2)
+                        .foregroundStyle(.white.opacity(0.62))
+                        .lineLimit(1)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
         } else {
             VoxIslandTodoInteractiveBody(state: state, accent: accent)
         }
@@ -468,12 +465,11 @@ private struct VoxCaptureLockScreenCard: View {
 
     var body: some View {
         let accent = state.phase.accentColor
-        let preview = VoxCaptureIslandDisplayMapper.primaryPreviewText(
+        let statusDetail = VoxCaptureIslandDisplayMapper.statusDetailText(
             phase: state.phase,
             destination: state.destination,
-            livePreviewText: state.livePreviewText,
-            subtitle: state.subtitle,
-            title: state.title
+            characterCount: state.characterCount,
+            errorMessage: state.phase == .errorAlert ? state.title : nil
         )
 
         VStack(alignment: .leading, spacing: 10) {
@@ -492,9 +488,9 @@ private struct VoxCaptureLockScreenCard: View {
                         spacing: 3,
                         maxHeight: 24
                     )
-                    Text(preview)
+                    Text(statusDetail)
                         .font(.subheadline.weight(.medium))
-                        .foregroundStyle(state.livePreviewText == nil ? .white.opacity(0.62) : .white)
+                        .foregroundStyle(state.characterCount > 0 ? .white : .white.opacity(0.72))
                         .lineLimit(2)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
@@ -525,7 +521,7 @@ private struct VoxCaptureLockScreenCard: View {
                             .font(.subheadline.weight(.bold))
                             .foregroundStyle(.white)
                             .lineLimit(1)
-                        Text(preview)
+                        Text(statusDetail)
                             .font(.caption)
                             .foregroundStyle(.white.opacity(0.75))
                             .lineLimit(1)
@@ -547,7 +543,7 @@ private struct VoxCaptureLockScreenCard: View {
                     }
                 }
             } else {
-                Text(preview)
+                Text(statusDetail)
                     .font(.subheadline.weight(.medium))
                     .foregroundStyle(.white.opacity(0.92))
                     .lineLimit(2)

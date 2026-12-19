@@ -30,6 +30,7 @@ final class WidgetUITests: XCTestCase {
         XCTAssertEqual(VoxCaptureIslandPhase.completedReceipt.localizedTitle(for: .clipboard), "已复制")
         XCTAssertEqual(VoxCaptureIslandPhase.completedReceipt.localizedTitle(for: .todo), "已存入待办")
         XCTAssertEqual(VoxCaptureIslandDisplayMapper.defaultReceiptBanner(for: .clipboard), "已复制到剪贴板")
+        XCTAssertEqual(VoxCaptureIslandDisplayMapper.defaultReceiptBanner(for: .clipboard, characterCount: 12), "已复制 · 12 字")
         XCTAssertEqual(VoxCaptureIslandDisplayMapper.defaultReceiptBanner(for: .todo), "已存入待办")
         XCTAssertNotEqual(VoxCaptureIslandDisplayMapper.defaultReceiptBanner(for: .clipboard), "✓ 已入库")
     }
@@ -80,7 +81,7 @@ final class WidgetUITests: XCTestCase {
         )
     }
 
-    func test_waveform_bars_normalization_and_preview_sanitization() {
+    func test_waveform_bars_normalization_and_metrics_only_status_detail() {
         let emptyBars = VoxCaptureIslandDisplayMapper.normalizedBars([])
         XCTAssertEqual(emptyBars.count, 5)
 
@@ -88,38 +89,44 @@ final class WidgetUITests: XCTestCase {
         XCTAssertEqual(weirdBars.count, 5)
         XCTAssertTrue(weirdBars.allSatisfy { $0 >= 0.12 && $0 <= 1.0 })
 
-        let longPreview = String(repeating: "语", count: 100)
-        let clipped = VoxCaptureIslandDisplayMapper.sanitizePreviewText(longPreview)
-        XCTAssertEqual(clipped?.count, 80)
-        XCTAssertTrue(clipped?.hasSuffix("…") == true)
-
-        let clipboardSummary = VoxCaptureIslandDisplayMapper.primaryPreviewText(
-            phase: .completedReceipt,
-            destination: .clipboard,
-            livePreviewText: String(repeating: "字", count: 90),
-            subtitle: nil,
-            title: "ignored"
-        )
-        XCTAssertEqual(clipboardSummary.count, 60)
-        XCTAssertTrue(clipboardSummary.hasSuffix("…"))
-
         XCTAssertEqual(
-            VoxCaptureIslandDisplayMapper.primaryPreviewText(
+            VoxCaptureIslandDisplayMapper.statusDetailText(
                 phase: .listening,
                 destination: .clipboard,
-                livePreviewText: nil,
-                subtitle: nil,
-                title: "正在聆听…"
+                characterCount: 0
             ),
-            "请开始说话…"
+            "正在聆听，说完点按完成即可复制"
         )
         XCTAssertEqual(
-            VoxCaptureIslandDisplayMapper.primaryPreviewText(
+            VoxCaptureIslandDisplayMapper.statusDetailText(
+                phase: .listening,
+                destination: .clipboard,
+                characterCount: 15
+            ),
+            "已识别 15 字 · 语音实时采集"
+        )
+        XCTAssertEqual(
+            VoxCaptureIslandDisplayMapper.statusDetailText(
+                phase: .refining,
+                destination: .clipboard,
+                characterCount: 24
+            ),
+            "AI 正在整理润色（24 字）…"
+        )
+        XCTAssertEqual(
+            VoxCaptureIslandDisplayMapper.statusDetailText(
+                phase: .completedReceipt,
+                destination: .clipboard,
+                characterCount: 18
+            ),
+            "已复制 18 字到系统剪贴板，可直接粘贴"
+        )
+        XCTAssertEqual(
+            VoxCaptureIslandDisplayMapper.statusDetailText(
                 phase: .errorAlert,
                 destination: .clipboard,
-                livePreviewText: nil,
-                subtitle: nil,
-                title: "未检测到语音"
+                characterCount: 0,
+                errorMessage: "未检测到语音"
             ),
             "未检测到语音"
         )
@@ -163,8 +170,8 @@ final class WidgetUITests: XCTestCase {
         XCTAssertTrue(cancelInvoked)
     }
 
-    func test_content_state_codable_backward_compatibility_and_fields() throws {
-        // 模拟旧版本缺少 destination / recordingStartedAt / audioBars / livePreviewText 的 JSON
+    func test_content_state_codable_backward_compatibility_and_metrics_only_fields() throws {
+        // 模拟旧版本缺少 destination / recordingStartedAt / audioBars / characterCount 的 JSON
         let legacyJSON = """
         {
           "mode": "复制文字",
@@ -181,8 +188,8 @@ final class WidgetUITests: XCTestCase {
         let decoded = try JSONDecoder().decode(VoxCaptureActivityAttributes.ContentState.self, from: legacyJSON)
         XCTAssertEqual(decoded.destination, .clipboard)
         XCTAssertEqual(decoded.audioBars.count, 5)
+        XCTAssertEqual(decoded.characterCount, 0)
         XCTAssertNil(decoded.recordingStartedAt)
-        XCTAssertNil(decoded.livePreviewText)
 
         let startedAt = Date(timeIntervalSince1970: 1_700_000_000)
         let modern = VoxCaptureActivityAttributes.ContentState(
@@ -193,12 +200,15 @@ final class WidgetUITests: XCTestCase {
             isRecording: true,
             phase: .listening,
             audioBars: [0.2, 0.5, 0.9, 0.6, 0.3],
-            livePreviewText: "今天下午三点开评审会",
+            characterCount: 16,
             title: "正在聆听…"
         )
+        let encodedData = try JSONEncoder().encode(modern)
+        let encodedString = String(decoding: encodedData, as: UTF8.self)
+        XCTAssertFalse(encodedString.contains("livePreviewText"))
         let roundTripped = try JSONDecoder().decode(
             VoxCaptureActivityAttributes.ContentState.self,
-            from: JSONEncoder().encode(modern)
+            from: encodedData
         )
         XCTAssertEqual(roundTripped, modern)
     }

@@ -290,7 +290,11 @@ public final class VoxWorkspaceViewModel: ObservableObject, VoxWorkspaceViewStat
                 liveTranscription = "把刚才散步想到的播客开场白记一下，先从一个深夜收到听众来信的故事切入"
             }
             audioLevel = 0.72
-            emitLiveActivityStreamUpdate(audioLevel: 0.72, previewText: liveTranscription, force: true)
+            emitLiveActivityStreamUpdate(
+                audioLevel: 0.72,
+                characterCount: VoxLiveActivityUpdateThrottler.nonWhitespaceCharacterCount(of: liveTranscription),
+                force: true
+            )
             return
         }
         guard let recordingUseCase else { return }
@@ -362,19 +366,17 @@ public final class VoxWorkspaceViewModel: ObservableObject, VoxWorkspaceViewStat
         liveActivityThrottler.reset()
         let mode: CaptureMode = { if case .recording(let mode) = captureState { return mode }; return selectedCaptureMode }()
         captureState = .transcribing
-        var transcribingInfo: [String: Any] = [
-            "phase": "transcribing",
-            "mode": mode.rawValue,
-            "title": "语音转写中…",
-            "hex": "#578FE6"
-        ]
-        if let livePreview = VoxLiveActivityUpdateThrottler.sanitizePreview(liveTranscription) {
-            transcribingInfo["previewText"] = livePreview
-        }
+        let transcribingCharCount = VoxLiveActivityUpdateThrottler.nonWhitespaceCharacterCount(of: liveTranscription)
         NotificationCenter.default.post(
             name: Notification.Name("vox.liveActivity.phaseUpdated"),
             object: nil,
-            userInfo: transcribingInfo
+            userInfo: [
+                "phase": "transcribing",
+                "mode": mode.rawValue,
+                "title": "语音转写中…",
+                "characterCount": transcribingCharCount,
+                "hex": "#578FE6"
+            ]
         )
         let stoppedDuration = recordingUseCase?.state.duration ?? durationSeconds
         if !isDemoRecordingEnabled, let recordingUseCase {
@@ -424,20 +426,17 @@ public final class VoxWorkspaceViewModel: ObservableObject, VoxWorkspaceViewStat
             liveActivityTrailingFlushTask = nil
             liveActivityThrottler.reset()
             captureState = .refining(mode: mode)
-            var refiningInfo: [String: Any] = [
-                "phase": "refining",
-                "mode": mode.rawValue,
-                "title": "AI 润色中…",
-                "subtitle": String(raw.prefix(40)),
-                "hex": "#9480E6"
-            ]
-            if let preview = VoxLiveActivityUpdateThrottler.sanitizePreview(raw) {
-                refiningInfo["previewText"] = preview
-            }
+            let refiningCharCount = VoxLiveActivityUpdateThrottler.nonWhitespaceCharacterCount(of: raw)
             NotificationCenter.default.post(
                 name: Notification.Name("vox.liveActivity.phaseUpdated"),
                 object: nil,
-                userInfo: refiningInfo
+                userInfo: [
+                    "phase": "refining",
+                    "mode": mode.rawValue,
+                    "title": "AI 润色中…",
+                    "characterCount": refiningCharCount,
+                    "hex": "#9480E6"
+                ]
             )
             if refined.isEmpty, let refinementUseCase, refinementUseCase.isConfigured {
                 try await refinementUseCase.refine(customPrompt: nil)
@@ -493,19 +492,18 @@ public final class VoxWorkspaceViewModel: ObservableObject, VoxWorkspaceViewStat
                 lastCopiedBannerText = "已存入待办"
             }
             latestCompletedText = finalCopyText
-            var completedInfo: [String: Any] = [
+            let finalCharCount = VoxLiveActivityUpdateThrottler.nonWhitespaceCharacterCount(of: finalCopyText)
+            let completedInfo: [String: Any] = [
                 "phase": "completedReceipt",
                 "mode": mode.rawValue,
                 "todoID": outcome.todo?.id.uuidString ?? "",
-                "title": mode == .text ? "已复制到剪贴板" : (outcome.todo?.title ?? String(finalCopyText.prefix(20))),
+                "title": mode == .text ? "已复制到剪贴板" : (outcome.todo?.title ?? "已存入待办"),
                 "priority": outcome.todo?.priority.rawValue ?? "P1",
                 "completedSubtasks": outcome.todo?.subtasks.filter(\.isCompleted).count ?? 0,
                 "totalSubtasks": outcome.todo?.subtasks.count ?? 0,
+                "characterCount": finalCharCount,
                 "hex": "#57BD99"
             ]
-            if let summary = VoxLiveActivityUpdateThrottler.sanitizePreview(finalCopyText, maxLength: 60) {
-                completedInfo["previewText"] = summary
-            }
             NotificationCenter.default.post(
                 name: Notification.Name("vox.liveActivity.completedReceipt"),
                 object: nil,
@@ -1061,7 +1059,9 @@ public final class VoxWorkspaceViewModel: ObservableObject, VoxWorkspaceViewStat
                 guard let self, !isDemoRecordingEnabled else { return }
                 liveTranscription = text
                 if isRecordingActive {
-                    emitLiveActivityStreamUpdate(previewText: text)
+                    emitLiveActivityStreamUpdate(
+                        characterCount: VoxLiveActivityUpdateThrottler.nonWhitespaceCharacterCount(of: text)
+                    )
                 }
             }
             .store(in: &subscriptions)
@@ -1071,7 +1071,9 @@ public final class VoxWorkspaceViewModel: ObservableObject, VoxWorkspaceViewStat
                 guard let self, !isDemoRecordingEnabled else { return }
                 if isProcessingCapture {
                     streamingRefinedText = text
-                    emitLiveActivityProcessingPreviewUpdate(text: text)
+                    emitLiveActivityProcessingCountUpdate(
+                        characterCount: VoxLiveActivityUpdateThrottler.nonWhitespaceCharacterCount(of: text)
+                    )
                 }
             }
             .store(in: &subscriptions)
@@ -1088,13 +1090,13 @@ public final class VoxWorkspaceViewModel: ObservableObject, VoxWorkspaceViewStat
 
     private func emitLiveActivityStreamUpdate(
         audioLevel: Float? = nil,
-        previewText: String? = nil,
+        characterCount: Int? = nil,
         force: Bool = false
     ) {
         guard isRecordingActive else { return }
         if let update = liveActivityThrottler.ingest(
             audioLevel: audioLevel,
-            previewText: previewText,
+            characterCount: characterCount,
             force: force
         ) {
             liveActivityTrailingFlushTask?.cancel()
@@ -1109,13 +1111,11 @@ public final class VoxWorkspaceViewModel: ObservableObject, VoxWorkspaceViewStat
         var info: [String: Any] = [
             "mode": activeCaptureModeForLiveActivity().rawValue,
             "seconds": recordingElapsedSeconds,
-            "audioBars": update.audioBars
+            "audioBars": update.audioBars,
+            "characterCount": update.characterCount
         ]
         if let startedAt = recordingStartedAt {
             info["startedAt"] = startedAt
-        }
-        if let preview = update.previewText {
-            info["previewText"] = preview
         }
         NotificationCenter.default.post(
             name: Notification.Name("vox.liveActivity.liveStreamUpdated"),
@@ -1124,19 +1124,18 @@ public final class VoxWorkspaceViewModel: ObservableObject, VoxWorkspaceViewStat
         )
     }
 
-    private func emitLiveActivityProcessingPreviewUpdate(text: String) {
+    private func emitLiveActivityProcessingCountUpdate(characterCount: Int) {
         guard case .refining(let mode) = captureState else { return }
-        if let update = liveActivityThrottler.ingest(previewText: text),
-           let preview = update.previewText {
+        if let update = liveActivityThrottler.ingest(characterCount: characterCount) {
             liveActivityTrailingFlushTask?.cancel()
             liveActivityTrailingFlushTask = nil
-            postLiveActivityRefiningPreview(mode: mode, preview: preview)
+            postLiveActivityRefiningProgress(mode: mode, characterCount: update.characterCount)
             return
         }
         scheduleTrailingLiveActivityFlushIfNeeded()
     }
 
-    private func postLiveActivityRefiningPreview(mode: CaptureMode, preview: String) {
+    private func postLiveActivityRefiningProgress(mode: CaptureMode, characterCount: Int) {
         NotificationCenter.default.post(
             name: Notification.Name("vox.liveActivity.phaseUpdated"),
             object: nil,
@@ -1144,15 +1143,15 @@ public final class VoxWorkspaceViewModel: ObservableObject, VoxWorkspaceViewStat
                 "phase": "refining",
                 "mode": mode.rawValue,
                 "title": "AI 润色中…",
-                "previewText": preview,
+                "characterCount": characterCount,
                 "hex": "#9480E6"
             ]
         )
     }
 
-    /// 节流窗口内被暂存的最新字幕/精炼文本，在窗口结束后自动尾随推送，避免停顿或收尾丢字。
+    /// 节流窗口内被暂存的最新字数指标，在窗口结束后自动尾随推送，避免停顿或收尾遗漏进度。
     private func scheduleTrailingLiveActivityFlushIfNeeded() {
-        guard let delay = liveActivityThrottler.remainingDelayForPendingPreview() else { return }
+        guard let delay = liveActivityThrottler.remainingDelayForPendingUpdate() else { return }
         liveActivityTrailingFlushTask?.cancel()
         liveActivityTrailingFlushTask = Task { @MainActor [weak self] in
             if delay > 0 {
@@ -1163,8 +1162,8 @@ public final class VoxWorkspaceViewModel: ObservableObject, VoxWorkspaceViewStat
             guard let update = self.liveActivityThrottler.flushPending(force: true) else { return }
             if self.isRecordingActive {
                 self.postLiveActivityStreamUpdate(update)
-            } else if case .refining(let mode) = self.captureState, let preview = update.previewText {
-                self.postLiveActivityRefiningPreview(mode: mode, preview: preview)
+            } else if case .refining(let mode) = self.captureState {
+                self.postLiveActivityRefiningProgress(mode: mode, characterCount: update.characterCount)
             }
         }
     }
