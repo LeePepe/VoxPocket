@@ -66,6 +66,8 @@ targets:
     dependencies:
       - package: VoxInfrastructure
         product: VoxKitBridge
+      - package: VoxInfrastructure
+        product: KeyboardIPC
         #package: VoxPresentation
         #product: WidgetUI
       - package: VoxPresentation
@@ -85,6 +87,9 @@ targets:
         product: UITestingBridge
       # 内嵌 Widget 扩展（仅 iOS 平台）
       - target: VoxPocketWidgetExtension
+        platformFilter: iOS
+      # 内嵌自定义语音键盘扩展（仅 iOS 平台）
+      - target: VoxPocketKeyboardExtension
         platformFilter: iOS
     settings:
       base:
@@ -107,6 +112,8 @@ targets:
         ENABLE_RESOURCE_ACCESS_USB: false
         ENABLE_USER_SELECTED_FILES: readonly
         REGISTER_APP_GROUPS: true
+        "CODE_SIGN_ENTITLEMENTS[sdk=iphoneos*]": VoxPocket/VoxPocket-iOS.entitlements
+        "CODE_SIGN_ENTITLEMENTS[sdk=iphonesimulator*]": VoxPocket/VoxPocket-iOS.entitlements
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
         STRING_CATALOG_GENERATE_SYMBOLS: true
@@ -268,6 +275,51 @@ targets:
           CODE_SIGN_IDENTITY: Apple Distribution
           PROVISIONING_PROFILE_SPECIFIER: $(VOXPOCKET_WIDGET_PROFILE_SPECIFIER)
 
+  # ── 自定义语音键盘扩展：仅 iOS（严控内存，仅链接轻量 KeyboardIPC）──
+  VoxPocketKeyboardExtension:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: ../VoxPocketKeyboard
+        excludes:
+          - Info.plist
+          - "*.entitlements"
+          - "*config.private*"
+          - "**/*config.private*"
+    dependencies:
+      - package: VoxInfrastructure
+        product: KeyboardIPC
+      - sdk: SwiftUI.framework
+      - sdk: UIKit.framework
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.leepepe.voxpocket.keyboard
+        PRODUCT_NAME: "$(TARGET_NAME)"
+        MARKETING_VERSION: "1.0"
+        GENERATE_INFOPLIST_FILE: true
+        INFOPLIST_FILE: ../VoxPocketKeyboard/Info.plist
+        INFOPLIST_KEY_CFBundleDisplayName: VoxPocket
+        INFOPLIST_KEY_NSHumanReadableCopyright: ""
+        CODE_SIGN_ENTITLEMENTS: ../VoxPocketKeyboard/VoxPocketKeyboardExtension.entitlements
+        SKIP_INSTALL: true
+        SWIFT_EMIT_LOC_STRINGS: true
+        SWIFT_APPROACHABLE_CONCURRENCY: true
+        SWIFT_DEFAULT_ACTOR_ISOLATION: MainActor
+        SWIFT_UPCOMING_FEATURE_MEMBER_IMPORT_VISIBILITY: true
+        SWIFT_VERSION: "5.0"
+        TARGETED_DEVICE_FAMILY: "1,2"
+        LD_RUNPATH_SEARCH_PATHS:
+          - "$(inherited)"
+          - "@executable_path/Frameworks"
+          - "@executable_path/../../Frameworks"
+      configs:
+        # Release/CI archive 走 manual + 显式 App Store profile（fastlane 拉取安装）。
+        # keyboard 仅 iOS。Debug 继承顶层 Automatic。
+        Release:
+          CODE_SIGN_STYLE: Manual
+          CODE_SIGN_IDENTITY: Apple Distribution
+          PROVISIONING_PROFILE_SPECIFIER: $(VOXPOCKET_KEYBOARD_PROFILE_SPECIFIER)
+
   # ── 单元测试 ──
   VoxPocketTests:
     type: bundle.unit-test
@@ -356,6 +408,20 @@ schemes:
     build:
       targets:
         VoxPocketWidgetExtension: all
+        VoxPocket: all
+    run:
+      config: Debug
+    profile:
+      config: Release
+    analyze:
+      config: Debug
+    archive:
+      config: Release
+
+  VoxPocketKeyboardExtension:
+    build:
+      targets:
+        VoxPocketKeyboardExtension: all
         VoxPocket: all
     run:
       config: Debug

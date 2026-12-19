@@ -27,6 +27,7 @@ import VoxPocketKit
 import Persistence
 import PlatformAdapters
 import Preferences
+import KeyboardIPC
 import UIShared
 import LokiKit
 #if os(macOS)
@@ -85,6 +86,7 @@ public final class ServiceContainer: ObservableObject {
     public let notificationScheduler: VoxNotificationScheduler
     public let voiceCaptureAndTodoUseCase: DefaultVoiceCaptureAndTodoUseCase
     public private(set) lazy var workspaceViewModel: VoxWorkspaceViewModel = makeWorkspaceViewModel()
+    public private(set) lazy var keyboardBridgeHostCoordinator: KeyboardBridgeHostCoordinator = makeKeyboardBridgeHostCoordinator()
 
     /// Deep Link 路由
     public let deepLinkRouter: DefaultDeepLinkRouter
@@ -338,6 +340,7 @@ public final class ServiceContainer: ObservableObject {
         bindingRef = binding
         iosPresetPreferenceBinding = binding
         setupIOSLiveActivityAndIntentObservers(notificationCenter: notificationCenter)
+        keyboardBridgeHostCoordinator.start(observing: workspaceViewModel)
         watchCaptureAssembly?.start { [weak self] in
             guard await AppStartup.shared.prepare(), let self else { return false }
             return await self.initializePersistence()
@@ -765,7 +768,47 @@ public final class ServiceContainer: ObservableObject {
                 await editor?.stopRecording()
             }
         }
+        root.onKeyboardSession = { [weak self] sessionAction in
+            await self?.handleKeyboardSessionDeepLink(action: sessionAction)
+        }
         return root
+    }
+
+    public func makeKeyboardBridgeHostCoordinator() -> KeyboardBridgeHostCoordinator {
+        #if os(iOS)
+        let warmManager: any KeyboardWarmAudioSessionManaging = IOSKeyboardWarmAudioSessionManager()
+        let deviceSource: DeviceSource = .iPhone
+        #else
+        let warmManager: any KeyboardWarmAudioSessionManaging = NoopKeyboardWarmAudioSessionManager()
+        let deviceSource: DeviceSource = .mac
+        #endif
+        return KeyboardBridgeHostCoordinator(
+            store: .appGroupStore(),
+            notifications: DarwinNotificationBridge.shared,
+            warmAudioManager: warmManager,
+            captureActions: KeyboardBridgeHostCoordinator.CaptureActions(
+                startTextCapture: { [weak self] in
+                    guard let self else { return }
+                    await self.initializePersistence()
+                    await self.workspaceViewModel.startCaptureAndWait(mode: .text)
+                },
+                stopCapture: { [weak self] in
+                    guard let self else { return }
+                    await self.workspaceViewModel.completeCapture(deviceSource: deviceSource)
+                },
+                cancelCapture: { [weak self] in
+                    self?.workspaceViewModel.cancelCapture()
+                },
+                isRecording: { [weak self] in
+                    self?.workspaceViewModel.isRecordingActive ?? false
+                }
+            )
+        )
+    }
+
+    public func handleKeyboardSessionDeepLink(action: KeyboardSessionAction) async {
+        await initializePersistence()
+        await keyboardBridgeHostCoordinator.handleDeepLink(action: action)
     }
 
     public var activeSessionCaptureMode: CaptureMode = .text {
