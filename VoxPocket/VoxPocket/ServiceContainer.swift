@@ -109,6 +109,14 @@ public final class ServiceContainer: ObservableObject {
     /// Deep Link 路由
     public let deepLinkRouter: DefaultDeepLinkRouter
 
+    // MARK: - 共享自定义词表（macOS & iOS 双端装配 + CloudKit Private DB 同步）
+
+    public let voiceDictionaryMatchingPolicy: DefaultVoiceDictionaryMatchingPolicy
+    public let voiceDictionaryStore: VoiceDictionaryStore
+    public let voiceDictionarySyncService: CloudKitVoiceDictionarySyncService
+    public let voiceDictionaryHintsProvider: VoiceDictionaryHintsProvider
+    public let voiceDictionaryUseCase: DefaultVoiceDictionaryUseCase
+
 #if os(macOS)
     public let clipboardService: MacOSClipboardService
     public let accessibilityService: MacOSAccessibilityService
@@ -125,9 +133,6 @@ public final class ServiceContainer: ObservableObject {
     public let quickRefinementUseCase: DefaultRefinementUseCase
     public let quickStreamingInputCoordinator: DefaultStreamingInputCoordinator
     public let quickRefinementRunner: RefineWorkflowRunner
-    public let voiceDictionaryMatchingPolicy: DefaultVoiceDictionaryMatchingPolicy
-    public let voiceDictionaryStore: VoiceDictionaryStore
-    public let voiceDictionaryUseCase: DefaultVoiceDictionaryUseCase
     public let postPasteObservationUseCase: DefaultPostPasteEditObservationUseCase
     public let systemAudioMuteGuard: SystemAudioMuteGuard
 #endif
@@ -174,6 +179,39 @@ public final class ServiceContainer: ObservableObject {
             notificationCenter: productTelemetryNotificationCenter, hostOverride: productTelemetryHostOverride, coordinator: telemetryCoordinator
         )
         self.productTelemetryPreferences = productTelemetry.preferences; productTelemetryInstrumentation = productTelemetry.instrumentation
+        let isUITestHost = environment[Self.uiTestHostEnvironmentKey] == "1"
+            || processArguments.contains("--vox-ui-test-host")
+            || environment["VOX_DEMO_SEED"] == "1"
+        let hostKind = Self.classifyBlobTelemetryHost(
+            environment: processEnvironment ?? ProcessInfo.processInfo.environment,
+            arguments: processArguments
+        )
+        let isTestEnv = isUITestHost || hostKind == .test
+        self.isTestEnvironment = isTestEnv
+
+        let dictionaryMatchingPolicy = VoiceDictionaryStore.defaultMatchingPolicy
+        let dictionaryStore = isTestEnv ? VoiceDictionaryStore(fileURL: nil, matchingPolicy: dictionaryMatchingPolicy) : VoiceDictionaryStore.shared
+        let dictionarySyncService: CloudKitVoiceDictionarySyncService = isTestEnv
+            ? CloudKitVoiceDictionarySyncService(store: dictionaryStore, transport: NoopVoiceDictionaryCloudSyncTransport())
+            : CloudKitVoiceDictionarySyncService.makeDefault(store: dictionaryStore)
+        let dictionaryHintsProvider = VoiceDictionaryHintsProvider(
+            initialEntries: [],
+            cloudHotwordsEnabled: true,
+            isCloudChannel: true
+        )
+        let dictionaryUseCase = DefaultVoiceDictionaryUseCase(
+            store: dictionaryStore,
+            preferences: preferencesStore,
+            matchingPolicy: dictionaryMatchingPolicy,
+            syncService: dictionarySyncService,
+            hintsProvider: dictionaryHintsProvider
+        )
+        voiceDictionaryMatchingPolicy = dictionaryMatchingPolicy
+        voiceDictionaryStore = dictionaryStore
+        voiceDictionarySyncService = dictionarySyncService
+        voiceDictionaryHintsProvider = dictionaryHintsProvider
+        voiceDictionaryUseCase = dictionaryUseCase
+
         let azureConfig = Self.makeAzureFoundryConfig(environment: environment)
         let availability = StageModelRouting.availability(environment: environment)
         #if os(macOS)
@@ -198,7 +236,8 @@ public final class ServiceContainer: ObservableObject {
         let workflowConfiguration = Self.makeWorkflowConfiguration(
             environment: environment,
             settings: LLMAppConfig.initialStageModelSettings,
-            sdk: sdk
+            sdk: sdk,
+            hintsProvider: dictionaryHintsProvider
         )
         let primaryRefinementRunner = RefineWorkflowRunner(preset: initialPreset, configuration: workflowConfiguration,
                                                            azureTextConfigured: availability.textConfigured)
@@ -207,8 +246,14 @@ public final class ServiceContainer: ObservableObject {
         quickRefinementRunner = RefineWorkflowRunner(preset: initialPreset, configuration: workflowConfiguration,
                                                      azureTextConfigured: availability.textConfigured)
         #endif
-        (transcriber, localModelLoadingObservable) = Self.makePrimaryTranscriber(environment: environment, preferences: preferencesStore,
-            presetID: LLMAppConfig.defaultPresetID, sdk: sdk) { [weak refinementRunner] settings in
+        (transcriber, localModelLoadingObservable) = Self.makePrimaryTranscriber(
+            environment: environment,
+            preferences: preferencesStore,
+            presetID: LLMAppConfig.defaultPresetID,
+            sdk: sdk,
+            hintsProvider: dictionaryHintsProvider,
+            onDeviceHintsProvider: dictionaryHintsProvider.onDeviceView()
+        ) { [weak refinementRunner] settings in
                 let realtimeReady = LLMAppConfig.realtimeTranscriptionConfig(
                     environment: environment, settings: settings
                 ) != nil
@@ -228,7 +273,8 @@ public final class ServiceContainer: ObservableObject {
                 let sessionConfig = Self.makeWorkflowConfiguration(
                     environment: environment,
                     settings: settings,
-                    sdk: sdk
+                    sdk: sdk,
+                    hintsProvider: dictionaryHintsProvider
                 )
                 refinementRunner?.configure(preset: selected, configuration: sessionConfig,
                                             azureTextConfigured: availability.textConfigured)
@@ -239,8 +285,18 @@ public final class ServiceContainer: ObservableObject {
 #endif
         editingUseCase = DefaultEditingUseCase(); historyUseCase = DefaultHistoryUseCase(editing: editingUseCase); recordingUseCase = DefaultRecordingUseCase(coordinator: transcriber, telemetry: telemetryService)
         transcriptionUseCase = DefaultTranscriptionUseCase(coordinator: transcriber, editing: editingUseCase, telemetry: telemetryService)
-        refinementUseCase = DefaultRefinementUseCase(runner: refinementRunner, editing: editingUseCase, telemetry: telemetryService)
-        streamingInputCoordinator = DefaultStreamingInputCoordinator(editing: editingUseCase, transcription: transcriptionUseCase, refinement: refinementUseCase)
+        refinementUseCase = DefaultRefinementUseCase(
+            runner: refinementRunner,
+            editing: editingUseCase,
+            telemetry: telemetryService,
+            dictionaryUseCase: dictionaryUseCase
+        )
+        streamingInputCoordinator = DefaultStreamingInputCoordinator(
+            editing: editingUseCase,
+            transcription: transcriptionUseCase,
+            refinement: refinementUseCase,
+            dictionaryUseCase: dictionaryUseCase
+        )
         let storageDirectory = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?
             .appendingPathComponent("VoxPocket", isDirectory: true)
         voiceCaptureRepository = DefaultVoiceCaptureRepository(directoryURL: storageDirectory, cloudSync: UbiquitousKeyValueCloudSyncTransport())
@@ -248,14 +304,6 @@ public final class ServiceContainer: ObservableObject {
         aiRunnerService = DefaultAIRunnerExecutionService()
         let habitFileURL = storageDirectory?.appendingPathComponent("time-anchor-habits.json", isDirectory: false)
         let habitLearner = AdaptiveTimeAnchorLearner(store: FileHabitTimeAnchorStore(fileURL: habitFileURL))
-        let isUITestHost = environment[Self.uiTestHostEnvironmentKey] == "1"
-            || processArguments.contains("--vox-ui-test-host")
-            || environment["VOX_DEMO_SEED"] == "1"
-        let hostKind = Self.classifyBlobTelemetryHost(
-            environment: processEnvironment ?? ProcessInfo.processInfo.environment,
-            arguments: processArguments
-        )
-        self.isTestEnvironment = isUITestHost || hostKind == .test
         let localNotificationScheduler = VoxNotificationScheduler(
             timeAnchorLearner: habitLearner,
             center: isUITestHost ? InMemoryVoxNotificationCenter() : nil
@@ -293,26 +341,31 @@ public final class ServiceContainer: ObservableObject {
         }
         deepLinkRouter = DefaultDeepLinkRouter()
 #if os(macOS)
-        quickTranscriber = Self.makeQuickTranscriber(environment: environment, preferences: preferencesStore,
-            presetID: LLMAppConfig.defaultPresetID, sdk: sdk) { [weak quickRefinementRunner] settings in
+        quickTranscriber = Self.makeQuickTranscriber(
+            environment: environment,
+            preferences: preferencesStore,
+            presetID: LLMAppConfig.defaultPresetID,
+            sdk: sdk,
+            hintsProvider: dictionaryHintsProvider,
+            onDeviceHintsProvider: dictionaryHintsProvider.onDeviceView()
+        ) { [weak quickRefinementRunner] settings in
                 let selected = StagePresetMapping.preset(settings: settings, batchConfigured: availability.batchConfigured,
                     realtimeConfigured: LLMAppConfig.realtimeTranscriptionConfig(environment: environment,
                         settings: settings) != nil, azureTextConfigured: availability.textConfigured)
-                quickRefinementRunner?.configure(preset: selected, configuration: workflowConfiguration,
+                let quickConfig = Self.makeWorkflowConfiguration(
+                    environment: environment,
+                    settings: settings,
+                    sdk: sdk,
+                    hintsProvider: dictionaryHintsProvider
+                )
+                quickRefinementRunner?.configure(preset: selected, configuration: quickConfig,
                                                  azureTextConfigured: availability.textConfigured)
             }; quickEditingUseCase = DefaultEditingUseCase()
-        quickRecordingUseCase = DefaultRecordingUseCase(coordinator: quickTranscriber, telemetry: telemetryService); quickTranscriptionUseCase = DefaultTranscriptionUseCase(coordinator: quickTranscriber, editing: quickEditingUseCase, telemetry: telemetryService); quickRefinementUseCase = DefaultRefinementUseCase(runner: quickRefinementRunner, editing: quickEditingUseCase, telemetry: telemetryService)
-        voiceDictionaryMatchingPolicy = VoiceDictionaryStore.defaultMatchingPolicy
-        voiceDictionaryStore = VoiceDictionaryStore.shared
-        voiceDictionaryUseCase = DefaultVoiceDictionaryUseCase(
-            store: voiceDictionaryStore,
-            preferences: preferencesStore,
-            matchingPolicy: voiceDictionaryMatchingPolicy
-        )
+        quickRecordingUseCase = DefaultRecordingUseCase(coordinator: quickTranscriber, telemetry: telemetryService); quickTranscriptionUseCase = DefaultTranscriptionUseCase(coordinator: quickTranscriber, editing: quickEditingUseCase, telemetry: telemetryService); quickRefinementUseCase = DefaultRefinementUseCase(runner: quickRefinementRunner, editing: quickEditingUseCase, telemetry: telemetryService, dictionaryUseCase: dictionaryUseCase)
         postPasteObservationUseCase = DefaultPostPasteEditObservationUseCase(
-            accessibility: accessibilityService, dictionary: voiceDictionaryUseCase
+            accessibility: accessibilityService, dictionary: dictionaryUseCase
         )
-        quickStreamingInputCoordinator = DefaultStreamingInputCoordinator(editing: quickEditingUseCase, transcription: quickTranscriptionUseCase, refinement: quickRefinementUseCase, dictionaryUseCase: voiceDictionaryUseCase)
+        quickStreamingInputCoordinator = DefaultStreamingInputCoordinator(editing: quickEditingUseCase, transcription: quickTranscriptionUseCase, refinement: quickRefinementUseCase, dictionaryUseCase: dictionaryUseCase)
         systemAudioMuteGuard = SystemAudioMuteGuard.shared
 #endif
         #if os(iOS)
@@ -343,6 +396,7 @@ public final class ServiceContainer: ObservableObject {
         let sdk = self.sdk
         let runner = refinementRunner
         var bindingRef: IOSPresetPreferenceBinding?
+        let dictionaryHintsProvider = self.voiceDictionaryHintsProvider
         let binding = IOSPresetPreferenceBinding(batchConfigured: availability.batchConfigured,
             realtimeConfigured: realtimeConfigured,
             realtimeCredentialsConfigured: availability.realtimeCredentialsConfigured,
@@ -355,7 +409,8 @@ public final class ServiceContainer: ObservableObject {
                 let config = Self.makeWorkflowConfiguration(
                     environment: environment,
                     settings: bindingRef?.currentSettings,
-                    sdk: sdk
+                    sdk: sdk,
+                    hintsProvider: dictionaryHintsProvider
                 )
                 runner.configure(preset: preset, configuration: config,
                                  azureTextConfigured: availability.textConfigured)
@@ -385,16 +440,35 @@ public final class ServiceContainer: ObservableObject {
                 }
             }
         }
+        let dictionaryUseCase = self.voiceDictionaryUseCase
+        let isTestEnv = self.isTestEnvironment
+        Task {
+            await dictionaryUseCase.refreshHintsSnapshot()
+            if !isTestEnv {
+                _ = await dictionaryUseCase.syncNow()
+            }
+        }
         logger.debug("Initialized")
     }
 
     private static func makePrimaryTranscriber(
         environment: [String: String], preferences: any PreferencesStore,
         presetID: String, sdk: SDKHostConfiguration,
+        hintsProvider: any RecognitionHintsProviding = StaticRecognitionHintsProvider(),
+        onDeviceHintsProvider: (any RecognitionHintsProviding)? = nil,
         beforeSession: (@MainActor @Sendable (StageModelSettings) -> Void)? = nil
     ) -> (any TranscriptionCoordinator, (any ModelLoadingObservable)?) {
+        let localHints = onDeviceHintsProvider ?? hintsProvider
         #if os(macOS)
-        let wrapped = makeTranscriber(environment: environment, preferences: preferences, presetID: presetID, sdk: sdk, beforeSession: beforeSession)
+        let wrapped = makeTranscriber(
+            environment: environment,
+            preferences: preferences,
+            presetID: presetID,
+            sdk: sdk,
+            hintsProvider: hintsProvider,
+            onDeviceHintsProvider: localHints,
+            beforeSession: beforeSession
+        )
         #else
         let wrapped: WorkflowTranscriptionCoordinator
         if presetID == "hybrid.azure" {
@@ -404,11 +478,21 @@ public final class ServiceContainer: ObservableObject {
                 environment: environment,
                 preferences: preferences,
                 sdk: sdk,
+                hintsProvider: hintsProvider,
+                onDeviceHintsProvider: localHints,
                 beforeSession: beforeSession
             )
             wrapped = WorkflowTranscriptionCoordinator(source: core, preset: preset)
         } else {
-            wrapped = makeTranscriber(environment: environment, preferences: preferences, presetID: presetID, sdk: sdk, beforeSession: beforeSession)
+            wrapped = makeTranscriber(
+                environment: environment,
+                preferences: preferences,
+                presetID: presetID,
+                sdk: sdk,
+                hintsProvider: hintsProvider,
+                onDeviceHintsProvider: localHints,
+                beforeSession: beforeSession
+            )
         }
         #endif
         if let source = (wrapped.core as? any ModelLoadingStateProviding)
@@ -424,62 +508,111 @@ public final class ServiceContainer: ObservableObject {
         preloadOnStart: Bool = true, environment: [String: String]? = nil,
         preferences: any PreferencesStore = UserDefaultsPreferencesStore.shared,
         presetID: String = LLMAppConfig.defaultPresetID, sdk: SDKHostConfiguration? = nil,
+        hintsProvider: any RecognitionHintsProviding = StaticRecognitionHintsProvider(),
+        onDeviceHintsProvider: (any RecognitionHintsProviding)? = nil,
         beforeSession: (@MainActor @Sendable (StageModelSettings) -> Void)? = nil
     ) -> WorkflowTranscriptionCoordinator {
         let environment = environment ?? LLMAppConfig.runtimeEnvironment
         let sdk = sdk ?? SDKHostConfiguration(storageLocations: SDKHostConfiguration.storageLocations(),
             logger: LokiVoxLogger(logger: PrintLogger(subsystem: "ServiceContainer")),
             telemetry: NoopVoxTelemetry(), credentials: SDKHostConfiguration.credentials(environment: environment))
+        let localHints = onDeviceHintsProvider ?? hintsProvider
         let availability = StageModelRouting.availability(environment: environment)
         let preset = Self.preset(for: presetID, availability: availability, environment: environment)
+        let autoDetect = LLMAppConfig.initialStageModelSettings.autoDetectLanguage
         let core: any SpeechSessionSource
         switch presetID {
         case "local.whisperkit":
             core = LoadingFallbackTranscriptionCoordinator(
-                primary: WhisperKitTranscriber(config: LocalWhisperKitConfig(preloadOnStart: preloadOnStart),
+                primary: WhisperKitTranscriber(
+                    config: LocalWhisperKitConfig(preloadOnStart: preloadOnStart, autoDetectLanguage: autoDetect),
                     logger: sdk.logger, telemetry: sdk.telemetry, storageLocations: sdk.storageLocations),
-                fallback: AppleSpeechTranscriber(logger: sdk.logger, storageLocations: sdk.storageLocations))
+                fallback: AppleSpeechTranscriber(logger: sdk.logger, hintsProvider: localHints, storageLocations: sdk.storageLocations))
         case "hybrid.azure":
             #if os(macOS)
-            core = StageModelRouting.makeTranscriber(environment: environment, preferences: preferences, sdk: sdk,
-                                                     beforeSession: beforeSession)
+            core = StageModelRouting.makeTranscriber(
+                environment: environment,
+                preferences: preferences,
+                sdk: sdk,
+                hintsProvider: hintsProvider,
+                onDeviceHintsProvider: localHints,
+                beforeSession: beforeSession
+            )
             #else
-            core = makeIOSHybridSource(environment: environment,
-                settings: LLMAppConfig.initialStageModelSettings, sdk: sdk)
+            core = makeIOSHybridSource(
+                environment: environment,
+                settings: LLMAppConfig.initialStageModelSettings,
+                sdk: sdk,
+                hintsProvider: hintsProvider,
+                onDeviceHintsProvider: localHints
+            )
             #endif
         case "azure.whisper":
             if let config = LLMAppConfig.transcriptionConfig(environment: environment) {
-                core = AzureWhisperTranscriber(config: config, logger: sdk.logger, storageLocations: sdk.storageLocations)
-            } else { core = AppleSpeechTranscriber(logger: sdk.logger, storageLocations: sdk.storageLocations) }
+                core = AzureWhisperTranscriber(
+                    config: config,
+                    logger: sdk.logger,
+                    hintsProvider: hintsProvider,
+                    storageLocations: sdk.storageLocations
+                )
+            } else {
+                core = AppleSpeechTranscriber(logger: sdk.logger, hintsProvider: localHints, storageLocations: sdk.storageLocations)
+            }
         case "hybrid.local":
             let provider = Self.makeAzureFoundryConfig(environment: environment).map {
                 AzureFoundryProvider(config: $0, logger: sdk.logger)
             }
-            core = makeHybridLocalWhisperTranscriber(preloadOnStart: preloadOnStart,
-                merger: provider.map { LLMTranscriptionMerger(provider: $0, logger: sdk.logger) }, sdk: sdk)
+            core = makeHybridLocalWhisperTranscriber(
+                preloadOnStart: preloadOnStart,
+                autoDetectLanguage: autoDetect,
+                merger: provider.map { LLMTranscriptionMerger(provider: $0, logger: sdk.logger) },
+                hintsProvider: localHints,
+                sdk: sdk
+            )
         case "apple.speech":
-            core = AppleSpeechTranscriber(logger: sdk.logger, storageLocations: sdk.storageLocations)
+            core = AppleSpeechTranscriber(logger: sdk.logger, hintsProvider: localHints, storageLocations: sdk.storageLocations)
         default:
-            core = AppleSpeechTranscriber(logger: sdk.logger, storageLocations: sdk.storageLocations)
+            core = AppleSpeechTranscriber(logger: sdk.logger, hintsProvider: localHints, storageLocations: sdk.storageLocations)
         }
         return WorkflowTranscriptionCoordinator(source: core, preset: preset)
     }
 
-    static func makeQuickTranscriber(environment: [String: String]? = nil,
-                                    preferences: any PreferencesStore = UserDefaultsPreferencesStore.shared,
-                                    presetID: String = LLMAppConfig.defaultPresetID, sdk: SDKHostConfiguration? = nil,
-                                    beforeSession: (@MainActor @Sendable (StageModelSettings) -> Void)? = nil) -> WorkflowTranscriptionCoordinator {
-        makeTranscriber(environment: environment, preferences: preferences, presetID: presetID,
-                        sdk: sdk, beforeSession: beforeSession)
+    static func makeQuickTranscriber(
+        environment: [String: String]? = nil,
+        preferences: any PreferencesStore = UserDefaultsPreferencesStore.shared,
+        presetID: String = LLMAppConfig.defaultPresetID,
+        sdk: SDKHostConfiguration? = nil,
+        hintsProvider: any RecognitionHintsProviding = StaticRecognitionHintsProvider(),
+        onDeviceHintsProvider: (any RecognitionHintsProviding)? = nil,
+        beforeSession: (@MainActor @Sendable (StageModelSettings) -> Void)? = nil
+    ) -> WorkflowTranscriptionCoordinator {
+        makeTranscriber(
+            environment: environment,
+            preferences: preferences,
+            presetID: presetID,
+            sdk: sdk,
+            hintsProvider: hintsProvider,
+            onDeviceHintsProvider: onDeviceHintsProvider,
+            beforeSession: beforeSession
+        )
     }
 
-    static func makeIOSHybridTranscriber(environment: [String: String], deploymentOverride: String = "") -> WorkflowTranscriptionCoordinator {
+    static func makeIOSHybridTranscriber(
+        environment: [String: String],
+        deploymentOverride: String = "",
+        hintsProvider: any RecognitionHintsProviding = StaticRecognitionHintsProvider()
+    ) -> WorkflowTranscriptionCoordinator {
         let sdk = SDKHostConfiguration(storageLocations: SDKHostConfiguration.storageLocations(),
             logger: LokiVoxLogger(logger: PrintLogger(subsystem: "ServiceContainer")),
             telemetry: NoopVoxTelemetry(), credentials: SDKHostConfiguration.credentials(environment: environment))
         return WorkflowTranscriptionCoordinator(
-            source: makeIOSHybridSource(environment: environment,
-                settings: StageModelSettings(realtimeDeployment: deploymentOverride), sdk: sdk),
+            source: makeIOSHybridSource(
+                environment: environment,
+                settings: StageModelSettings(realtimeDeployment: deploymentOverride),
+                sdk: sdk,
+                hintsProvider: hintsProvider,
+                onDeviceHintsProvider: hintsProvider
+            ),
             preset: .hybridAzure
         )
     }
@@ -488,8 +621,11 @@ public final class ServiceContainer: ObservableObject {
         environment: [String: String],
         settings: StageModelSettings? = nil,
         deploymentOverride: String = "",
-        sdk: SDKHostConfiguration
+        sdk: SDKHostConfiguration,
+        hintsProvider: any RecognitionHintsProviding = StaticRecognitionHintsProvider(),
+        onDeviceHintsProvider: (any RecognitionHintsProviding)? = nil
     ) -> any SpeechSessionSource {
+        let localHints = onDeviceHintsProvider ?? hintsProvider
         var settings = settings ?? LLMAppConfig.initialStageModelSettings
         if !deploymentOverride.isEmpty {
             settings.realtimeDeployment = deploymentOverride
@@ -498,18 +634,32 @@ public final class ServiceContainer: ObservableObject {
             let realtimeConfig = (settings.speech == .batch)
                 ? nil
                 : LLMAppConfig.realtimeTranscriptionConfig(environment: environment, settings: settings)
-            return HybridWhisperTranscriber(whisperConfig: config,
+            return HybridWhisperTranscriber(
+                whisperConfig: config,
                 realtimeConfig: realtimeConfig,
-                logger: sdk.logger, storageLocations: sdk.storageLocations)
+                logger: sdk.logger,
+                hintsProvider: hintsProvider,
+                storageLocations: sdk.storageLocations
+            )
         }
         PrintLogger(subsystem: "ServiceContainer").warning("Azure transcription configuration missing; actual_provider=appleSpeech")
-        return AppleSpeechTranscriber(logger: sdk.logger, storageLocations: sdk.storageLocations)
+        return AppleSpeechTranscriber(logger: sdk.logger, hintsProvider: localHints, storageLocations: sdk.storageLocations)
     }
 
-    private static func makeHybridLocalWhisperTranscriber(preloadOnStart: Bool,
-        merger: (any TranscriptionMerger)?, sdk: SDKHostConfiguration) -> HybridLocalWhisperTranscriber {
-        HybridLocalWhisperTranscriber(config: LocalWhisperKitConfig(preloadOnStart: preloadOnStart),
-            logger: sdk.logger, merger: merger, storageLocations: sdk.storageLocations)
+    private static func makeHybridLocalWhisperTranscriber(
+        preloadOnStart: Bool,
+        autoDetectLanguage: Bool = true,
+        merger: (any TranscriptionMerger)?,
+        hintsProvider: any RecognitionHintsProviding = StaticRecognitionHintsProvider(),
+        sdk: SDKHostConfiguration
+    ) -> HybridLocalWhisperTranscriber {
+        HybridLocalWhisperTranscriber(
+            config: LocalWhisperKitConfig(preloadOnStart: preloadOnStart, autoDetectLanguage: autoDetectLanguage),
+            logger: sdk.logger,
+            merger: merger,
+            hintsProvider: hintsProvider,
+            storageLocations: sdk.storageLocations
+        )
     }
 
     private static func preset(for presetID: String, availability: ModelSettingsAvailability,
@@ -537,7 +687,8 @@ public final class ServiceContainer: ObservableObject {
         environment: [String: String],
         settings: StageModelSettings? = nil,
         deploymentOverride: String = "",
-        sdk: SDKHostConfiguration
+        sdk: SDKHostConfiguration,
+        hintsProvider: any RecognitionHintsProviding = StaticRecognitionHintsProvider()
     ) -> WorkflowExecutionConfiguration {
         let realtimeConfig: AzureRealtimeTranscriptionConfig?
         if let settings {
@@ -547,10 +698,15 @@ public final class ServiceContainer: ObservableObject {
                 environment: environment, deploymentOverride: deploymentOverride
             )
         }
-        return WorkflowExecutionConfiguration(azureFoundryConfig: makeAzureFoundryConfig(environment: environment),
+        return WorkflowExecutionConfiguration(
+            azureFoundryConfig: makeAzureFoundryConfig(environment: environment),
             whisperConfig: LLMAppConfig.transcriptionConfig(environment: environment),
             realtimeConfig: realtimeConfig,
-            logger: sdk.logger, telemetry: sdk.telemetry, storageLocations: sdk.storageLocations)
+            hintsProvider: hintsProvider,
+            logger: sdk.logger,
+            telemetry: sdk.telemetry,
+            storageLocations: sdk.storageLocations
+        )
     }
 
     static func makeAzureFoundryConfig(environment: [String: String]) -> LLMProviderConfig? {
@@ -1227,7 +1383,8 @@ public final class ServiceContainer: ObservableObject {
             recordingUseCase: recordingUseCase,
             transcriptionUseCase: transcriptionUseCase,
             editingUseCase: editingUseCase,
-            refinementUseCase: refinementUseCase
+            refinementUseCase: refinementUseCase,
+            dictionaryUseCase: voiceDictionaryUseCase
         )
     }
 

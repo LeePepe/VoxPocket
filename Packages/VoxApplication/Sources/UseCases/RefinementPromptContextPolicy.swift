@@ -1,5 +1,7 @@
 import PlatformAdapters
 import Persistence
+import VoxCore
+import VoxKitBridge
 
 /// Evaluate against the provider actually executing the request, not a preferred provider.
 public enum RefinementPromptContextPolicy: Sendable {
@@ -8,24 +10,56 @@ public enum RefinementPromptContextPolicy: Sendable {
         public let dictionaryHints: [String]
     }
 
+    /// 评估本次精炼可发送的上下文。
+    ///
+    /// - `focusedText`（当前光标上下文）严格仅限端侧（`isOnDevice == true`），永不发往云端。
+    /// - `dictionaryHints`：端侧受 `dictionaryHintsEnabled` 控制；云端默认拦截（`cloudVocabularyHintsEnabled == false`），
+    ///   仅当用户显式开启云端词表热词开关（`cloudVocabularyHintsEnabled == true`）时才放行（宪法 IV v1.7.0）。
     public static func effectiveContext(
         isOnDevice: Bool,
         focusedContext: FocusedContextSnapshot?,
         dictionaryEntries: [VoiceDictionaryEntry],
         focusedContextEnabled: Bool,
-        dictionaryHintsEnabled: Bool
+        dictionaryHintsEnabled: Bool,
+        cloudVocabularyHintsEnabled: Bool = false
     ) -> Context {
-        guard isOnDevice else { return Context(focusedText: nil, dictionaryHints: []) }
-        let focusedText = focusedContextEnabled ? focusedContext.map {
+        let focusedText: String? = (isOnDevice && focusedContextEnabled) ? focusedContext.map {
             String(decoding: Array($0.prefix.utf16.suffix(256)), as: UTF16.self)
                 + String(decoding: Array($0.selected.utf16.prefix(256)), as: UTF16.self)
                 + String(decoding: Array($0.suffix.utf16.prefix(256)), as: UTF16.self)
         } : nil
-        let hints = dictionaryHintsEnabled ? Array(dictionaryEntries.lazy.filter {
-            $0.occurrences >= 2 && !$0.source.isEmpty && !$0.replacement.isEmpty
-                && $0.source.utf16.prefix(65).count <= 64 && $0.replacement.utf16.prefix(65).count <= 64
-        }.prefix(12).map { "\($0.source) → \($0.replacement)" }) : []
+
+        let allowDictionaryHints = dictionaryHintsEnabled && (isOnDevice || cloudVocabularyHintsEnabled)
+        let hints = allowDictionaryHints ? Array(dictionaryEntries.lazy.filter { entry in
+            entry.isEffective
+                && !entry.source.isEmpty && !entry.replacement.isEmpty
+                && entry.source.utf16.prefix(65).count <= 64
+                && entry.replacement.utf16.prefix(65).count <= 64
+        }.prefix(12).map { entry -> String in
+            if entry.kind == .hotword {
+                return entry.canonicalPhrase
+            }
+            return "\(entry.source) → \(entry.replacement)"
+        }) : []
         return Context(focusedText: focusedText, dictionaryHints: hints)
+    }
+
+    /// 构建传给 `VoxKit` `RefinementRequest.context` 的结构化 `RefinementContext`（热词与词表提示）。
+    ///
+    /// 端侧始终允许传入活跃词表；云端必须显式开启 `cloudVocabularyHintsEnabled == true` 才会放行，
+    /// 否则返回 `nil`（默认拦截，不向云端发送任何词条正文）。
+    public static func refinementContext(
+        isOnDevice: Bool,
+        dictionaryEntries: [VoiceDictionaryEntry],
+        cloudVocabularyHintsEnabled: Bool
+    ) -> RefinementContext? {
+        guard isOnDevice || cloudVocabularyHintsEnabled else { return nil }
+        let hints = VoiceDictionaryHintsProvider.makeRecognitionHints(from: dictionaryEntries, limit: 100)
+        guard !hints.hotwords.isEmpty else { return nil }
+        return RefinementContext(
+            matchedHotwords: Array(hints.hotwords.prefix(12)),
+            recognitionHints: hints
+        )
     }
 
     /// VoxPocket 默认精炼指令：在最小化修正基础上明确收敛口语自我纠正（改口）。

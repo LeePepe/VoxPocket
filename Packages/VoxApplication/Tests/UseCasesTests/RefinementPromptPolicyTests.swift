@@ -77,4 +77,45 @@ final class RefinementPromptPolicyTests: XCTestCase {
         XCTAssertEqual(RefinementPromptContextPolicy.effectivePrompt(customPrompt: "   \n"), prompt)
         XCTAssertEqual(RefinementPromptContextPolicy.effectivePrompt(customPrompt: "自定义指令"), "自定义指令")
     }
+
+    func testCloudVocabularyHintsOptInAllowsDictionaryWithoutExposingFocusedAXContext() {
+        let allowed = RefinementPromptContextPolicy.effectiveContext(
+            isOnDevice: false,
+            focusedContext: FocusedContextSnapshot(
+                application: .init(bundleID: "example-editor", appName: "Example"),
+                prefix: "SECRET_PREFIX", selected: "AX_CANARY", suffix: "SECRET_SUFFIX"
+            ),
+            dictionaryEntries: [
+                .hotword(phrase: "VoxPocket", aliases: ["沃克斯"]),
+                .manualCorrection(source: "斯威夫特数据", replacement: "SwiftData")
+            ],
+            focusedContextEnabled: true,
+            dictionaryHintsEnabled: true,
+            cloudVocabularyHintsEnabled: true
+        )
+        XCTAssertNil(allowed.focusedText)
+        XCTAssertEqual(allowed.dictionaryHints, ["VoxPocket", "斯威夫特数据 → SwiftData"])
+
+        let denied = RefinementPromptContextPolicy.refinementContext(
+            isOnDevice: false,
+            dictionaryEntries: [.hotword(phrase: "VoxPocket", aliases: ["沃克斯"])],
+            cloudVocabularyHintsEnabled: false
+        )
+        XCTAssertNil(denied)
+
+        let granted = RefinementPromptContextPolicy.refinementContext(
+            isOnDevice: false,
+            dictionaryEntries: [.hotword(phrase: "VoxPocket", aliases: ["沃克斯"])],
+            cloudVocabularyHintsEnabled: true
+        )
+        XCTAssertEqual(granted?.matchedHotwords.map(\.phrase), ["VoxPocket"])
+        XCTAssertEqual(granted?.recognitionHints?.hotwords.map(\.phrase), ["VoxPocket"])
+
+        let onDeviceAlwaysAllowed = RefinementPromptContextPolicy.refinementContext(
+            isOnDevice: true,
+            dictionaryEntries: [.hotword(phrase: "VoxPocket", aliases: ["沃克斯"])],
+            cloudVocabularyHintsEnabled: false
+        )
+        XCTAssertEqual(onDeviceAlwaysAllowed?.matchedHotwords.map(\.phrase), ["VoxPocket"])
+    }
 }

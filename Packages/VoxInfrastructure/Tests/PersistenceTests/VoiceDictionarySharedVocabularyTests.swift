@@ -1,0 +1,213 @@
+import Foundation
+import XCTest
+@testable import Persistence
+
+final class VoiceDictionarySharedVocabularyTests: XCTestCase {
+    func testLegacyPayloadDecodesWithBackwardCompatibleDefaults() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("vox-dict-legacy-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let fileURL = dir.appendingPathComponent("voice-dictionary.json")
+        let entryID = UUID()
+        let legacyJSON = """
+        {
+          "entries": [
+            {
+              "id": "\(entryID.uuidString)",
+              "source": "沃克斯",
+              "replacement": "VoxPocket",
+              "occurrences": 3,
+              "updatedAt": 1000
+            }
+          ],
+          "suppressed": ["oldnoise"]
+        }
+        """
+        try legacyJSON.data(using: .utf8)!.write(to: fileURL)
+
+        let store = VoiceDictionaryStore(fileURL: fileURL)
+        let loaded = await store.entries()
+        XCTAssertEqual(loaded.count, 1)
+        let entry = try XCTUnwrap(loaded.first)
+        XCTAssertEqual(entry.id, entryID)
+        XCTAssertEqual(entry.kind, .correction)
+        XCTAssertEqual(entry.origin, .autoLearned)
+        XCTAssertEqual(entry.isDeleted, false)
+        XCTAssertEqual(entry.aliases, [])
+        XCTAssertTrue(entry.isEffective)
+        let suppressed = await store.isSuppressed(source: "OLDNOISE")
+        XCTAssertTrue(suppressed)
+    }
+
+    func testManualHotwordAndManualCorrectionAreImmediatelyEffective() async {
+        let store = VoiceDictionaryStore(fileURL: nil)
+        let hotword = await store.addHotword(phrase: "VoxPocket", aliases: ["沃克斯", "box pocket"])
+        let correction = await store.addCorrection(source: "斯威夫特数据", replacement: "SwiftData")
+
+        XCTAssertEqual(hotword?.kind, .hotword)
+        XCTAssertEqual(hotword?.origin, .manual)
+        XCTAssertEqual(hotword?.isEffective, true)
+        XCTAssertEqual(correction?.kind, .correction)
+        XCTAssertEqual(correction?.origin, .manual)
+        XCTAssertEqual(correction?.occurrences, 1)
+        XCTAssertEqual(correction?.isEffective, true)
+
+        let matches = await store.topMatches(in: "今天调试沃克斯和斯威夫特数据", limit: 12)
+        let applied = DefaultVoiceDictionaryMatchingPolicy.shared.applying(matches, to: "今天调试沃克斯和斯威夫特数据")
+        XCTAssertEqual(applied, "今天调试VoxPocket和SwiftData")
+    }
+
+    func testAutoLearnedCorrectionStillRequiresTwoOccurrences() async {
+        let store = VoiceDictionaryStore(fileURL: nil)
+        let first = await store.recordCorrection(source: "alpha", replacement: "beta")
+        XCTAssertEqual(first.origin, .autoLearned)
+        XCTAssertEqual(first.occurrences, 1)
+        XCTAssertFalse(first.isEffective)
+
+        let matchesAfterOne = await store.topMatches(in: "alpha test", limit: 12)
+        XCTAssertTrue(matchesAfterOne.isEmpty)
+
+        let second = await store.recordCorrection(source: "alpha", replacement: "beta")
+        XCTAssertEqual(second.occurrences, 2)
+        XCTAssertTrue(second.isEffective)
+
+        let matchesAfterTwo = await store.topMatches(in: "alpha test", limit: 12)
+        XCTAssertEqual(matchesAfterTwo.map(\.replacement), ["beta"])
+    }
+
+    func testTombstonePreventsResurrectionAcrossDevicesLWW() async {
+        let t1 = Date(timeIntervalSince1970: 1_700_000_000)
+        let t2 = t1.addingTimeInterval(60)
+        let store = VoiceDictionaryStore(fileURL: nil, nowProvider: { t1 })
+
+        let created = await store.addHotword(phrase: "ExP", aliases: [])
+        XCTAssertNotNil(created)
+        guard let created else { return }
+
+        // Simulate remote deletion with newer timestamp (t2).
+        let remoteTombstone = created.markedDeleted(at: t2)
+        _ = await store.mergeRemoteEntries([remoteTombstone])
+        let activeAfterDelete = await store.entries()
+        XCTAssertTrue(activeAfterDelete.isEmpty)
+
+        // An older device pushing stale non-deleted copy at t1 must NOT resurrect the deleted entry.
+        let toPushBack = await store.mergeRemoteEntries([created])
+        let activeAfterStalePush = await store.entries()
+        XCTAssertTrue(activeAfterStalePush.isEmpty)
+        XCTAssertTrue(toPushBack.contains(where: { $0.id == created.id && $0.isDeleted }))
+    }
+
+    func testLWWConflictPrefersNewerUpdateAndPreservesTombstones() async {
+        let base = Date(timeIntervalSince1970: 1_700_000_000)
+        let id = UUID()
+        let store = VoiceDictionaryStore(fileURL: nil, nowProvider: { base })
+
+        let localOlder = VoiceDictionaryEntry.manualCorrection(
+            id: id,
+            source: "k8s",
+            replacement: "Kubernetes",
+            updatedAt: base
+        )
+        _ = await store.updateEntry(localOlder)
+
+        let remoteNewer = VoiceDictionaryEntry.manualCorrection(
+            id: id,
+            source: "k8s",
+            replacement: "Kubernetes Cluster",
+            updatedAt: base.addingTimeInterval(120)
+        )
+        _ = await store.mergeRemoteEntries([remoteNewer])
+        let entries = await store.entries()
+        XCTAssertEqual(entries.first?.replacement, "Kubernetes Cluster")
+    }
+
+    func testCloudKitSyncServiceMergesRemoteAndPushesLocalChanges() async {
+        let now = Date(timeIntervalSince1970: 1_700_000_500)
+        let store = VoiceDictionaryStore(fileURL: nil, nowProvider: { now })
+        let localManual = await store.addHotword(phrase: "VoxPocket", aliases: ["沃克斯"])
+        let autoOnce = await store.recordCorrection(source: "temp", replacement: "temporary")
+        XCTAssertNotNil(localManual)
+        XCTAssertEqual(autoOnce.occurrences, 1)
+
+        let remoteEntry = VoiceDictionaryEntry.hotword(
+            phrase: "SwiftData",
+            aliases: ["斯威夫特数据"],
+            origin: .manual,
+            updatedAt: now.addingTimeInterval(10)
+        )
+        let transport = MockCloudSyncTransport(accountAvailable: true, remoteEntries: [remoteEntry])
+        let sync = CloudKitVoiceDictionarySyncService(store: store, transport: transport, nowProvider: { now })
+
+        let status = await sync.syncNow(syncEnabled: true, includeAutoLearned: true)
+        guard case .synced(_, let count) = status else {
+            return XCTFail("Expected .synced, got \(status)")
+        }
+        // localManual + autoOnce (still stored, count=3 total active including autoOnce) + remoteEntry
+        XCTAssertEqual(count, 3)
+
+        let saved = await transport.savedEntries()
+        // Only localManual should be pushed (autoOnce has occurrences=1, ineligible).
+        XCTAssertEqual(saved.map(\.canonicalPhrase), ["VoxPocket"])
+
+        let merged = await store.entries()
+        XCTAssertTrue(merged.contains(where: { $0.canonicalPhrase == "SwiftData" }))
+        XCTAssertTrue(merged.contains(where: { $0.canonicalPhrase == "VoxPocket" }))
+    }
+
+    func testCloudKitSyncServiceDegradesGracefullyWhenOfflineOrDisabled() async {
+        let store = VoiceDictionaryStore(fileURL: nil)
+        _ = await store.addHotword(phrase: "OfflineTerm", aliases: [])
+
+        let offlineTransport = MockCloudSyncTransport(accountAvailable: false, remoteEntries: [])
+        let sync = CloudKitVoiceDictionarySyncService(store: store, transport: offlineTransport)
+
+        let syncOffStatus = await sync.syncNow(syncEnabled: false, includeAutoLearned: true)
+        XCTAssertEqual(syncOffStatus, .syncOff)
+
+        let unavailableStatus = await sync.syncNow(syncEnabled: true, includeAutoLearned: true)
+        if case .unavailable = unavailableStatus {
+            // Expected graceful degradation
+        } else {
+            XCTFail("Expected .unavailable, got \(unavailableStatus)")
+        }
+
+        let failingTransport = MockCloudSyncTransport(accountAvailable: true, remoteEntries: [], shouldThrow: true)
+        let failingSync = CloudKitVoiceDictionarySyncService(store: store, transport: failingTransport)
+        let failedStatus = await failingSync.syncNow(syncEnabled: true, includeAutoLearned: true)
+        if case .failed(let code) = failedStatus {
+            XCTAssertFalse(code.contains("OfflineTerm"))
+        } else {
+            XCTFail("Expected .failed, got \(failedStatus)")
+        }
+        let remaining = await store.entries()
+        XCTAssertEqual(remaining.map(\.canonicalPhrase), ["OfflineTerm"])
+    }
+}
+
+private actor MockCloudSyncTransport: VoiceDictionaryCloudSyncTransport {
+    private let accountAvailable: Bool
+    private var remote: [VoiceDictionaryEntry]
+    private let shouldThrow: Bool
+    private var saved: [VoiceDictionaryEntry] = []
+
+    init(accountAvailable: Bool, remoteEntries: [VoiceDictionaryEntry], shouldThrow: Bool = false) {
+        self.accountAvailable = accountAvailable
+        self.remote = remoteEntries
+        self.shouldThrow = shouldThrow
+    }
+
+    func isAccountAvailable() async -> Bool { accountAvailable }
+
+    func fetchAllEntries() async throws -> [VoiceDictionaryEntry] {
+        if shouldThrow { throw NSError(domain: "MockCloud", code: 503) }
+        return remote
+    }
+
+    func saveEntries(_ entries: [VoiceDictionaryEntry]) async throws {
+        if shouldThrow { throw NSError(domain: "MockCloud", code: 503) }
+        saved.append(contentsOf: entries)
+    }
+
+    func savedEntries() -> [VoiceDictionaryEntry] { saved }
+}

@@ -1,5 +1,7 @@
 import SwiftUI
+import Persistence
 import Preferences
+import UseCases
 
 struct MeRootView: View {
     let status: RecorderStatus
@@ -7,6 +9,8 @@ struct MeRootView: View {
     var localModelLoadingStatus: LocalModelLoadingStatus?
     @StateObject private var providerSettings: LLMProviderSettingsViewModel
     @StateObject private var productTelemetry: ProductTelemetrySettingsViewModel
+    @StateObject private var dictionaryViewModel: VoiceDictionarySettingsViewModel
+    @State private var isShowingDictionarySheet = false
     private let observeProductTelemetryControl: (@MainActor (ProductTelemetrySettingsViewModel) -> Void)?
 
     init(
@@ -15,6 +19,7 @@ struct MeRootView: View {
         localModelLoadingStatus: LocalModelLoadingStatus? = nil,
         providerSettings: LLMProviderSettingsViewModel = LLMProviderSettingsViewModel(),
         productTelemetry: ProductTelemetrySettingsViewModel = ProductTelemetrySettingsViewModel(),
+        dictionaryUseCase: (any VoiceDictionaryUseCase)? = nil,
         observeProductTelemetryControl: (@MainActor (ProductTelemetrySettingsViewModel) -> Void)? = nil
     ) {
         self.status = status
@@ -22,6 +27,14 @@ struct MeRootView: View {
         self.localModelLoadingStatus = localModelLoadingStatus
         _providerSettings = StateObject(wrappedValue: providerSettings)
         _productTelemetry = StateObject(wrappedValue: productTelemetry)
+        let resolvedDictionary = dictionaryUseCase ?? DefaultVoiceDictionaryUseCase(
+            store: VoiceDictionaryStore.shared,
+            preferences: UserDefaultsPreferencesStore.shared,
+            matchingPolicy: VoiceDictionaryStore.defaultMatchingPolicy
+        )
+        _dictionaryViewModel = StateObject(
+            wrappedValue: VoiceDictionarySettingsViewModel(useCase: resolvedDictionary)
+        )
         self.observeProductTelemetryControl = observeProductTelemetryControl
     }
 
@@ -31,6 +44,10 @@ struct MeRootView: View {
                 ProfileCard()
                 BehaviorCard()
                 LLMProviderCard(viewModel: providerSettings)
+                SharedVocabularyEntryCard(
+                    viewModel: dictionaryViewModel,
+                    onOpen: { isShowingDictionarySheet = true }
+                )
                 if let loadingStatus = localModelLoadingStatus, loadingStatus.state != .idle {
                     LocalModelLoadingCard(status: loadingStatus)
                 }
@@ -45,6 +62,20 @@ struct MeRootView: View {
             .padding(.vertical, 24)
         }
         .background(BackgroundAtmosphere(status: status))
+        .sheet(isPresented: $isShowingDictionarySheet) {
+            NavigationStack {
+                SharedVoiceDictionaryView(viewModel: dictionaryViewModel)
+                    .navigationTitle("共享词表（个人词典）")
+                    .toolbar {
+                        ToolbarItem(placement: .confirmationAction) {
+                            Button("完成") { isShowingDictionarySheet = false }
+                        }
+                    }
+            }
+        }
+        .task {
+            await dictionaryViewModel.load()
+        }
         .onAppear {
             NotificationCenter.default.post(
                 name: ProductTelemetrySettingsViewModel.settingsDidOpen,
@@ -328,6 +359,38 @@ struct ShortcutsCard: View {
     }
 }
 #endif
+
+struct SharedVocabularyEntryCard: View {
+    @ObservedObject var viewModel: VoiceDictionarySettingsViewModel
+    let onOpen: () -> Void
+
+    var body: some View {
+        Button(action: onOpen) {
+            HStack(spacing: 12) {
+                Image(systemName: "book.closed.fill")
+                    .font(.title3)
+                    .foregroundColor(AppTheme.accent)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("共享词表（个人词典）")
+                        .font(.headline)
+                        .foregroundColor(Color.primary)
+                    Text(viewModel.entries.isEmpty
+                         ? "管理专有名词、热词与纠错替换（iCloud 同步）"
+                         : "共 \(viewModel.entries.count) 条 · \(viewModel.syncStatus.displayText)")
+                        .font(.footnote)
+                        .foregroundColor(Color.secondary)
+                }
+                Spacer()
+                Image(systemName: "chevron.right")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundColor(Color.secondary)
+            }
+            .modifier(CardStyle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("vox.me.dictionary")
+    }
+}
 
 struct AboutCard: View {
     var body: some View {

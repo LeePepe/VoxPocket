@@ -1,5 +1,6 @@
 import SwiftUI
 import CoreModels
+import Persistence
 import Preferences
 import UseCases
 
@@ -1438,6 +1439,7 @@ private struct IOSWorkspaceSettingsSheet: View {
     @ObservedObject var viewModel: VoxWorkspaceViewModel
     let localModelLoadingStatus: LocalModelLoadingStatus?
     @StateObject private var providerSettings: LLMProviderSettingsViewModel
+    @StateObject private var dictionaryViewModel: VoiceDictionarySettingsViewModel
     @Environment(\.dismiss) private var dismiss
 
     init(viewModel: VoxWorkspaceViewModel, localModelLoadingStatus: LocalModelLoadingStatus?) {
@@ -1445,6 +1447,14 @@ private struct IOSWorkspaceSettingsSheet: View {
         self.localModelLoadingStatus = localModelLoadingStatus
         _providerSettings = StateObject(
             wrappedValue: LLMProviderSettingsViewModel(availability: viewModel.modelSettingsAvailability)
+        )
+        let resolvedDictionary = viewModel.dictionaryUseCase ?? DefaultVoiceDictionaryUseCase(
+            store: VoiceDictionaryStore.shared,
+            preferences: UserDefaultsPreferencesStore.shared,
+            matchingPolicy: VoiceDictionaryStore.defaultMatchingPolicy
+        )
+        _dictionaryViewModel = StateObject(
+            wrappedValue: VoiceDictionarySettingsViewModel(useCase: resolvedDictionary)
         )
     }
 
@@ -1572,6 +1582,35 @@ private struct IOSWorkspaceSettingsSheet: View {
                 }
 
                 Section {
+                    NavigationLink {
+                        SharedVoiceDictionaryView(viewModel: dictionaryViewModel)
+                            .navigationTitle("共享词表（个人词典）")
+                            .iosWorkspaceInlineNavigationBarTitle()
+                    } label: {
+                        HStack(spacing: AppTheme.Space.md) {
+                            Image(systemName: "book.closed.fill")
+                                .font(.title3)
+                                .foregroundStyle(Color.accentColor)
+                                .frame(width: 28)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("共享词表（个人词典）")
+                                    .font(.body.weight(.medium))
+                                    .foregroundStyle(.primary)
+                                Text(dictionaryViewModel.entries.isEmpty
+                                     ? "添加专有名词与热词，Mac / iPhone iCloud 同步"
+                                     : "已维护 \(dictionaryViewModel.entries.count) 条 · \(dictionaryViewModel.syncStatus.displayText)")
+                                    .font(.footnote)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        .padding(.vertical, 2)
+                    }
+                    .accessibilityIdentifier("vox.ios.settings.dictionary")
+                } header: {
+                    Text("词表与识别增强")
+                }
+
+                Section {
                     VStack(alignment: .leading, spacing: AppTheme.Space.sm) {
                         Label("不进 App · 后台一键启停录音", systemImage: "button.vertical.left.press")
                             .font(.subheadline.weight(.semibold))
@@ -1602,6 +1641,7 @@ private struct IOSWorkspaceSettingsSheet: View {
             }
             .task {
                 await providerSettings.load()
+                await dictionaryViewModel.load()
             }
         }
         .presentationDetents([.medium, .large])
