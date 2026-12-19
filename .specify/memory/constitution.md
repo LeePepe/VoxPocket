@@ -67,6 +67,15 @@ Recorded audio, live/final transcripts, and refined user text are sensitive user
   explicitly requested text delivery, provided that delivered text is purged upon consumption
   ack or TTL expiry, secrets (`config.private.json`) never enter the App Group, and no
   transcript or refined text ever enters logs or telemetry.
+  User-managed custom vocabulary entries (hotwords/proper nouns and correction mappings,
+  plus auto-learned corrections when enabled) may be persisted and synced exclusively within
+  the user's own Apple ID CloudKit Private Database (`iCloud.com.leepepe.voxpocket`) across
+  their own macOS and iOS devices, with an explicit sync toggle and one-tap clear; vocabulary
+  contents never enter logs or telemetry (only counts and sync status codes). When the user
+  explicitly enables cloud vocabulary hints (opt-in toggle, configurable in Settings), active
+  vocabulary entries may be sent as recognition hints or refinement context alongside audio/
+  transcripts to the user's configured ASR/LLM providers; on-device Apple Speech hints and
+  local matching remain available without cloud transmission.
 
 ### V. Secrets & External-Vendor Hygiene (NON-NEGOTIABLE)
 - No hardcoded secrets, API keys, or tokens in source. Only the App shell (`VoxPocketApp`)
@@ -161,4 +170,6 @@ adoption, credentials, CI-gate changes, delivery changes, or shared-telemetry ed
 
 **Amendment (2026-12-19)**: Clarify Principle IV for the iOS Custom Keyboard Extension (`VoxPocketKeyboardExtension`): the app-owned App Group (`group.com.leepepe.voxpocket`) shared exclusively between `VoxPocket` and `VoxPocketKeyboardExtension` is part of the app's extension sandbox boundary for transient live preview and explicitly keyboard-requested text delivery (purged on ack or TTL expiry); secrets (`config.private.json`) stay strictly in the main app sandbox, and audio/transcripts/refined text remain prohibited from logs and telemetry. Stage `VoxPocketKeyboard/**` ownership in `VoxPocket/tech-context.md`.
 
-**Version**: 1.6.0 | **Ratified**: 2026-07-15 | **Last Amended**: 2026-12-19
+**Amendment (2026-12-20)**: Amend Principle IV for cross-device Shared Custom Vocabulary (macOS & iOS): (1) user-managed custom vocabulary entries and optional auto-learned corrections may sync exclusively via the user's personal Apple ID CloudKit Private Database (`iCloud.com.leepepe.voxpocket`), with user-controlled sync toggle and one-tap clear; (2) sending active vocabulary entries as recognition hints or refinement context to user-configured cloud ASR/LLM providers is authorized under an explicit user-controlled opt-in setting (on-device hints and local matching stay local); (3) vocabulary contents remain strictly prohibited from logs and telemetry (metrics/counts/status codes only).
+
+**Version**: 1.7.0 | **Ratified**: 2026-07-15 | **Last Amended**: 2026-12-20

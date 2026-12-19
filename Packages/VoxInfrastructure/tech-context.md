@@ -7,7 +7,7 @@ gate: {build: "swift build --package-path Packages/VoxInfrastructure --explicit-
 red_lines:
   - 只能依赖 VoxDomain(+ 外部 LokiKit、VoxKit);禁止 import VoxApplication/VoxPresentation(宪法 II)
   - API key/secret 来自环境变量;Azure 可读取受保护的沙箱私密配置,不进源码/日志/安装包,启动校验(宪法 V)
-  - 转写文本/音频/精炼内容禁止写入日志或遥测负载,遥测只带指标(宪法 IV)
+  - 转写文本/音频/精炼内容/自定义词表正文禁止写入日志或遥测负载,遥测只带指标;词表仅可同步至本人 CloudKit Private DB 及经开关发往已配置 ASR/LLM(宪法 IV)
   - 端点/资源标识来自 config/env,禁止硬编码 Microsoft/Azure 标识(宪法 V)
   - 主线程禁止阻塞调用(Thread.sleep/同步 I/O);流式用 AsyncThrowingStream(宪法 III)
 roles:
@@ -17,7 +17,7 @@ roles:
   Service: [VoxKitBridge]
 test: swift test --package-path Packages/VoxInfrastructure --explicit-target-dependency-import-check error
 targets: [VoxKitBridge, Persistence, PlatformAdapters, Preferences, KeyboardIPC]
-Last-Reviewed: 2026-12-19
+Last-Reviewed: 2026-12-20
 ---
 
 # VoxInfrastructure Tech Context

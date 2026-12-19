@@ -1,6 +1,6 @@
 # AGENTS.md — VoxPocket
 
-Last-Reviewed: 2026-12-19
+Last-Reviewed: 2026-12-20
 
 VoxPocket is a SwiftUI voice recording and transcription app for macOS and iOS
 (default speech locale `zh-Hans`, text refinement with Apple Intelligence or a
@@ -95,9 +95,9 @@ emits but does not require. `iOS simulator` and `kimi-review` run on every PR an
 
 ## Red lines
 
-- Privacy (constitution IV): recorded audio, transcripts and refined text never go into
-  logs or telemetry payloads (metrics only: durations, counts, source labels, session IDs), and never
-  leave the app/Watch/Keyboard App Group sandbox (`Application Support/VoxPocket/`, purged `group.com.leepepe.voxpocket` IPC).
+- Privacy (constitution IV): audio, transcripts, refined text & vocabulary never go into logs or
+  telemetry (metrics only); content stays in app/Watch/Keyboard sandboxes, except user vocabulary
+  synced via personal CloudKit Private DB (`iCloud.com.leepepe.voxpocket`) and opt-in ASR/LLM hints.
 - Secrets (constitution V): no keys or tokens in source. Keys come from environment
   variables. Azure model credentials may come from the runtime-only sandbox file
   `config.private.json` (owner-only 0600, excluded from backups, Git and app bundles,
