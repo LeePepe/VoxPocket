@@ -121,7 +121,7 @@ struct IOSCaptureLiveActivityCoordinatorTests {
 
     @available(iOS 16.2, *)
     @MainActor
-    @Test func serializesNormalClipboardLifecycleAndErrorAlert() async {
+    @Test func serializesNormalClipboardLifecycleAndErrorAlert() async throws {
         let client = FakeCaptureLiveActivityClient()
         let coordinator = IOSCaptureLiveActivityCoordinator(client: client)
 
@@ -134,6 +134,8 @@ struct IOSCaptureLiveActivityCoordinatorTests {
             audioBars: [0.3, 0.6, 0.9, 0.6, 0.3],
             previewText: "测试实时字幕"
         )
+        await coordinator.waitForIdle()
+
         coordinator.transitionPhase(
             phaseRaw: "refining",
             modeRaw: "text",
@@ -152,9 +154,10 @@ struct IOSCaptureLiveActivityCoordinatorTests {
         )
         await coordinator.waitForIdle()
 
+        let firstRequested = try #require(client.requestedStates.first)
         #expect(client.requestedStates.count == 1)
-        #expect(client.requestedStates[0].phase == .listening)
-        #expect(client.requestedStates[0].destination == .clipboard)
+        #expect(firstRequested.phase == .listening)
+        #expect(firstRequested.destination == .clipboard)
         #expect(client.events == [
             "cleanup-begin",
             "cleanup-end",
@@ -167,8 +170,10 @@ struct IOSCaptureLiveActivityCoordinatorTests {
 
         // 验证空语音/失败路径进入 .errorAlert 并弹出提醒
         coordinator.start(modeRaw: "text", startedAt: Date(timeIntervalSince1970: 3_000))
+        await coordinator.waitForIdle()
         coordinator.fail(modeRaw: "text", reason: "未检测到语音")
         await coordinator.waitForIdle()
+        #expect(client.requestedStates.count == 2)
         #expect(client.updatedStates.last?.phase == .errorAlert)
         #expect(client.updatedStates.last?.title == "未检测到语音")
         #expect(client.endedPhases.last == .errorAlert)
