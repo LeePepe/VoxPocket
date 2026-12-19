@@ -18,16 +18,17 @@ public struct StagePresetMapping: Sendable {
         azureTextConfigured: Bool
     ) -> Preset {
         let speech: String
-        if settings.speech == .appleSpeech || !batchConfigured {
+        if settings.convergence == .localOnly || settings.speech == .appleSpeech || !batchConfigured {
             speech = "appleSpeech"
         } else if settings.speech == .realtime && realtimeConfigured {
             speech = "realtime"
         } else {
             speech = "batch"
         }
+        let enableMerger = speech != "appleSpeech" && settings.convergence == .llmMerge
         return Preset.default.overriding([
             "speech": speech,
-            "speech.merger": "false",
+            "speech.merger": enableMerger ? "true" : "false",
             "analysis.intent": settings.intent.rawValue,
             "analysis.entities": settings.intent.rawValue,
             "analysis.tags": settings.intent.rawValue,
@@ -67,6 +68,7 @@ public struct IOSPresetMapping: Sendable {
     public let realtimeConfigured: Bool
     public let azureTextConfigured: Bool
     public let speech: SpeechModelSelection
+    public let convergence: ConvergenceStrategy
     public let provider: LLMProviderType
     public let skipContentAnalysis: Bool
 
@@ -75,6 +77,7 @@ public struct IOSPresetMapping: Sendable {
         realtimeConfigured: Bool = false,
         azureTextConfigured: Bool,
         speech: SpeechModelSelection = .batch,
+        convergence: ConvergenceStrategy = .cloudOnly,
         provider: LLMProviderType = .azureFoundry,
         skipContentAnalysis: Bool = true
     ) {
@@ -82,6 +85,7 @@ public struct IOSPresetMapping: Sendable {
         self.realtimeConfigured = realtimeConfigured
         self.azureTextConfigured = azureTextConfigured
         self.speech = speech
+        self.convergence = convergence
         self.provider = provider
         self.skipContentAnalysis = true
     }
@@ -89,7 +93,7 @@ public struct IOSPresetMapping: Sendable {
     public var preset: Preset {
         Self.preset(batchConfigured: batchConfigured, realtimeConfigured: realtimeConfigured,
                     azureTextConfigured: azureTextConfigured, speech: speech,
-                    provider: provider, skipContentAnalysis: true)
+                    convergence: convergence, provider: provider, skipContentAnalysis: true)
     }
 
     public static func preset(
@@ -97,21 +101,23 @@ public struct IOSPresetMapping: Sendable {
         realtimeConfigured: Bool = false,
         azureTextConfigured: Bool,
         speech: SpeechModelSelection = .batch,
+        convergence: ConvergenceStrategy = .cloudOnly,
         provider: LLMProviderType = .azureFoundry,
         skipContentAnalysis: Bool = true
     ) -> Preset {
         let resolvedSpeech: String
-        if speech == .appleSpeech || !batchConfigured {
+        if convergence == .localOnly || speech == .appleSpeech || !batchConfigured {
             resolvedSpeech = "appleSpeech"
         } else if speech == .realtime && realtimeConfigured {
             resolvedSpeech = "realtime"
         } else {
             resolvedSpeech = "batch"
         }
+        let enableMerger = resolvedSpeech != "appleSpeech" && convergence == .llmMerge
         let base = (resolvedSpeech == "appleSpeech") ? Preset.appleSpeech : Preset.hybridAzure
         return base.overriding([
             "speech": resolvedSpeech,
-            "speech.merger": "false",
+            "speech.merger": enableMerger ? "true" : "false",
             "analysis.intent": LLMProviderType.appleIntelligence.rawValue,
             "analysis.entities": provider.rawValue,
             "analysis.tags": provider.rawValue,
@@ -127,12 +133,13 @@ public struct IOSPresetMapping: Sendable {
         realtimeConfigured: Bool = false,
         azureTextConfigured: Bool,
         speech: SpeechModelSelection = .batch,
+        convergence: ConvergenceStrategy = .cloudOnly,
         provider: LLMProviderType = .azureFoundry,
         skipContentAnalysis: Bool = true
     ) -> Preset {
         preset(batchConfigured: batchConfigured, realtimeConfigured: realtimeConfigured,
                azureTextConfigured: azureTextConfigured, speech: speech,
-               provider: provider, skipContentAnalysis: true)
+               convergence: convergence, provider: provider, skipContentAnalysis: true)
     }
 
     public func exportedPipeline() -> WorkflowPipelineSnapshot {
@@ -146,8 +153,11 @@ public struct IOSPresetMapping: Sendable {
 public final class IOSPresetPreferenceBinding {
     public private(set) var currentProvider: LLMProviderType
     public private(set) var currentSpeech: SpeechModelSelection
+    public private(set) var currentLocalASR: LocalASRSelection = .appleSpeech
+    public private(set) var currentConvergence: ConvergenceStrategy = .cloudOnly
+    public private(set) var currentRefinementEnabled: Bool = true
     public private(set) var currentRealtimeDeployment: String = ""
-    public private(set) var currentStreamModel: RealtimeStreamModelKind = .gptRealtime
+    public private(set) var currentStreamModel: RealtimeStreamModelKind = .maiTranscribe2
     public private(set) var currentGPTRealtimeDeployment: String = ""
     public private(set) var currentMAIRealtimeDeployment: String = ""
     public private(set) var currentSettings = StageModelSettings()
@@ -250,6 +260,9 @@ public final class IOSPresetPreferenceBinding {
                 updatedStages.refinement = self.currentProvider == .appleIntelligence ? .appleIntelligence : .azureFoundry
                 self.currentSettings = updatedStages
                 let effectiveRealtimeConfigured = self.realtimeConfigured || (self.realtimeCredentialsConfigured && !effectiveDeployment.isEmpty)
+                self.currentLocalASR = stages.localASR
+                self.currentConvergence = stages.convergence
+                self.currentRefinementEnabled = stages.refinementEnabled
                 self.currentRealtimeDeployment = stages.realtimeDeployment
                 self.currentStreamModel = stages.effectiveRealtimeStreamModel(
                     gptDefault: self.defaultGPTRealtimeDeployment,
@@ -262,6 +275,7 @@ public final class IOSPresetPreferenceBinding {
                     realtimeConfigured: effectiveRealtimeConfigured,
                     azureTextConfigured: self.azureTextConfigured,
                     speech: self.currentSpeech,
+                    convergence: self.currentConvergence,
                     provider: self.currentProvider,
                     skipContentAnalysis: true
                 )

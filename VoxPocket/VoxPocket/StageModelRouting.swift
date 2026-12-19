@@ -4,22 +4,28 @@ import VoxKitBridge
 import VoxWorkflow
 import Preferences
 import VoxSpeech
+import VoxSpeechWhisperKit
 
 /// App 组合根将非敏感偏好映射到已有适配器；每次录音捕获一次选择。
 @MainActor
 enum StageModelRouting {
+    typealias MergerFactory = @MainActor @Sendable (StageModelSettings) -> (any TranscriptionMerger)?
+
     static func makeTranscriber(
         environment: [String: String], preferences: any PreferencesStore, sdk: SDKHostConfiguration,
-        beforeSession: (@MainActor @Sendable (StageModelSettings) -> Void)? = nil
+        beforeSession: (@MainActor @Sendable (StageModelSettings) -> Void)? = nil,
+        mergerFactory: MergerFactory? = nil
     ) -> any SpeechSessionSource {
         DefaultSelectableTranscriptionCoordinator(
             permissionCoordinator: AppleSpeechTranscriber(logger: sdk.logger, storageLocations: sdk.storageLocations),
             factory: StageSpeechSessionFactory(environment: environment, preferences: preferences,
-                sdk: sdk, beforeSession: beforeSession))
+                sdk: sdk, beforeSession: beforeSession, mergerFactory: mergerFactory))
     }
 
     static func prepareSession(settings: StageModelSettings, environment: [String: String],
-                               beforeSession: (@MainActor @Sendable (StageModelSettings) -> Void)?, sdk: SDKHostConfiguration? = nil) -> any SpeechSessionSource {
+                               beforeSession: (@MainActor @Sendable (StageModelSettings) -> Void)?,
+                               sdk: SDKHostConfiguration? = nil,
+                               mergerFactory: MergerFactory? = nil) -> any SpeechSessionSource {
         let sdk = sdk ?? defaultSDK(environment: environment)
         beforeSession?(settings)
         let availability = availability(environment: environment)
@@ -29,15 +35,30 @@ enum StageModelRouting {
             batchConfigured: availability.batchConfigured,
             realtimeConfigured: realtimeConfigured,
             azureTextConfigured: availability.textConfigured)
-        guard preset.speech.nodes.contains(where: { $0.kind == .speechAzureBatch }),
+        guard settings.convergence != .localOnly,
+              preset.speech.nodes.contains(where: { $0.kind == .speechAzureBatch }),
               let batch = LLMAppConfig.transcriptionConfig(environment: environment) else {
-            return AppleSpeechTranscriber(logger: sdk.logger, storageLocations: sdk.storageLocations)
+            return makeLocalSource(localASR: settings.localASR, sdk: sdk)
         }
         let realtime = preset.speech.nodes.contains(where: { $0.kind == .speechAzureRealtime })
             ? LLMAppConfig.realtimeTranscriptionConfig(environment: environment, settings: settings)
             : nil
+        let merger = settings.convergence == .llmMerge ? mergerFactory?(settings) : nil
         return HybridWhisperTranscriber(whisperConfig: batch, realtimeConfig: realtime,
-            logger: sdk.logger, storageLocations: sdk.storageLocations)
+            logger: sdk.logger, merger: merger, storageLocations: sdk.storageLocations)
+    }
+
+    private static func makeLocalSource(localASR: LocalASRSelection, sdk: SDKHostConfiguration) -> any SpeechSessionSource {
+        switch localASR {
+        case .appleSpeech:
+            return AppleSpeechTranscriber(logger: sdk.logger, storageLocations: sdk.storageLocations)
+        case .whisperKit:
+            return HybridLocalWhisperTranscriber(
+                config: LocalWhisperKitConfig(preloadOnStart: false),
+                logger: sdk.logger,
+                storageLocations: sdk.storageLocations
+            )
+        }
     }
 
     private static func defaultSDK(environment: [String: String]) -> SDKHostConfiguration {
@@ -47,7 +68,8 @@ enum StageModelRouting {
     }
 
     static func resolvedSpeechModel(settings: StageModelSettings, environment: [String: String]) -> SpeechModelSelection {
-        guard settings.speech != .appleSpeech,
+        guard settings.convergence != .localOnly,
+              settings.speech != .appleSpeech,
               LLMAppConfig.transcriptionConfig(environment: environment) != nil else { return .appleSpeech }
         if settings.speech == .realtime,
            LLMAppConfig.realtimeTranscriptionConfig(environment: environment, settings: settings) != nil {
@@ -78,6 +100,7 @@ internal final class StageSpeechSessionFactory: SpeechSessionFactory, @unchecked
     let preferences: any PreferencesStore
     let sdk: SDKHostConfiguration
     let beforeSession: (@MainActor @Sendable (StageModelSettings) -> Void)?
+    let mergerFactory: StageModelRouting.MergerFactory?
     @MainActor private var cachedSettings: StageModelSettings?
     @MainActor private var cachedSource: (any SpeechSessionSource)?
 
@@ -86,17 +109,19 @@ internal final class StageSpeechSessionFactory: SpeechSessionFactory, @unchecked
         environment: [String: String],
         preferences: any PreferencesStore,
         sdk: SDKHostConfiguration,
-        beforeSession: (@MainActor @Sendable (StageModelSettings) -> Void)?
+        beforeSession: (@MainActor @Sendable (StageModelSettings) -> Void)?,
+        mergerFactory: StageModelRouting.MergerFactory? = nil
     ) {
         self.environment = environment
         self.preferences = preferences
         self.sdk = sdk
         self.beforeSession = beforeSession
+        self.mergerFactory = mergerFactory
         let initial = LLMAppConfig.initialStageModelSettings
         self.cachedSettings = initial
         self.cachedSource = StageModelRouting.prepareSession(
             settings: initial, environment: environment,
-            beforeSession: nil, sdk: sdk
+            beforeSession: nil, sdk: sdk, mergerFactory: mergerFactory
         )
     }
 
@@ -110,7 +135,7 @@ internal final class StageSpeechSessionFactory: SpeechSessionFactory, @unchecked
             }
             let created = StageModelRouting.prepareSession(
                 settings: settings, environment: environment,
-                beforeSession: beforeSession, sdk: sdk
+                beforeSession: beforeSession, sdk: sdk, mergerFactory: mergerFactory
             )
             cachedSettings = settings
             cachedSource = created

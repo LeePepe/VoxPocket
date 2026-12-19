@@ -7,15 +7,17 @@ import UseCases
 import VoxPocketKit
 import VoxKitBridge
 import VoxRefine
+import UseCases
 
 nonisolated struct SpeechURLWatchTranscriber: WatchAudioTranscribing {
+    let autoRefinementGate: AutoRefinementGate
     let makeRefinement: @Sendable () -> any RefineWorkflowRunning
     func transcribe(fileURL: URL) async throws -> WatchTranscribedCapture {
         let refinement = makeRefinement()
         guard await authorization() else { throw WatchCaptureError.permissionDenied }
         let raw = try await SpeechURLWatchRecognition().recognize(fileURL)
         try Task.checkCancellation()
-        guard refinement.isConfigured else { return WatchTranscribedCapture(rawTranscript: raw) }
+        guard autoRefinementGate.isEnabled, refinement.isConfigured else { return WatchTranscribedCapture(rawTranscript: raw) }
         let once = WatchRecognitionOnce<String>()
         let refineTask = Task {
             do {

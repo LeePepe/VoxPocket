@@ -19,7 +19,10 @@ final class WatchCaptureAppAssembly {
     private var foregroundObserver: NSObjectProtocol?
 
     init(useCase: DefaultVoiceCaptureAndTodoUseCase, captureRepository: DefaultVoiceCaptureRepository,
-         storageDirectory: URL, makeRefinement: @escaping @Sendable () -> any RefineWorkflowRunning, refresh: @escaping @MainActor @Sendable () -> Void) {
+         storageDirectory: URL,
+         autoRefinementGate: AutoRefinementGate = AutoRefinementGate(enabled: true),
+         makeRefinement: @escaping @Sendable () -> any RefineWorkflowRunning,
+         refresh: @escaping @MainActor @Sendable () -> Void) {
         let inboxURL = storageDirectory.appendingPathComponent("WatchInbox", isDirectory: true)
         self.inboxURL = inboxURL
         let persistence = FileWatchIngestPersistence(directory: inboxURL.appendingPathComponent("state"))
@@ -31,7 +34,7 @@ final class WatchCaptureAppAssembly {
         let adapter = WatchTodoIngestAdapter(useCase: useCase)
         coordinator = WatchCaptureIngestCoordinator(inboxDirectory: inboxURL,
             persistence: persistence,
-            transcriber: SpeechURLWatchTranscriber(makeRefinement: makeRefinement),
+            transcriber: SpeechURLWatchTranscriber(autoRefinementGate: autoRefinementGate, makeRefinement: makeRefinement),
             ingestTodo: { id, transcript, metadata in
                 let result = try await adapter.ingest(captureID: id, transcript: transcript, metadata: metadata)
                 await refresh()

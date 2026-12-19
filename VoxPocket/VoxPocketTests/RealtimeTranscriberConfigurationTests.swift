@@ -4,6 +4,7 @@ import Testing
 import Preferences
 import VoxLLM
 import VoxSpeech
+import VoxSpeechWhisperKit
 import VoxKitBridge
 import VoxWorkflow
 @testable import VoxPocket
@@ -133,6 +134,44 @@ struct RealtimeTranscriberConfigurationTests {
         #expect(pipeline.refine == "azureFoundry")
     }
 
+    @MainActor @Test func defaultStreamModelPrefersMAIOverGPTWhenBothConfigured() {
+        var values = environment
+        values["AZURE_GPT_REALTIME_TRANSCRIPTION_DEPLOYMENT"] = "fixture-gpt"
+        values["AZURE_MAI_REALTIME_TRANSCRIPTION_DEPLOYMENT"] = "fixture-mai"
+        let defaults = StageModelSettings()
+        #expect(defaults.realtimeStreamModel == .maiTranscribe2)
+        #expect(LLMAppConfig.realtimeTranscriptionConfig(environment: values, settings: defaults).map(deployment) == "fixture-mai")
+        #expect(LLMAppConfig.realtimeTranscriptionConfig(environment: values).map(deployment) == "fixture-mai")
+    }
+
+    @MainActor @Test func localOnlyAndConvergenceDriveLocalSourceAndMergerInjection() {
+        var values = environment
+        values["AZURE_MAI_REALTIME_TRANSCRIPTION_DEPLOYMENT"] = "fixture-mai"
+
+        let localApple = StageModelSettings(speech: .realtime, localASR: .appleSpeech, convergence: .localOnly)
+        #expect(StageModelRouting.resolvedSpeechModel(settings: localApple, environment: values) == .appleSpeech)
+        #expect(StageModelRouting.prepareSession(settings: localApple, environment: values, beforeSession: nil) is AppleSpeechTranscriber)
+
+        let localWhisper = StageModelSettings(speech: .realtime, localASR: .whisperKit, convergence: .localOnly)
+        #expect(StageModelRouting.resolvedSpeechModel(settings: localWhisper, environment: values) == .appleSpeech)
+        #expect(StageModelRouting.prepareSession(settings: localWhisper, environment: values, beforeSession: nil) is HybridLocalWhisperTranscriber)
+
+        let dummyMerger = StubRoutingMerger()
+        let cloudOnly = StageModelSettings(speech: .realtime, localASR: .appleSpeech, convergence: .cloudOnly)
+        let cloudOnlySource = StageModelRouting.prepareSession(
+            settings: cloudOnly, environment: values, beforeSession: nil,
+            mergerFactory: { _ in dummyMerger }
+        )
+        #expect((cloudOnlySource as? HybridWhisperTranscriber)?.merger == nil)
+
+        let merged = StageModelSettings(speech: .realtime, localASR: .appleSpeech, convergence: .llmMerge)
+        let mergedSource = StageModelRouting.prepareSession(
+            settings: merged, environment: values, beforeSession: nil,
+            mergerFactory: { _ in dummyMerger }
+        )
+        #expect((mergedSource as? HybridWhisperTranscriber)?.merger != nil)
+    }
+
     @MainActor @Test func unavailableTextConfigurationDoesNotBlockSpeechSetupOrUseWrongTextModel() async {
         let speech = StageModelRouting.prepareSession(settings: .init(), environment: [:], beforeSession: nil)
         #expect(speech is AppleSpeechTranscriber)
@@ -212,5 +251,9 @@ struct RealtimeTranscriberConfigurationTests {
         #expect(seenSettings.count == 4)
         #expect(seenSettings.last?.realtimeStreamModel == .maiTranscribe2)
     }
+}
+
+private struct StubRoutingMerger: TranscriptionMerger {
+    func merge(appleSpeech: String, whisper: String) async throws -> String { whisper }
 }
 import VoxRefine
