@@ -45,17 +45,30 @@ python3 scripts/gates/check_test_weakening.py || exit 1
 n="$(echo "$changed" | grep -oE '^Packages/[^/]+' | sort -u | grep -c . || true)"
 [ "${n:-0}" -gt 1 ] && echo "⚠️ 本次改动涉及 $n 个 layer,考虑按 layer 拆成独立提交(AGENTS.md · 收窄范围)"
 
-# 门3:秒级快路径 —— 只对改到的 SPM layer 跑 swift test(SPM 单包秒级,属快门禁)
+# 门3:秒级快路径 —— 对改到的 SPM layer 并发跑 swift test(6DQ / RG-003 并发波次提速)
 layers="$(echo "$changed" | grep -oE '^Packages/[^/]+' | sort -u || true)"
+pids=()
+names=()
 while IFS= read -r L; do
   [ -z "$L" ] && continue
   [ -d "$L" ] || continue
   name="$(basename "$L")"
-  echo "🧪 fast test [$name]"
+  echo "🧪 fast test [$name] (parallel)"
   # The import check rejects imports of undeclared targets so declared layer direction holds.
-  swift test --package-path "$L" --explicit-target-dependency-import-check error >/tmp/pp-$name.log 2>&1 \
-    || { echo "❌ [$name]"; tail -35 /tmp/pp-$name.log; exit 1; }
+  swift test --package-path "$L" --explicit-target-dependency-import-check error >/tmp/pp-"$name".log 2>&1 &
+  pids+=("$!")
+  names+=("$name")
 done <<< "$layers"
+
+failed=0
+for i in "${!pids[@]}"; do
+  if ! wait "${pids[$i]}"; then
+    echo "❌ [${names[$i]}]"
+    tail -35 /tmp/pp-"${names[$i]}".log
+    failed=1
+  fi
+done
+[ "$failed" -eq 0 ] || exit 1
 
 # ⛔ app 壳(VoxPocket/VoxPocket/**)的 xcodebuild 是分钟级重验证 —— 不在此跑,交 CI required。
 if echo "$changed" | grep -qE '^VoxPocket/VoxPocket/'; then

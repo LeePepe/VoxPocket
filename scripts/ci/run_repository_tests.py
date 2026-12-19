@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Run repository test groups with fail-closed, sorted discovery and timeout enforcement."""
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import math
 import os
 from pathlib import Path
@@ -49,25 +50,41 @@ def run_app_python(repo_root: Path, timeout: float = DEFAULT_TIMEOUT) -> int:
             rel = path
         print(f"  - {rel}")
 
-    for path in paths:
+    def _run_one(path: Path) -> tuple[Path, int, str, str]:
         try:
             rel = path.relative_to(repo_root)
         except ValueError:
             rel = path
-        print(f"\n[run_repository_tests] Running {rel} ...")
         try:
-            proc = subprocess.run([sys.executable, str(path)], cwd=str(repo_root), timeout=timeout)
-            if proc.returncode != 0:
-                print(f"[run_repository_tests] Test failed with exit code {proc.returncode}: {rel}", file=sys.stderr)
-                return proc.returncode
+            proc = subprocess.run(
+                [sys.executable, str(path)],
+                cwd=str(repo_root),
+                timeout=timeout,
+                capture_output=True,
+                text=True,
+            )
+            return rel, proc.returncode, proc.stdout, proc.stderr
         except subprocess.TimeoutExpired:
-            print(f"[run_repository_tests] Test timed out after {timeout}s: {rel}", file=sys.stderr)
-            return 124
+            return rel, 124, "", f"[run_repository_tests] Test timed out after {timeout}s: {rel}\n"
         except OSError as exc:
-            print(f"[run_repository_tests] Failed to spawn {rel}: {exc}", file=sys.stderr)
-            return 1
+            return rel, 1, "", f"[run_repository_tests] Failed to spawn {rel}: {exc}\n"
 
-    return 0
+    max_workers = min(4, len(paths))
+    with ThreadPoolExecutor(max_workers=max_workers) as pool:
+        results = list(pool.map(_run_one, paths))
+
+    first_failure = 0
+    for rel, code, stdout, stderr in results:
+        print(f"\n[run_repository_tests] Result {rel} (exit={code})")
+        if stdout:
+            print(stdout, end="" if stdout.endswith("\n") else "\n")
+        if stderr:
+            print(stderr, end="" if stderr.endswith("\n") else "\n", file=sys.stderr)
+        if code != 0 and first_failure == 0:
+            print(f"[run_repository_tests] Test failed with exit code {code}: {rel}", file=sys.stderr)
+            first_failure = code
+
+    return first_failure
 
 
 def run_packaging_ruby(repo_root: Path, timeout: float = DEFAULT_TIMEOUT) -> int:

@@ -1,6 +1,6 @@
 # VoxPocket
 
-Last-Reviewed: 2026-12-19
+Last-Reviewed: 2026-12-18
 
 A macOS/iOS voice recording and transcription app built with SwiftUI. Supports Apple Speech, local WhisperKit and configured Azure transcription, with on-device or configured cloud text refinement.
 
