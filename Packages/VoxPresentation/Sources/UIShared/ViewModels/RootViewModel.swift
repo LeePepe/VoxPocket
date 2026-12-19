@@ -29,6 +29,7 @@ public final class RootViewModel<SL: SessionListViewState, E: EditorViewState>: 
     public var onStartRecordingInDefaultMode: (@MainActor () async -> Void)?
     public var onStartRecordingInMode: (@MainActor (CaptureMode) async -> Void)?
     public var onStopRecordingInMode: (@MainActor (CaptureMode) async -> Void)?
+    public var onKeyboardSession: (@MainActor (KeyboardSessionAction) async -> Void)?
 
     private var cancellables = Set<AnyCancellable>()
 
@@ -161,6 +162,17 @@ public final class RootViewModel<SL: SessionListViewState, E: EditorViewState>: 
             createNewSession()
         case .openSession(let id):
             selectSession(id)
+        case .keyboardSession(let sessionAction):
+            if let onKeyboardSession {
+                await onKeyboardSession(sessionAction)
+            } else if sessionAction == .start {
+                if let onStartRecordingInMode {
+                    lastRequestedCaptureMode = .text
+                    await onStartRecordingInMode(.text)
+                } else {
+                    await editorState.startRecording()
+                }
+            }
         }
     }
 

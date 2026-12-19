@@ -231,6 +231,11 @@ public final class VoxWorkspaceViewModel: ObservableObject, VoxWorkspaceViewStat
         _ = await captureStartTask?.value
     }
 
+    public func startCaptureAndWait(mode: CaptureMode) async {
+        startCapture(mode: mode)
+        _ = await captureStartTask?.value
+    }
+
     public func startCapture(mode: CaptureMode) {
         guard !isRecordingActive, !isProcessingCapture, !isCompletingCapture, captureStartTask == nil else { return }
         let generation = UUID()
