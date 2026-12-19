@@ -92,11 +92,14 @@ policy() {
     python3 scripts/gates/check_frontmatter.py
     python3 scripts/gates/check_test_weakening.py
     python3 -m unittest discover -s scripts/gates/tests -p 'test_*.py'
+    python3 scripts/ci/tests/test_repository_tests.py
     python3 scripts/ci/tests/test_review_prompt.py
     python3 scripts/ci/tests/test_review_raven.py
     bash scripts/ci/kimi-review.contract.test.sh
     python3 scripts/tests/test_testflight_schedule.py
-    python3 scripts/tests/test_golden_drift.py
+    if [ "${VERIFY_MODE:-}" = "ci" ] || [ "${RUN_HEAVY:-0}" = "1" ]; then
+        python3 scripts/tests/test_golden_drift.py
+    fi
     if command -v gitleaks >/dev/null 2>&1; then
         gitleaks detect --no-banner --config .gitleaks.toml --redact
     elif [ "${VERIFY_MODE:-}" = "ci" ]; then
@@ -122,7 +125,9 @@ no_transcript_in_logs() {
 run_layers() {
     [ "$#" -gt 0 ] || return 0
     local gate_mode="local"
-    [ "${VERIFY_MODE:-}" = "ci" ] && gate_mode="ci"
+    if [ "${VERIFY_MODE:-}" = "ci" ] || [ "${RUN_HEAVY:-0}" = "1" ]; then
+        gate_mode="ci"
+    fi
     "${context[@]}" run "$@" --mode "$gate_mode"
 }
 
@@ -169,7 +174,14 @@ changed="$(git diff --name-only "$base" HEAD)"
 layers="$(printf '%s\n' "$changed" | "${context[@]}" layers --stdin)"
 remaining=()
 for name in $layers; do
-    [ -d "Packages/$name" ] && continue # already tested by gate-prepush.sh
+    if [ -d "Packages/$name" ]; then
+        # gate-prepush.sh already ran local-mode fast tests for changed Packages/*;
+        # when VERIFY_MODE=ci or RUN_HEAVY=1, also run CI-mode gates (e.g. VoxPresentation rendering).
+        if [ "${VERIFY_MODE:-}" = "ci" ] || [ "${RUN_HEAVY:-0}" = "1" ]; then
+            remaining+=("$name")
+        fi
+        continue
+    fi
     remaining+=("$name")
 done
 if [ "${#remaining[@]}" -gt 0 ]; then

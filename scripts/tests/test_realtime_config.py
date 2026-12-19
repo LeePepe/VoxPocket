@@ -8,7 +8,7 @@ import tempfile
 
 def main(scratch_path: Path | None = None):
     root = Path(__file__).resolve().parents[2]
-    scratch_path = scratch_path or Path(tempfile.gettempdir()) / "voxpocket-routing-harness-build"
+    scratch_path = scratch_path or Path(tempfile.gettempdir()) / "voxpocket-realtime-config-harness-build"
     with tempfile.TemporaryDirectory(prefix="vox-realtime-config-") as temporary:
         package = Path(temporary)
         sources = package / "Sources/VoxPocket"

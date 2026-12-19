@@ -5,12 +5,10 @@ from pathlib import Path
 import subprocess
 import tempfile
 
-from test_realtime_config import main as run_realtime_harness
-
 
 def main() -> None:
     root = Path(__file__).resolve().parents[2]
-    scratch_path = Path(tempfile.gettempdir()) / "voxpocket-routing-harness-build"
+    scratch_path = Path(tempfile.gettempdir()) / "voxpocket-golden-routing-harness-build"
     with tempfile.TemporaryDirectory(prefix="vox-golden-routing-") as temporary:
         package = Path(temporary)
         sources = package / "Sources/VoxPocket"
@@ -63,7 +61,6 @@ let package = Package(name: "GoldenRoutingRegression", platforms: [.macOS(.v26)]
             check=True,
             timeout=300,
         )
-    run_realtime_harness(scratch_path)
 
 
 if __name__ == "__main__":

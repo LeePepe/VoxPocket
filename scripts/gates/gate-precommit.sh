@@ -17,6 +17,7 @@ if echo "$staged" | grep -qE '(tech-context\.md|Package\.swift|scripts/gates/che
 fi
 
 # 映射到受影响的仓库内 layer(Packages/<name>)
+# 若该层在 tech-context.md 声明了轻量 test 过滤（如 VoxPresentation 排除弹窗渲染 target），沿用之，确保零弹窗。
 layers="$(echo "$staged" | grep -oE '^Packages/[^/]+' | sort -u)"
 fail=0
 while IFS= read -r L; do
@@ -26,8 +27,17 @@ while IFS= read -r L; do
   echo "[pre-commit] build+test [$name]"
   swift build --package-path "$L" --explicit-target-dependency-import-check error >/tmp/pc-$name.log 2>&1 \
     || { echo "❌ build [$name]"; tail -25 /tmp/pc-$name.log; fail=1; continue; }
-  swift test --package-path "$L" --explicit-target-dependency-import-check error >>/tmp/pc-$name.log 2>&1 \
-    || { echo "❌ test [$name]"; tail -35 /tmp/pc-$name.log; fail=1; }
+  test_filter=""
+  if [ -f "$L/tech-context.md" ]; then
+    test_filter="$(sed -nE 's/^test:.*--filter[[:space:]]+([^[:space:]]+).*/\1/p' "$L/tech-context.md" | head -n 1)"
+  fi
+  if [ -n "$test_filter" ]; then
+    swift test --package-path "$L" --explicit-target-dependency-import-check error --filter "$test_filter" >>/tmp/pc-$name.log 2>&1 \
+      || { echo "❌ test [$name]"; tail -35 /tmp/pc-$name.log; fail=1; }
+  else
+    swift test --package-path "$L" --explicit-target-dependency-import-check error >>/tmp/pc-$name.log 2>&1 \
+      || { echo "❌ test [$name]"; tail -35 /tmp/pc-$name.log; fail=1; }
+  fi
 done <<< "$layers"
 
 # 顶层 app 壳(VoxPocket/VoxPocket/**)是分钟级 xcodebuild —— 不在此跑,交 CI required。

@@ -80,7 +80,13 @@ class RepositoryTestsDiscoveryTests(unittest.TestCase):
             )
 
         stdout_buf = io.StringIO()
-        with patch("sys.stdout", stdout_buf):
+        real_executor = runner.ThreadPoolExecutor
+        with (
+            patch.object(runner, "APP_PYTHON_FAST", frozenset({"test_a_first.py", "test_m_middle.py", "test_z_last.py"})),
+            patch.object(runner, "APP_PYTHON_HEAVY", frozenset()),
+            patch.object(runner, "ThreadPoolExecutor", side_effect=lambda max_workers=None: real_executor(max_workers=1)),
+            patch("sys.stdout", stdout_buf),
+        ):
             code = runner.run_app_python(self.root)
 
         self.assertEqual(code, 0)
@@ -100,6 +106,57 @@ class RepositoryTestsDiscoveryTests(unittest.TestCase):
         executed = trace_file.read_text().splitlines()
         self.assertEqual(executed, ["test_a_first.py", "test_m_middle.py", "test_z_last.py"])
 
+    def test_app_python_fast_and_heavy_tiers_partition_real_repo_without_gaps(self):
+        real_scripts = runner.discover_paths("test_*.py", runner.REPO_ROOT / "scripts" / "tests")
+        fast, heavy, unclassified = runner.partition_app_python_paths(real_scripts)
+        self.assertEqual(unclassified, [])
+        self.assertEqual(len(fast) + len(heavy), len(real_scripts))
+        self.assertEqual(set(p.name for p in fast), set(runner.APP_PYTHON_FAST))
+        self.assertEqual(set(p.name for p in heavy), set(runner.APP_PYTHON_HEAVY))
+        self.assertEqual(runner.APP_PYTHON_FAST & runner.APP_PYTHON_HEAVY, frozenset())
+
+    def test_app_python_fast_runs_only_fast_tier_and_heavy_runs_only_heavy_tier(self):
+        scripts_tests = self.root / "scripts" / "tests"
+        scripts_tests.mkdir(parents=True)
+        fast_trace = self.root / "fast.log"
+        heavy_trace = self.root / "heavy.log"
+
+        for name in ("test_app_startup.py", "test_export_compliance.py"):
+            (scripts_tests / name).write_text(
+                f"with open(r'{fast_trace}', 'a') as f:\n"
+                f"    f.write('{name}\\n')\n"
+            )
+        for name in ("test_menu_bar_launch.py", "test_golden_routing.py"):
+            (scripts_tests / name).write_text(
+                f"with open(r'{heavy_trace}', 'a') as f:\n"
+                f"    f.write('{name}\\n')\n"
+            )
+
+        with patch("sys.stdout", io.StringIO()):
+            self.assertEqual(runner.run_app_python_fast(self.root), 0)
+        self.assertEqual(sorted(fast_trace.read_text().splitlines()), ["test_app_startup.py", "test_export_compliance.py"])
+        self.assertFalse(heavy_trace.exists())
+
+        with patch("sys.stdout", io.StringIO()):
+            self.assertEqual(runner.run_app_python_heavy(self.root), 0)
+        self.assertEqual(sorted(heavy_trace.read_text().splitlines()), ["test_golden_routing.py", "test_menu_bar_launch.py"])
+
+    def test_app_python_unclassified_file_fails_closed_for_all_tiers(self):
+        scripts_tests = self.root / "scripts" / "tests"
+        scripts_tests.mkdir(parents=True)
+        (scripts_tests / "test_app_startup.py").write_text("import sys\nsys.exit(0)\n")
+        (scripts_tests / "test_menu_bar_launch.py").write_text("import sys\nsys.exit(0)\n")
+        (scripts_tests / "test_unclassified_canary.py").write_text("import sys\nsys.exit(0)\n")
+
+        for fn in (runner.run_app_python, runner.run_app_python_fast, runner.run_app_python_heavy):
+            with self.subTest(fn=fn.__name__):
+                stderr_buf = io.StringIO()
+                with patch("sys.stderr", stderr_buf):
+                    code = fn(self.root)
+                self.assertEqual(code, 1)
+                self.assertIn("unclassified python test(s)", stderr_buf.getvalue())
+                self.assertIn("test_unclassified_canary.py", stderr_buf.getvalue())
+
     def test_app_python_empty_fails_closed(self):
         scripts_tests = self.root / "scripts" / "tests"
         scripts_tests.mkdir(parents=True)
@@ -112,8 +169,8 @@ class RepositoryTestsDiscoveryTests(unittest.TestCase):
     def test_app_python_child_failure_propagates(self):
         scripts_tests = self.root / "scripts" / "tests"
         scripts_tests.mkdir(parents=True)
-        (scripts_tests / "test_01_ok.py").write_text("import sys\nsys.exit(0)\n")
-        (scripts_tests / "test_02_fail.py").write_text("import sys\nsys.exit(42)\n")
+        (scripts_tests / "test_app_startup.py").write_text("import sys\nsys.exit(0)\n")
+        (scripts_tests / "test_export_compliance.py").write_text("import sys\nsys.exit(42)\n")
 
         stderr_buf = io.StringIO()
         with patch("sys.stderr", stderr_buf):
@@ -124,7 +181,7 @@ class RepositoryTestsDiscoveryTests(unittest.TestCase):
     def test_app_python_timeout_fails_closed(self):
         scripts_tests = self.root / "scripts" / "tests"
         scripts_tests.mkdir(parents=True)
-        (scripts_tests / "test_hung.py").write_text("import time\ntime.sleep(5)\n")
+        (scripts_tests / "test_app_startup.py").write_text("import time\ntime.sleep(5)\n")
 
         stderr_buf = io.StringIO()
         with patch("sys.stderr", stderr_buf):
@@ -329,6 +386,8 @@ class RepositoryTestsDiscoveryTests(unittest.TestCase):
         )
         self.assertEqual(proc.returncode, 0)
         self.assertIn("app-python", proc.stdout)
+        self.assertIn("app-python-fast", proc.stdout)
+        self.assertIn("app-python-heavy", proc.stdout)
         self.assertIn("packaging-ruby", proc.stdout)
         self.assertIn("icons-python", proc.stdout)
 
