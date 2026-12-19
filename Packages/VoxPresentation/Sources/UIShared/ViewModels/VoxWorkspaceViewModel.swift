@@ -20,6 +20,8 @@ public final class VoxWorkspaceViewModel: ObservableObject, VoxWorkspaceViewStat
     private var captureGeneration = UUID()
     private var isCompletingCapture = false
     private var timerTask: Task<Void, Never>?
+    private var recordingStartedAt: Date?
+    private var liveActivityThrottler = VoxLiveActivityUpdateThrottler()
     private var subscriptions = Set<AnyCancellable>()
     private var aiOrderProgressTasks: [UUID: Task<Void, Never>] = [:]
 
@@ -231,6 +233,16 @@ public final class VoxWorkspaceViewModel: ObservableObject, VoxWorkspaceViewStat
         _ = await captureStartTask?.value
     }
 
+    /// 供后台 Intent（如 `StartRecordingIntent` / `DictateToClipboardIntent`）按指定模式启动录音并等待音频会话就绪。
+    @discardableResult
+    public func startCaptureAndWait(mode: CaptureMode) async -> Bool {
+        startCapture(mode: mode)
+        if let captureStartTask {
+            return await captureStartTask.value
+        }
+        return isRecordingActive
+    }
+
     public func startCapture(mode: CaptureMode) {
         guard !isRecordingActive, !isProcessingCapture, !isCompletingCapture, captureStartTask == nil else { return }
         let generation = UUID()
@@ -246,13 +258,23 @@ public final class VoxWorkspaceViewModel: ObservableObject, VoxWorkspaceViewStat
                 selectedCaptureMode = mode
             }
         }
+        let startedAt = Date()
+        recordingStartedAt = startedAt
+        liveActivityThrottler.reset()
         captureState = .recording(mode: effectiveMode)
         recordingElapsedSeconds = 0
         lastCopiedBannerText = nil
         liveTranscription = ""
         streamingRefinedText = ""
         latestCompletedText = ""
-        NotificationCenter.default.post(name: Notification.Name("vox.liveActivity.recordingStarted"), object: nil, userInfo: ["mode": effectiveMode.rawValue])
+        NotificationCenter.default.post(
+            name: Notification.Name("vox.liveActivity.recordingStarted"),
+            object: nil,
+            userInfo: [
+                "mode": effectiveMode.rawValue,
+                "startedAt": startedAt
+            ]
+        )
         startElapsedTimer()
         try? editingUseCase?.replaceAll(with: "")
         transcriptionUseCase?.clearLiveText()
@@ -265,6 +287,7 @@ public final class VoxWorkspaceViewModel: ObservableObject, VoxWorkspaceViewStat
                 liveTranscription = "把刚才散步想到的播客开场白记一下，先从一个深夜收到听众来信的故事切入"
             }
             audioLevel = 0.72
+            emitLiveActivityStreamUpdate(audioLevel: 0.72, previewText: liveTranscription, force: true)
             return
         }
         guard let recordingUseCase else { return }
@@ -280,10 +303,11 @@ public final class VoxWorkspaceViewModel: ObservableObject, VoxWorkspaceViewStat
             } catch {
                 guard captureGeneration == generation else { return false }
                 stopElapsedTimer()
+                recordingStartedAt = nil
                 appendingTargetTodoID = nil
                 captureState = .failed(stage: .recording, reason: error.localizedDescription)
                 NotificationCenter.default.post(name: Notification.Name("vox.liveActivity.recordingEnded"), object: nil)
-                NotificationCenter.default.post(name: Notification.Name("vox.liveActivity.captureAborted"), object: nil)
+                postLiveActivityFailure(mode: effectiveMode, reason: "麦克风启动失败，请重试")
                 return false
             }
         }
@@ -293,6 +317,8 @@ public final class VoxWorkspaceViewModel: ObservableObject, VoxWorkspaceViewStat
     public func cancelCapture() {
         captureGeneration = UUID()
         stopElapsedTimer()
+        recordingStartedAt = nil
+        liveActivityThrottler.reset()
         if !isDemoRecordingEnabled {
             recordingUseCase?.cancelRecording()
             transcriptionUseCase?.clearLiveText()
@@ -325,17 +351,22 @@ public final class VoxWorkspaceViewModel: ObservableObject, VoxWorkspaceViewStat
         let started = await captureStartTask?.value ?? true
         guard started, captureGeneration == generation, isRecordingActive else { return }
         stopElapsedTimer()
+        recordingStartedAt = nil
         let mode: CaptureMode = { if case .recording(let mode) = captureState { return mode }; return selectedCaptureMode }()
         captureState = .transcribing
+        var transcribingInfo: [String: Any] = [
+            "phase": "transcribing",
+            "mode": mode.rawValue,
+            "title": "语音转写中…",
+            "hex": "#578FE6"
+        ]
+        if let livePreview = VoxLiveActivityUpdateThrottler.sanitizePreview(liveTranscription) {
+            transcribingInfo["previewText"] = livePreview
+        }
         NotificationCenter.default.post(
             name: Notification.Name("vox.liveActivity.phaseUpdated"),
             object: nil,
-            userInfo: [
-                "phase": "transcribing",
-                "mode": mode.rawValue,
-                "title": "语音转译中…",
-                "hex": "#578FE6"
-            ]
+            userInfo: transcribingInfo
         )
         let stoppedDuration = recordingUseCase?.state.duration ?? durationSeconds
         if !isDemoRecordingEnabled, let recordingUseCase {
@@ -343,7 +374,7 @@ public final class VoxWorkspaceViewModel: ObservableObject, VoxWorkspaceViewStat
                 try await recordingUseCase.stopRecording()
             } catch {
                 captureState = .failed(stage: .recording, reason: error.localizedDescription)
-                NotificationCenter.default.post(name: Notification.Name("vox.liveActivity.captureAborted"), object: nil)
+                postLiveActivityFailure(mode: mode, reason: "停止录音失败，请重试")
                 return
             }
         }
@@ -352,7 +383,7 @@ public final class VoxWorkspaceViewModel: ObservableObject, VoxWorkspaceViewStat
                 try await transcriptionUseCase.commitCurrentTranscription()
             } catch {
                 captureState = .failed(stage: .asr, reason: error.localizedDescription)
-                NotificationCenter.default.post(name: Notification.Name("vox.liveActivity.captureAborted"), object: nil)
+                postLiveActivityFailure(mode: mode, reason: "语音转写失败，请重试")
                 return
             }
         }
@@ -367,7 +398,7 @@ public final class VoxWorkspaceViewModel: ObservableObject, VoxWorkspaceViewStat
                 latestCompletedText = ""
                 lastCopiedBannerText = "未检测到语音，按住底部麦克风重新说话。"
                 captureState = .idle
-                NotificationCenter.default.post(name: Notification.Name("vox.liveActivity.captureAborted"), object: nil)
+                postLiveActivityFailure(mode: mode, reason: "未检测到语音")
                 return
             }
             var refined = recorded?.refinedText ?? refinedText
@@ -382,16 +413,20 @@ public final class VoxWorkspaceViewModel: ObservableObject, VoxWorkspaceViewStat
             }
             guard captureGeneration == generation else { return }
             captureState = .refining(mode: mode)
+            var refiningInfo: [String: Any] = [
+                "phase": "refining",
+                "mode": mode.rawValue,
+                "title": "AI 润色中…",
+                "subtitle": String(raw.prefix(40)),
+                "hex": "#9480E6"
+            ]
+            if let preview = VoxLiveActivityUpdateThrottler.sanitizePreview(raw) {
+                refiningInfo["previewText"] = preview
+            }
             NotificationCenter.default.post(
                 name: Notification.Name("vox.liveActivity.phaseUpdated"),
                 object: nil,
-                userInfo: [
-                    "phase": "refining",
-                    "mode": mode.rawValue,
-                    "title": "AI 提炼中…",
-                    "subtitle": String(raw.prefix(40)),
-                    "hex": "#9480E6"
-                ]
+                userInfo: refiningInfo
             )
             if refined.isEmpty, let refinementUseCase, refinementUseCase.isConfigured {
                 try await refinementUseCase.refine(customPrompt: nil)
@@ -420,7 +455,7 @@ public final class VoxWorkspaceViewModel: ObservableObject, VoxWorkspaceViewStat
                     object: nil,
                     userInfo: [
                         "phase": "completedReceipt",
-                        "mode": mode.rawValue,
+                        "mode": CaptureMode.todo.rawValue,
                         "todoID": appended.id.uuidString,
                         "title": appended.title,
                         "priority": appended.priority.rawValue,
@@ -447,26 +482,30 @@ public final class VoxWorkspaceViewModel: ObservableObject, VoxWorkspaceViewStat
                 lastCopiedBannerText = "已存入待办"
             }
             latestCompletedText = finalCopyText
+            var completedInfo: [String: Any] = [
+                "phase": "completedReceipt",
+                "mode": mode.rawValue,
+                "todoID": outcome.todo?.id.uuidString ?? "",
+                "title": mode == .text ? "已复制到剪贴板" : (outcome.todo?.title ?? String(finalCopyText.prefix(20))),
+                "priority": outcome.todo?.priority.rawValue ?? "P1",
+                "completedSubtasks": outcome.todo?.subtasks.filter(\.isCompleted).count ?? 0,
+                "totalSubtasks": outcome.todo?.subtasks.count ?? 0,
+                "hex": "#57BD99"
+            ]
+            if let summary = VoxLiveActivityUpdateThrottler.sanitizePreview(finalCopyText, maxLength: 60) {
+                completedInfo["previewText"] = summary
+            }
             NotificationCenter.default.post(
                 name: Notification.Name("vox.liveActivity.completedReceipt"),
                 object: nil,
-                userInfo: [
-                    "phase": "completedReceipt",
-                    "mode": mode.rawValue,
-                    "todoID": outcome.todo?.id.uuidString ?? "",
-                    "title": outcome.todo?.title ?? String(finalCopyText.prefix(20)),
-                    "priority": outcome.todo?.priority.rawValue ?? "P1",
-                    "completedSubtasks": outcome.todo?.subtasks.filter(\.isCompleted).count ?? 0,
-                    "totalSubtasks": outcome.todo?.subtasks.count ?? 0,
-                    "hex": "#57BD99"
-                ]
+                userInfo: completedInfo
             )
             captureState = .completed
             captureState = .idle
         } catch {
             appendingTargetTodoID = nil
             captureState = .failed(stage: .ai, reason: error.localizedDescription)
-            NotificationCenter.default.post(name: Notification.Name("vox.liveActivity.captureAborted"), object: nil)
+            postLiveActivityFailure(mode: mode, reason: "语音整理失败，请重试")
         }
     }
 
@@ -1000,6 +1039,9 @@ public final class VoxWorkspaceViewModel: ObservableObject, VoxWorkspaceViewStat
             .sink { [weak self] level in
                 guard let self, !isDemoRecordingEnabled else { return }
                 audioLevel = level
+                if isRecordingActive {
+                    emitLiveActivityStreamUpdate(audioLevel: level)
+                }
             }
             .store(in: &subscriptions)
         transcriptionUseCase?.liveTextPublisher
@@ -1007,16 +1049,93 @@ public final class VoxWorkspaceViewModel: ObservableObject, VoxWorkspaceViewStat
             .sink { [weak self] text in
                 guard let self, !isDemoRecordingEnabled else { return }
                 liveTranscription = text
+                if isRecordingActive {
+                    emitLiveActivityStreamUpdate(previewText: text)
+                }
             }
             .store(in: &subscriptions)
         editingUseCase?.currentTextPublisher
             .receive(on: DispatchQueue.main)
             .sink { [weak self] text in
                 guard let self, !isDemoRecordingEnabled else { return }
-                if isProcessingCapture { streamingRefinedText = text }
+                if isProcessingCapture {
+                    streamingRefinedText = text
+                    emitLiveActivityProcessingPreviewUpdate(text: text)
+                }
             }
             .store(in: &subscriptions)
     }
+
+    private func activeCaptureModeForLiveActivity() -> CaptureMode {
+        switch captureState {
+        case .recording(let mode), .refining(let mode):
+            return mode
+        default:
+            return selectedCaptureMode
+        }
+    }
+
+    private func emitLiveActivityStreamUpdate(
+        audioLevel: Float? = nil,
+        previewText: String? = nil,
+        force: Bool = false
+    ) {
+        guard isRecordingActive else { return }
+        guard let update = liveActivityThrottler.ingest(
+            audioLevel: audioLevel,
+            previewText: previewText,
+            force: force
+        ) else {
+            return
+        }
+        var info: [String: Any] = [
+            "mode": activeCaptureModeForLiveActivity().rawValue,
+            "seconds": recordingElapsedSeconds,
+            "audioBars": update.audioBars
+        ]
+        if let startedAt = recordingStartedAt {
+            info["startedAt"] = startedAt
+        }
+        if let preview = update.previewText {
+            info["previewText"] = preview
+        }
+        NotificationCenter.default.post(
+            name: Notification.Name("vox.liveActivity.liveStreamUpdated"),
+            object: nil,
+            userInfo: info
+        )
+    }
+
+    private func emitLiveActivityProcessingPreviewUpdate(text: String) {
+        guard case .refining(let mode) = captureState else { return }
+        guard let update = liveActivityThrottler.ingest(previewText: text),
+              let preview = update.previewText else {
+            return
+        }
+        NotificationCenter.default.post(
+            name: Notification.Name("vox.liveActivity.phaseUpdated"),
+            object: nil,
+            userInfo: [
+                "phase": "refining",
+                "mode": mode.rawValue,
+                "title": "AI 润色中…",
+                "previewText": preview,
+                "hex": "#9480E6"
+            ]
+        )
+    }
+
+    private func postLiveActivityFailure(mode: CaptureMode, reason: String) {
+        NotificationCenter.default.post(
+            name: Notification.Name("vox.liveActivity.captureFailed"),
+            object: nil,
+            userInfo: [
+                "mode": mode.rawValue,
+                "reason": reason
+            ]
+        )
+    }
+
     private func startElapsedTimer() {
         timerTask?.cancel()
         timerTask = Task { [weak self] in
@@ -1024,11 +1143,6 @@ public final class VoxWorkspaceViewModel: ObservableObject, VoxWorkspaceViewStat
                 try? await Task.sleep(for: .seconds(1))
                 guard !Task.isCancelled, let self, self.isRecordingActive else { break }
                 self.recordingElapsedSeconds += 1
-                NotificationCenter.default.post(
-                    name: Notification.Name("vox.liveActivity.elapsedUpdated"),
-                    object: nil,
-                    userInfo: ["seconds": self.recordingElapsedSeconds, "mode": self.selectedCaptureMode.rawValue]
-                )
             }
         }
     }
