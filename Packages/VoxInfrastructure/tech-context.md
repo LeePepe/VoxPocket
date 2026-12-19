@@ -13,11 +13,11 @@ red_lines:
 roles:
   Types:   [TranscriptionCoordinator, AudioCaptureService, SpeechRecognitionService, ModelLoadingObservable, MultiRecognizerTranscriber]
   Config:  [Preferences]
-  Repo:    [Persistence, PlatformAdapters]
+  Repo:    [Persistence, PlatformAdapters, KeyboardIPC]
   Service: [VoxKitBridge]
 test: swift test --package-path Packages/VoxInfrastructure --explicit-target-dependency-import-check error
-targets: [VoxKitBridge, Persistence, PlatformAdapters, Preferences]
-Last-Reviewed: 2026-11-06
+targets: [VoxKitBridge, Persistence, PlatformAdapters, Preferences, KeyboardIPC]
+Last-Reviewed: 2026-12-19
 ---
 
 # VoxInfrastructure Tech Context
@@ -29,6 +29,7 @@ Last-Reviewed: 2026-11-06
 - **PlatformAdapters**:macOS 系统集成(Clipboard / Accessibility / GlobalHotkey / ClaudeInbox),
   每个都有跨平台协议 + `MacOS*` 实现。
 - **Preferences**:用户偏好,无依赖。
+- **KeyboardIPC**:零重依赖的跨进程键盘扩展桥接（App Group 原子快照/指令读写、`DarwinNotificationBridge`、幂等消费状态机），供 iOS Keyboard Extension 与主 App 共同链接，不引入 `VoxKit`/`LokiKit` 以满足扩展内存上限。
 
 ## 依赖
 - **仓库内**:`VoxDomain`(CoreModels/TextHistory)。

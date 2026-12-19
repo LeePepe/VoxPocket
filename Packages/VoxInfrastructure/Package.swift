@@ -25,6 +25,10 @@ let package = Package(
             name: "Preferences",
             targets: ["Preferences"]
         ),
+        .library(
+            name: "KeyboardIPC",
+            targets: ["KeyboardIPC"]
+        ),
     ],
     dependencies: [
         .package(path: "../VoxDomain"),
@@ -65,6 +69,10 @@ let package = Package(
             name: "Preferences",
             dependencies: []
         ),
+        .target(
+            name: "KeyboardIPC",
+            dependencies: []
+        ),
         .testTarget(
             name: "PrivateTranscriptionBenchmarkTests",
             dependencies: [
@@ -101,6 +109,10 @@ let package = Package(
         .testTarget(
             name: "PreferencesTests",
             dependencies: ["Preferences"]
+        ),
+        .testTarget(
+            name: "KeyboardIPCTests",
+            dependencies: ["KeyboardIPC"]
         ),
     ]
 )
