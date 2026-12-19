@@ -221,7 +221,7 @@ public struct VoxPocketRootView<VM: RootViewState>: View {
 
     private var settingsSurface: some View {
         VStack(spacing: 0) {
-            EditorSecondaryControls(viewModel: viewModel.editorState, llmSettings: llmSettings) {
+            EditorSecondaryControls(viewModel: viewModel.editorState) {
                 viewModel.showRawSheet = true
             }
             MeRootView(
@@ -257,7 +257,6 @@ public struct VoxPocketRootView<VM: RootViewState>: View {
 
 private struct EditorSecondaryControls<VM: EditorViewState>: View {
     @ObservedObject var viewModel: VM
-    @ObservedObject var llmSettings: LLMProviderSettingsViewModel
     let showRaw: () -> Void
 
     var body: some View {
@@ -275,9 +274,5 @@ private struct EditorSecondaryControls<VM: EditorViewState>: View {
             .disabled(!viewModel.canRedo).frame(minHeight: 44).accessibilityIdentifier("vox.editor.redo")
         Button("原始转写", systemImage: "waveform.and.mic", action: showRaw)
             .frame(minHeight: 44).accessibilityIdentifier("vox.editor.raw")
-        Button(llmSettings.skipContentAnalysis ? "开启意图分析" : "跳过意图分析", systemImage: "wand.and.sparkles") {
-            Task { await llmSettings.updateSkipContentAnalysis(!llmSettings.skipContentAnalysis) }
-        }
-        .frame(minHeight: 44).accessibilityIdentifier("vox.editor.refine.toggle")
     }
 }

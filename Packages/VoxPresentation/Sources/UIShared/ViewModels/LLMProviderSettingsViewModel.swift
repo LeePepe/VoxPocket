@@ -18,7 +18,7 @@ public enum LLMProviderSelection: String, CaseIterable, Codable, Sendable {
 @MainActor
 public final class LLMProviderSettingsViewModel: ObservableObject {
     @Published public var selectedProvider: LLMProviderSelection = .azureFoundry
-    @Published public var skipContentAnalysis: Bool = false
+    @Published public var skipContentAnalysis: Bool = true
     @Published public private(set) var speechModel: SpeechModelSelection = .realtime
     @Published public private(set) var intentModel: TextModelSelection = .appleIntelligence
     @Published public private(set) var toneModel: TextModelSelection = .appleIntelligence
@@ -47,7 +47,7 @@ public final class LLMProviderSettingsViewModel: ObservableObject {
             default: LLMProviderSelection.azureFoundry.rawValue
         )
         selectedProvider = LLMProviderSelection(rawValue: stored) ?? .azureFoundry
-        skipContentAnalysis = await preferences.getValue(for: .llmSkipContentAnalysis, default: false)
+        skipContentAnalysis = true
         let stages = await StageModelSettings.load(from: preferences)
         speechModel = stages.speech
         intentModel = stages.intent
@@ -183,8 +183,9 @@ public final class LLMProviderSettingsViewModel: ObservableObject {
     }
 
     public func updateSkipContentAnalysis(_ skip: Bool) async {
-        skipContentAnalysis = skip
-        await preferences.setValue(skip, for: .llmSkipContentAnalysis)
+        _ = skip
+        skipContentAnalysis = true
+        await preferences.setValue(true, for: .llmSkipContentAnalysis)
         NotificationCenter.default.post(name: PreferencesNotification.llmAnalysisSettingsDidChange, object: nil)
     }
 }

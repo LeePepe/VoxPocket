@@ -1,3 +1,4 @@
+import VoxCore
 import VoxRefine
 import XCTest
 import Combine
@@ -24,6 +25,38 @@ final class DefaultRefinementUseCaseTests: XCTestCase {
         for try await _ in stream {}
 
         XCTAssertEqual(runner.lastRefineStreamingRequest?.transcriptionMetadata?.locale?.identifier, "zh-Hans")
+        XCTAssertEqual(
+            runner.lastRefineStreamingRequest?.customPrompt,
+            RefinementPromptContextPolicy.defaultRefinementInstruction
+        )
+    }
+
+    func testAllRefinementEntryPointsApplyDefaultInstructionAndRespectCustomPrompt() async throws {
+        let runner = CapturingRefinementRunner()
+        let editing = CapturingEditingUseCase(initialText: "今晚哦不明晚")
+        let useCase = DefaultRefinementUseCase(runner: runner, editing: editing)
+
+        try await useCase.refine(customPrompt: nil)
+        XCTAssertEqual(runner.lastRefineRequest?.customPrompt, RefinementPromptContextPolicy.defaultRefinementInstruction)
+
+        try await useCase.refine(customPrompt: "显式指令")
+        XCTAssertEqual(runner.lastRefineRequest?.customPrompt, "显式指令")
+
+        try await useCase.refineSelection(range: NSRange(location: 0, length: 6), customPrompt: nil)
+        XCTAssertEqual(runner.lastRefineRequest?.customPrompt, RefinementPromptContextPolicy.defaultRefinementInstruction)
+
+        for try await _ in useCase.refineText("今晚哦不明晚", customPrompt: nil) {}
+        XCTAssertEqual(runner.lastRefineStreamingRequest?.customPrompt, RefinementPromptContextPolicy.defaultRefinementInstruction)
+
+        for try await _ in useCase.refineText("今晚哦不明晚", customPrompt: "流式显式指令") {}
+        XCTAssertEqual(runner.lastRefineStreamingRequest?.customPrompt, "流式显式指令")
+
+        let transcription = TranscriptionResult(text: "今晚哦不明晚", type: .final)
+        try await useCase.refineWithTranscription(transcription, customPrompt: nil)
+        XCTAssertEqual(runner.lastRefineRequest?.customPrompt, RefinementPromptContextPolicy.defaultRefinementInstruction)
+
+        try await useCase.refineWithTranscription(transcription, customPrompt: "转写显式指令")
+        XCTAssertEqual(runner.lastRefineRequest?.customPrompt, "转写显式指令")
     }
 }
 
@@ -32,12 +65,14 @@ private final class CapturingRefinementRunner: RefineWorkflowRunning, @unchecked
     var activePreset: Preset { .default }
     var currentProviderType: LLMProviderType? { .appleIntelligence }
     var resolvedAnalysisRouting: [AnalysisStep: LLMProviderType] { [:] }
-    var isContentAnalysisSkipped: Bool { false }
+    var isContentAnalysisSkipped: Bool { true }
 
+    private(set) var lastRefineRequest: RefinementRequest?
     private(set) var lastRefineStreamingRequest: RefinementRequest?
 
     func refine(_ request: RefinementRequest) async throws -> RefinementResponse {
-        RefinementResponse(
+        lastRefineRequest = request
+        return RefinementResponse(
             originalText: request.text,
             refinedText: request.text,
             intentAnalysis: IntentAnalysis(),

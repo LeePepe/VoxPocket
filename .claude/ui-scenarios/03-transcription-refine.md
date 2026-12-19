@@ -11,7 +11,7 @@ Verifies the editor UI that shows transcription text and refinement controls. Si
 
 | Identifier | Role | Condition |
 |---|---|---|
-| `vox.editor.refine.toggle` | AXButton | Must be in toolbar |
+| `vox.editor.raw` | AXButton | Must be in toolbar |
 | `vox.editor.undo` | AXButton | Must be in toolbar |
 | `vox.editor.redo` | AXButton | Must be in toolbar |
 | `vox.transcript.final` | AXStaticText | May be empty but element must exist |
@@ -22,11 +22,11 @@ Verifies the editor UI that shows transcription text and refinement controls. Si
    - Get AX tree
    - Verify all 4 required elements present
    - Take screenshot
-   - Evaluate: "The editor toolbar shows refinement toggle, undo and redo buttons. They are clearly visible and not overlapping."
+   - Evaluate: "The editor toolbar shows raw transcript, undo and redo buttons. They are clearly visible and not overlapping."
 
-2. **Refinement toggle accessibility**:
-   - Confirm `vox.editor.refine.toggle` is in the AX tree with role AXButton
-   - Evaluate: "The refine button appears interactive and correctly positioned within the toolbar"
+2. **Raw transcript button accessibility**:
+   - Confirm `vox.editor.raw` is in the AX tree with role AXButton
+   - Evaluate: "The raw transcript button appears interactive and correctly positioned within the toolbar"
 
 3. **Text area availability**:
    - Verify `vox.transcript.final` present (even if empty)
