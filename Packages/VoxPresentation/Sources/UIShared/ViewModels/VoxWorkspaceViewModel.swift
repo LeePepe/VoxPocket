@@ -22,6 +22,7 @@ public final class VoxWorkspaceViewModel: ObservableObject, VoxWorkspaceViewStat
     private var timerTask: Task<Void, Never>?
     private var recordingStartedAt: Date?
     private var liveActivityThrottler = VoxLiveActivityUpdateThrottler()
+    private var liveActivityTrailingFlushTask: Task<Void, Never>?
     private var subscriptions = Set<AnyCancellable>()
     private var aiOrderProgressTasks: [UUID: Task<Void, Never>] = [:]
 
@@ -260,6 +261,8 @@ public final class VoxWorkspaceViewModel: ObservableObject, VoxWorkspaceViewStat
         }
         let startedAt = Date()
         recordingStartedAt = startedAt
+        liveActivityTrailingFlushTask?.cancel()
+        liveActivityTrailingFlushTask = nil
         liveActivityThrottler.reset()
         captureState = .recording(mode: effectiveMode)
         recordingElapsedSeconds = 0
@@ -318,6 +321,8 @@ public final class VoxWorkspaceViewModel: ObservableObject, VoxWorkspaceViewStat
         captureGeneration = UUID()
         stopElapsedTimer()
         recordingStartedAt = nil
+        liveActivityTrailingFlushTask?.cancel()
+        liveActivityTrailingFlushTask = nil
         liveActivityThrottler.reset()
         if !isDemoRecordingEnabled {
             recordingUseCase?.cancelRecording()
@@ -352,6 +357,9 @@ public final class VoxWorkspaceViewModel: ObservableObject, VoxWorkspaceViewStat
         guard started, captureGeneration == generation, isRecordingActive else { return }
         stopElapsedTimer()
         recordingStartedAt = nil
+        liveActivityTrailingFlushTask?.cancel()
+        liveActivityTrailingFlushTask = nil
+        liveActivityThrottler.reset()
         let mode: CaptureMode = { if case .recording(let mode) = captureState { return mode }; return selectedCaptureMode }()
         captureState = .transcribing
         var transcribingInfo: [String: Any] = [
@@ -412,6 +420,9 @@ public final class VoxWorkspaceViewModel: ObservableObject, VoxWorkspaceViewStat
                 }
             }
             guard captureGeneration == generation else { return }
+            liveActivityTrailingFlushTask?.cancel()
+            liveActivityTrailingFlushTask = nil
+            liveActivityThrottler.reset()
             captureState = .refining(mode: mode)
             var refiningInfo: [String: Any] = [
                 "phase": "refining",
@@ -1081,13 +1092,20 @@ public final class VoxWorkspaceViewModel: ObservableObject, VoxWorkspaceViewStat
         force: Bool = false
     ) {
         guard isRecordingActive else { return }
-        guard let update = liveActivityThrottler.ingest(
+        if let update = liveActivityThrottler.ingest(
             audioLevel: audioLevel,
             previewText: previewText,
             force: force
-        ) else {
+        ) {
+            liveActivityTrailingFlushTask?.cancel()
+            liveActivityTrailingFlushTask = nil
+            postLiveActivityStreamUpdate(update)
             return
         }
+        scheduleTrailingLiveActivityFlushIfNeeded()
+    }
+
+    private func postLiveActivityStreamUpdate(_ update: VoxLiveActivityStreamUpdate) {
         var info: [String: Any] = [
             "mode": activeCaptureModeForLiveActivity().rawValue,
             "seconds": recordingElapsedSeconds,
@@ -1108,10 +1126,17 @@ public final class VoxWorkspaceViewModel: ObservableObject, VoxWorkspaceViewStat
 
     private func emitLiveActivityProcessingPreviewUpdate(text: String) {
         guard case .refining(let mode) = captureState else { return }
-        guard let update = liveActivityThrottler.ingest(previewText: text),
-              let preview = update.previewText else {
+        if let update = liveActivityThrottler.ingest(previewText: text),
+           let preview = update.previewText {
+            liveActivityTrailingFlushTask?.cancel()
+            liveActivityTrailingFlushTask = nil
+            postLiveActivityRefiningPreview(mode: mode, preview: preview)
             return
         }
+        scheduleTrailingLiveActivityFlushIfNeeded()
+    }
+
+    private func postLiveActivityRefiningPreview(mode: CaptureMode, preview: String) {
         NotificationCenter.default.post(
             name: Notification.Name("vox.liveActivity.phaseUpdated"),
             object: nil,
@@ -1123,6 +1148,25 @@ public final class VoxWorkspaceViewModel: ObservableObject, VoxWorkspaceViewStat
                 "hex": "#9480E6"
             ]
         )
+    }
+
+    /// 节流窗口内被暂存的最新字幕/精炼文本，在窗口结束后自动尾随推送，避免停顿或收尾丢字。
+    private func scheduleTrailingLiveActivityFlushIfNeeded() {
+        guard let delay = liveActivityThrottler.remainingDelayForPendingPreview() else { return }
+        liveActivityTrailingFlushTask?.cancel()
+        liveActivityTrailingFlushTask = Task { @MainActor [weak self] in
+            if delay > 0 {
+                try? await Task.sleep(for: .seconds(delay))
+            }
+            guard !Task.isCancelled, let self else { return }
+            self.liveActivityTrailingFlushTask = nil
+            guard let update = self.liveActivityThrottler.flushPending(force: true) else { return }
+            if self.isRecordingActive {
+                self.postLiveActivityStreamUpdate(update)
+            } else if case .refining(let mode) = self.captureState, let preview = update.previewText {
+                self.postLiveActivityRefiningPreview(mode: mode, preview: preview)
+            }
+        }
     }
 
     private func postLiveActivityFailure(mode: CaptureMode, reason: String) {

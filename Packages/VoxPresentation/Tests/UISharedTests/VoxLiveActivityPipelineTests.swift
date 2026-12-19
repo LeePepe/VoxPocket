@@ -39,6 +39,72 @@ final class VoxLiveActivityPipelineTests: XCTestCase {
         XCTAssertTrue(truncated?.previewText?.hasSuffix("…") == true)
     }
 
+    func testThrottlerRetainsSuppressedPreviewForSubsequentAudioOnlyOrTrailingFlush() {
+        var throttler = VoxLiveActivityUpdateThrottler(minInterval: 0.30, barChangeThreshold: 0.06, maxPreviewLength: 80)
+        let t0 = Date(timeIntervalSince1970: 2_000)
+
+        let first = throttler.ingest(audioLevel: 0.5, previewText: "你好", now: t0)
+        XCTAssertEqual(first?.previewText, "你好")
+        XCTAssertFalse(throttler.hasPendingPreviewUpdate)
+
+        // 100ms 后收到更完整的字幕，节流窗口内先抑制但必须暂存
+        let suppressed = throttler.ingest(audioLevel: nil, previewText: "你好世界", now: t0.addingTimeInterval(0.10))
+        XCTAssertNil(suppressed)
+        XCTAssertTrue(throttler.hasPendingPreviewUpdate)
+        XCTAssertEqual(throttler.remainingDelayForPendingPreview(now: t0.addingTimeInterval(0.10)) ?? -1, 0.20, accuracy: 0.001)
+
+        // 场景 A：窗口外仅收到音频电平事件（无新文本），仍必须带出暂存的“你好世界”
+        let audioFollowUp = throttler.ingest(audioLevel: 0.5, previewText: nil, now: t0.addingTimeInterval(0.35))
+        XCTAssertEqual(audioFollowUp?.previewText, "你好世界")
+        XCTAssertFalse(throttler.hasPendingPreviewUpdate)
+
+        // 场景 B：再次在窗口内收到文本后保持静默（无后续音频或文本事件），通过 flushPending 送出尾随更新
+        let suppressedAgain = throttler.ingest(audioLevel: nil, previewText: "你好世界，晚上好", now: t0.addingTimeInterval(0.45))
+        XCTAssertNil(suppressedAgain)
+        XCTAssertTrue(throttler.hasPendingPreviewUpdate)
+        XCTAssertNil(throttler.flushPending(now: t0.addingTimeInterval(0.50)))
+        let flushed = throttler.flushPending(now: t0.addingTimeInterval(0.70))
+        XCTAssertEqual(flushed?.previewText, "你好世界，晚上好")
+        XCTAssertFalse(throttler.hasPendingPreviewUpdate)
+    }
+
+    @MainActor
+    func testViewModelTrailingFlushDeliversSuppressedLivePreviewWhenSpeechPauses() async throws {
+        final class PreviewCollector: @unchecked Sendable {
+            // Sendable: mutated synchronously on MainActor via NotificationCenter main queue posts.
+            var previews: [String] = []
+        }
+
+        let collector = PreviewCollector()
+        let transcription = WorkspaceTranscriptionProbe()
+        let vm = VoxWorkspaceViewModel(
+            useCase: PipelineFakeUseCase(),
+            preferencesStore: PipelineInMemoryPreferencesStore(),
+            defaultCaptureMode: .text,
+            transcriptionUseCase: transcription,
+            editingUseCase: DefaultEditingUseCase()
+        )
+        let token = NotificationCenter.default.addObserver(
+            forName: Notification.Name("vox.liveActivity.liveStreamUpdated"),
+            object: nil,
+            queue: nil
+        ) { note in
+            if let preview = note.userInfo?["previewText"] as? String {
+                collector.previews.append(preview)
+            }
+        }
+        defer { NotificationCenter.default.removeObserver(token) }
+
+        _ = await vm.startCaptureAndWait(mode: .text)
+        transcription.send("你好")
+        transcription.send("你好世界")
+
+        // 超过 300ms 节流窗口后，无需任何新事件，尾随 flush 自动送达“你好世界”
+        try await Task.sleep(for: .milliseconds(450))
+        XCTAssertEqual(collector.previews.last, "你好世界")
+        vm.cancelCapture()
+    }
+
     @MainActor
     func testViewModelPostsLiveStreamPreviewClipboardReceiptAndErrorAlertOnEmptySpeech() async throws {
         final class EventCollector: @unchecked Sendable {

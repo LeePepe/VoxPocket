@@ -13,17 +13,20 @@ public struct VoxLiveActivityStreamUpdate: Equatable, Sendable {
 
 /// 纯 Swift 节流器 + 5 柱波形采样器：合并高频音频电平与实时转写/润色文本，
 /// 按 250ms–350ms 最小间隔且仅在发生实质变化时触发灵动岛更新，避免 ActivityKit 限流。
+/// 被节流窗口抑制的最新预览文本会被暂存，并在后续任意更新或尾随 flush（`flushPending(now:)`）时完整送达，不丢字。
 public struct VoxLiveActivityUpdateThrottler: Sendable {
     public static let barCount = 5
     public static let restBars: [Double] = [0.20, 0.30, 0.38, 0.30, 0.20]
 
-    private let minInterval: TimeInterval
+    public let minInterval: TimeInterval
     private let barChangeThreshold: Double
     private let maxPreviewLength: Int
 
     private var lastEmitDate: Date?
     private var lastEmittedBars: [Double]?
     private var lastEmittedPreview: String?
+    private var latestPreview: String?
+    private var hasPendingPreview = false
     private var history: [Double]
     private var smoothedLevel: Double = 0
     private var hasReceivedAudioSample = false
@@ -39,10 +42,25 @@ public struct VoxLiveActivityUpdateThrottler: Sendable {
         self.history = Self.restBars
     }
 
+    /// 是否存在因节流窗口暂未推送的最新预览文本。
+    public var hasPendingPreviewUpdate: Bool {
+        hasPendingPreview && latestPreview != lastEmittedPreview
+    }
+
+    /// 距离下一次允许发送尾随更新还需等待的秒数（无待发送更新时返回 `nil`）。
+    public func remainingDelayForPendingPreview(now: Date = Date()) -> TimeInterval? {
+        guard hasPendingPreviewUpdate else { return nil }
+        guard let lastEmitDate else { return 0 }
+        let elapsed = now.timeIntervalSince(lastEmitDate)
+        return max(0, minInterval - elapsed)
+    }
+
     public mutating func reset() {
         lastEmitDate = nil
         lastEmittedBars = nil
         lastEmittedPreview = nil
+        latestPreview = nil
+        hasPendingPreview = false
         history = Self.restBars
         smoothedLevel = 0
         hasReceivedAudioSample = false
@@ -59,15 +77,17 @@ public struct VoxLiveActivityUpdateThrottler: Sendable {
             advanceWaveform(with: audioLevel)
         }
 
-        let normalizedPreview: String?
         if let previewText {
-            normalizedPreview = Self.sanitizePreview(previewText, maxLength: maxPreviewLength)
-        } else {
-            normalizedPreview = lastEmittedPreview
+            let sanitized = Self.sanitizePreview(previewText, maxLength: maxPreviewLength)
+            if sanitized != latestPreview {
+                latestPreview = sanitized
+            }
+            hasPendingPreview = (latestPreview != lastEmittedPreview)
         }
 
+        let targetPreview = latestPreview
         let currentBars = shapedBars()
-        let previewChanged = normalizedPreview != lastEmittedPreview
+        let previewChanged = targetPreview != lastEmittedPreview
         let barsChanged: Bool
         if audioLevel != nil || hasReceivedAudioSample {
             barsChanged = Self.barsSignificantlyChanged(
@@ -84,15 +104,22 @@ public struct VoxLiveActivityUpdateThrottler: Sendable {
         }
 
         // 首次识别出非空转写文字时不受前一次纯音频节流窗口阻塞，让用户立刻看到首句实时字幕。
-        let isFirstNonEmptyPreview = (lastEmittedPreview == nil && normalizedPreview != nil)
+        let isFirstNonEmptyPreview = (lastEmittedPreview == nil && targetPreview != nil)
         if !force && !isFirstNonEmptyPreview, let lastEmitDate, now.timeIntervalSince(lastEmitDate) < minInterval {
             return nil
         }
 
         lastEmitDate = now
         lastEmittedBars = currentBars
-        lastEmittedPreview = normalizedPreview
-        return VoxLiveActivityStreamUpdate(audioBars: currentBars, previewText: normalizedPreview)
+        lastEmittedPreview = targetPreview
+        hasPendingPreview = false
+        return VoxLiveActivityStreamUpdate(audioBars: currentBars, previewText: targetPreview)
+    }
+
+    /// 在节流窗口结束后刷新被暂存的尾随预览更新（如说话停顿或精炼最后一段后无新事件到来时）。
+    public mutating func flushPending(now: Date = Date(), force: Bool = false) -> VoxLiveActivityStreamUpdate? {
+        guard hasPendingPreviewUpdate else { return nil }
+        return ingest(audioLevel: nil, previewText: nil, now: now, force: force)
     }
 
     private mutating func advanceWaveform(with rawLevel: Float) {
