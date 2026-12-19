@@ -27,6 +27,7 @@ public protocol DeepLinkRouting: AnyObject {
 /// - `voxpocket://quickRecord` → 开始录音
 /// - `voxpocket://newSession` → 新建会话
 /// - `voxpocket://session/{uuid}` → 打开指定会话
+/// - `voxpocket://keyboardSession?action=start|warm` → 键盘协同后台音频会话
 @MainActor
 public final class DefaultDeepLinkRouter: DeepLinkRouting, ObservableObject {
 
@@ -57,6 +58,18 @@ public final class DefaultDeepLinkRouter: DeepLinkRouting, ObservableObject {
                 return .openSession(id)
             }
             return nil
+        case "keyboardSession":
+            let actionValue = URLComponents(url: url, resolvingAgainstBaseURL: false)?
+                .queryItems?
+                .first(where: { $0.name == "action" })?
+                .value
+            guard let actionValue, !actionValue.isEmpty else {
+                return .keyboardSession(.start)
+            }
+            guard let action = KeyboardSessionAction(rawValue: actionValue) else {
+                return nil
+            }
+            return .keyboardSession(action)
         default:
             return nil
         }
