@@ -25,7 +25,7 @@ red_lines:
 ## 职责
 `VoxPocket/VoxPocket/`:App 入口(`VoxPocketApp`、`AppDelegate`)、`@MainActor` 单例 DI 容器
 `ServiceContainer`、macOS 场景与 `WindowManager` 浮窗、启动、遥测生命周期协调与私密配置加载。
-`VoxPocket/project.yml`(XcodeGen)生成 `VoxPocket.xcodeproj`;`VoxPocketWidget/` 是仅 iOS 的 Widget 扩展。
+`VoxPocket/project.yml`(XcodeGen)生成 `VoxPocket.xcodeproj`;`VoxPocketWidget/` 是仅 iOS 的 Widget 扩展;`VoxPocketKeyboard/` 是仅 iOS 的自定义语音键盘扩展(`VoxPocketKeyboardExtension`)。
 
 ## 依赖
 - **仓库内**:通过 `VoxPresentation` 的 `UIShared`/`PlatformUI`/`WidgetUI` 产品,并直接 import

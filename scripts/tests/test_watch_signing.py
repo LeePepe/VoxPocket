@@ -75,10 +75,11 @@ load ARGV.fetch(0)
 
 
 class WatchSigningTests(unittest.TestCase):
-    def run_lane(self, watch, complication, missing_identifier="", existing_watch_bundle_id="0"):
+    def run_lane(self, watch, complication, missing_identifier="", existing_watch_bundle_id="0", keyboard="example keyboard profile"):
         env = {"PATH": os.environ["PATH"], "ASC_KEY_ID": "example-key", "ASC_ISSUER_ID": "example-issuer",
                "ASC_KEY_P8_BASE64": "example-fixture", "VOXPOCKET_WATCH_PROFILE_SPECIFIER": watch,
                "VOXPOCKET_WATCH_COMPLICATION_PROFILE_SPECIFIER": complication,
+               "VOXPOCKET_KEYBOARD_PROFILE_SPECIFIER": keyboard,
                "SIMULATE_MISSING_WATCH_PROFILE": missing_identifier,
                "SIMULATE_EXISTING_WATCH_BUNDLE_ID": existing_watch_bundle_id}
         return subprocess.run(["ruby", "-e", RUBY_HOST, str(ROOT / "fastlane/Fastfile")],
@@ -91,8 +92,10 @@ class WatchSigningTests(unittest.TestCase):
         profiles = build["export_options"]["provisioningProfiles"]
         self.assertEqual(profiles["com.leepepe.voxpocket"], "com.leepepe.voxpocket.example-profile")
         self.assertEqual(profiles["com.leepepe.voxpocket.widget"], "com.leepepe.voxpocket.widget.example-profile")
+        self.assertEqual(profiles["com.leepepe.voxpocket.keyboard"], "example keyboard profile")
         self.assertEqual(profiles["com.leepepe.voxpocket.watchkitapp"], "example watch profile")
         self.assertEqual(profiles["com.leepepe.voxpocket.watchkitapp.widget"], "example complication profile")
+        self.assertIn(r"VOXPOCKET_KEYBOARD_PROFILE_SPECIFIER=example\ keyboard\ profile", build["xcargs"])
         self.assertIn(r"VOXPOCKET_WATCH_PROFILE_SPECIFIER=example\ watch\ profile", build["xcargs"])
         self.assertEqual(build["export_options"]["signingStyle"], "manual")
         self.assertEqual(build["created_bundle_ids"], [])

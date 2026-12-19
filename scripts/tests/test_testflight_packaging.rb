@@ -366,6 +366,36 @@ class TestFlightPackagingTests < Minitest::Test
     assert_equal ["VoxPocket"], spec.fetch("schemes").fetch("VoxPocket").fetch("build").fetch("targets").keys
   end
 
+  def test_keyboard_extension_is_ios_only_and_uses_manual_profile_mapping
+    spec = YAML.load_file(File.join(ROOT, "VoxPocket/project.yml"))
+    dependency = spec.fetch("targets").fetch("VoxPocket").fetch("dependencies")
+                     .find { |item| item["target"] == "VoxPocketKeyboardExtension" }
+    refute_nil dependency
+    assert_equal "iOS", dependency.fetch("platformFilter")
+
+    keyboard = spec.fetch("targets").fetch("VoxPocketKeyboardExtension")
+    assert_equal "iOS", keyboard.fetch("platform")
+    assert_equal "app-extension", keyboard.fetch("type")
+    assert_equal "com.leepepe.voxpocket.keyboard", keyboard.fetch("settings").fetch("base").fetch("PRODUCT_BUNDLE_IDENTIFIER")
+    release_settings = keyboard.fetch("settings").fetch("configs").fetch("Release")
+    assert_equal "Manual", release_settings.fetch("CODE_SIGN_STYLE")
+    assert_equal "Apple Distribution", release_settings.fetch("CODE_SIGN_IDENTITY")
+    assert_equal "$(VOXPOCKET_KEYBOARD_PROFILE_SPECIFIER)", release_settings.fetch("PROVISIONING_PROFILE_SPECIFIER")
+
+    lane = FixtureLane.new(artifact("VoxPocket.ipa"))
+    lane.run(:ios)
+    assert_includes lane.build_options[:xcargs], "VOXPOCKET_KEYBOARD_PROFILE_SPECIFIER="
+    refute_nil lane.build_options.dig(:export_options, :provisioningProfiles, "com.leepepe.voxpocket.keyboard")
+  end
+
+  def test_keyboard_ipc_product_is_statically_linked_to_prevent_ios_dyld_launch_crash
+    manifest = File.read(File.join(ROOT, "Packages/VoxInfrastructure/Package.swift"))
+    keyboard_ipc_product = manifest[/\.library\(\s*name:\s*"KeyboardIPC".*?\)/m]
+    refute_nil keyboard_ipc_product
+    refute_includes keyboard_ipc_product, ".dynamic",
+                    "KeyboardIPC must not be a dynamic library unless embedded into Frameworks"
+  end
+
   def test_widget_ui_product_is_statically_linked_to_prevent_ios_dyld_launch_crash
     manifest = File.read(File.join(ROOT, "Packages/VoxPresentation/Package.swift"))
     widget_product = manifest[/\.library\(\s*name:\s*"WidgetUI".*?\)/m]

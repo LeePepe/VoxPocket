@@ -1576,7 +1576,7 @@ private struct IOSWorkspaceSettingsSheet: View {
                         Label("不进 App · 后台一键启停录音", systemImage: "button.vertical.left.press")
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(.primary)
-                        Text("① 操作按钮：在系统「设置 → 操作按钮 → 快捷指令」中选择「开始或停止录音」，按一下直接在后台录音并弹出灵动岛，再按一下即可停止并按去向保存。\n② 桌面/锁屏/控制中心小组件：添加「VoxPocket 快速录音」小组件，点按即可在后台启停录音，无需打开主界面。")
+                        Text("① 操作按钮：在系统「设置 → 操作按钮 → 快捷指令」中选择「开始或停止录音」，按一下直接在后台录音并弹出灵动岛，再按一下即可停止并按去向保存。\n② 桌面/锁屏/控制中心小组件：添加「VoxPocket 快速录音」小组件，点按即可在后台启停录音，无需打开主界面。\n③ 跨 App 语音直输键盘：前往「系统设置 → 通用 → 键盘 → 键盘 → 添加新键盘 → VoxPocket」，并开启「允许完全访问」，即可在微信、备忘录等任意输入框直接语音上屏。")
                             .font(.footnote)
                             .foregroundStyle(.secondary)
                     }

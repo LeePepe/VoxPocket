@@ -85,6 +85,18 @@ final class VoxWorkspaceContractTests: XCTestCase {
         await rootVM.handleDeepLinkAction(.stopRecording)
         XCTAssertFalse(workspaceVM.isRecordingActive)
         XCTAssertEqual(workspaceVM.todos.count, 1)
+
+        var receivedKeyboardActions: [KeyboardSessionAction] = []
+        rootVM.onKeyboardSession = { action in
+            receivedKeyboardActions.append(action)
+        }
+        XCTAssertEqual(
+            router.resolve(URL(string: "voxpocket://keyboardSession?action=start")!),
+            .keyboardSession(.start)
+        )
+        await rootVM.handleDeepLinkAction(.keyboardSession(.start))
+        await rootVM.handleDeepLinkAction(.keyboardSession(.warm))
+        XCTAssertEqual(receivedKeyboardActions, [.start, .warm])
     }
 
     @MainActor
