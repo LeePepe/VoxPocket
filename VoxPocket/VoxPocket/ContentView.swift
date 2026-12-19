@@ -21,6 +21,7 @@ import UIKit
 struct ContentView: View {
     @StateObject private var rootViewModel: RootViewModel<SessionListViewModel, EditorViewModel>
     @ObservedObject private var workspaceViewModel = ServiceContainer.shared.workspaceViewModel
+    @ObservedObject private var keyboardBridgeCoordinator = ServiceContainer.shared.keyboardBridgeHostCoordinator
     @StateObject private var snackbarService = DefaultSnackbarService()
     @StateObject private var localModelLoadingStatus: LocalModelLoadingStatus
 
@@ -51,6 +52,14 @@ struct ContentView: View {
                 viewModel: workspaceViewModel,
                 localModelLoadingStatus: localModelLoadingStatus
             )
+            .safeAreaInset(edge: .top, spacing: 0) {
+                if keyboardBridgeCoordinator.isKeyboardSessionBannerVisible {
+                    KeyboardSessionReadyBanner(
+                        isWarmActive: keyboardBridgeCoordinator.isWarmSessionActive,
+                        onDismiss: { keyboardBridgeCoordinator.dismissKeyboardSessionBanner() }
+                    )
+                }
+            }
 #else
             VoxPocketRootView(
                 viewModel: rootViewModel,

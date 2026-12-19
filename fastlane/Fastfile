@@ -22,6 +22,7 @@ default_platform(:ios)
 
 APP_IDENTIFIER = "com.leepepe.voxpocket".freeze
 WIDGET_IDENTIFIER = "com.leepepe.voxpocket.widget".freeze
+KEYBOARD_IDENTIFIER = "com.leepepe.voxpocket.keyboard".freeze
 WATCH_IDENTIFIER = "com.leepepe.voxpocket.watchkitapp".freeze
 WATCH_COMPLICATION_IDENTIFIER = "com.leepepe.voxpocket.watchkitapp.widget".freeze
 SCHEME = "VoxPocket".freeze
@@ -137,6 +138,27 @@ platform :ios do
       UI.user_error!("iOS widget provisioning profile name for #{WIDGET_IDENTIFIER} could not be determined from App Store Connect output; refusing archive")
     end
 
+    keyboard_profile_name = ENV.fetch("VOXPOCKET_KEYBOARD_PROFILE_SPECIFIER", "").strip
+    if keyboard_profile_name.empty?
+      ensure_bundle_id_registered(
+        api_key,
+        identifier: KEYBOARD_IDENTIFIER,
+        name: "VoxPocket Keyboard"
+      )
+      get_provisioning_profile(
+        api_key: api_key,
+        app_identifier: KEYBOARD_IDENTIFIER,
+        team_id: TEAM_ID,
+        platform: "ios",
+        force: true,
+        skip_install: false
+      )
+      keyboard_profile_name = lane_context[SharedValues::SIGH_NAME].to_s.strip
+    end
+    if keyboard_profile_name.empty?
+      UI.user_error!("iOS keyboard provisioning profile name for #{KEYBOARD_IDENTIFIER} could not be determined from App Store Connect output; refusing archive")
+    end
+
     # 新 Watch profiles 优先读取显式环境变量，否则先幂等确保 Watch Bundle IDs 已在 App Store Connect 注册，再通过 API 检索/创建并安装 profile。
     watch_profile_name = ENV.fetch("VOXPOCKET_WATCH_PROFILE_SPECIFIER", "").strip
     if watch_profile_name.empty?
@@ -179,6 +201,7 @@ platform :ios do
     escaped_complication_profile = Shellwords.escape(complication_profile_name)
     escaped_app_profile = Shellwords.escape(app_profile_name)
     escaped_widget_profile = Shellwords.escape(widget_profile_name)
+    escaped_keyboard_profile = Shellwords.escape(keyboard_profile_name)
 
     build_app(
       project: XCODEPROJ,
@@ -187,7 +210,7 @@ platform :ios do
       destination: "generic/platform=iOS",
       export_method: "app-store",
       export_team_id: TEAM_ID,
-      xcargs: "-quiet CURRENT_PROJECT_VERSION=#{next_build} DEVELOPMENT_TEAM=#{TEAM_ID} VOXPOCKET_IOS_PROFILE_SPECIFIER=#{escaped_app_profile} VOXPOCKET_WIDGET_PROFILE_SPECIFIER=#{escaped_widget_profile} VOXPOCKET_WATCH_PROFILE_SPECIFIER=#{escaped_watch_profile} VOXPOCKET_WATCH_COMPLICATION_PROFILE_SPECIFIER=#{escaped_complication_profile}",
+      xcargs: "-quiet CURRENT_PROJECT_VERSION=#{next_build} DEVELOPMENT_TEAM=#{TEAM_ID} VOXPOCKET_IOS_PROFILE_SPECIFIER=#{escaped_app_profile} VOXPOCKET_WIDGET_PROFILE_SPECIFIER=#{escaped_widget_profile} VOXPOCKET_KEYBOARD_PROFILE_SPECIFIER=#{escaped_keyboard_profile} VOXPOCKET_WATCH_PROFILE_SPECIFIER=#{escaped_watch_profile} VOXPOCKET_WATCH_COMPLICATION_PROFILE_SPECIFIER=#{escaped_complication_profile}",
       export_options: {
         manageAppVersionAndBuildNumber: false,
         signingStyle: "manual",
@@ -195,6 +218,7 @@ platform :ios do
         provisioningProfiles: {
           APP_IDENTIFIER => app_profile_name,
           WIDGET_IDENTIFIER => widget_profile_name,
+          KEYBOARD_IDENTIFIER => keyboard_profile_name,
           WATCH_IDENTIFIER => watch_profile_name,
           WATCH_COMPLICATION_IDENTIFIER => complication_profile_name
         }

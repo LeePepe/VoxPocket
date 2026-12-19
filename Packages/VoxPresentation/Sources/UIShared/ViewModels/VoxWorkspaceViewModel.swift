@@ -229,19 +229,26 @@ public final class VoxWorkspaceViewModel: ObservableObject, VoxWorkspaceViewStat
         }
     }
 
+    public var currentCaptureGeneration: UUID { captureGeneration }
+
     public func startCaptureAndWait() async {
         startCaptureInPreferredMode()
         _ = await captureStartTask?.value
     }
 
-    /// 供后台 Intent（如 `StartRecordingIntent` / `DictateToClipboardIntent`）按指定模式启动录音并等待音频会话就绪。
+    /// 供后台 Intent（如 `StartRecordingIntent` / `DictateToClipboardIntent`）与 Keyboard Bridge 按指定模式启动录音并等待音频会话就绪。
     @discardableResult
-    public func startCaptureAndWait(mode: CaptureMode) async -> Bool {
-        startCapture(mode: mode)
-        if let captureStartTask {
-            return await captureStartTask.value
+    public func startCaptureAndWait(mode: CaptureMode) async -> UUID? {
+        guard !isRecordingActive, !isProcessingCapture, !isCompletingCapture, captureStartTask == nil else {
+            return nil
         }
-        return isRecordingActive
+        startCapture(mode: mode)
+        let startedGeneration = captureGeneration
+        let started = await captureStartTask?.value ?? true
+        guard started, captureGeneration == startedGeneration, isRecordingActive else {
+            return nil
+        }
+        return startedGeneration
     }
 
     public func startCapture(mode: CaptureMode) {

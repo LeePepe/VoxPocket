@@ -198,8 +198,8 @@ final class VoxLiveActivityPipelineTests: XCTestCase {
         }
 
         // 1. 正常剪贴板录音链路：正文写入剪贴板，但 Live Activity 通知负载严禁携带任何转写/润色正文，仅传字数指标
-        let started = await vm.startCaptureAndWait(mode: .text)
-        XCTAssertTrue(started)
+        let startedID = await vm.startCaptureAndWait(mode: .text)
+        XCTAssertNotNil(startedID)
         XCTAssertEqual(collector.startedDates.count, 1)
 
         transcription.send(canary)
@@ -247,8 +247,8 @@ final class VoxLiveActivityPipelineTests: XCTestCase {
         await gate.waitForEntries()
         XCTAssertEqual(recording.events, ["start-requested"])
         await gate.releaseNext()
-        let ok = await startTask.value
-        XCTAssertTrue(ok)
+        let startedID = await startTask.value
+        XCTAssertNotNil(startedID)
         XCTAssertEqual(recording.events, ["start-requested", "started"])
         XCTAssertEqual(vm.captureState, .recording(mode: .text))
         vm.cancelCapture()

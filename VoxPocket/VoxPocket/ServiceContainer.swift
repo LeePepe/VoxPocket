@@ -27,6 +27,7 @@ import VoxPocketKit
 import Persistence
 import PlatformAdapters
 import Preferences
+import KeyboardIPC
 import UIShared
 import LokiKit
 #if os(macOS)
@@ -48,6 +49,7 @@ public final class ServiceContainer: ObservableObject {
     internal let preferencesStore: any PreferencesStore
     private let logger: Logger
     private let sdk: SDKHostConfiguration
+    private let isTestEnvironment: Bool
     private let persistenceStartup = AppPersistenceStartup()
     private var iosPresetPreferenceBinding: IOSPresetPreferenceBinding?
 #if os(iOS)
@@ -102,6 +104,7 @@ public final class ServiceContainer: ObservableObject {
     public let notificationScheduler: VoxNotificationScheduler
     public let voiceCaptureAndTodoUseCase: DefaultVoiceCaptureAndTodoUseCase
     public private(set) lazy var workspaceViewModel: VoxWorkspaceViewModel = makeWorkspaceViewModel()
+    public private(set) lazy var keyboardBridgeHostCoordinator: KeyboardBridgeHostCoordinator = makeKeyboardBridgeHostCoordinator()
 
     /// Deep Link 路由
     public let deepLinkRouter: DefaultDeepLinkRouter
@@ -248,6 +251,11 @@ public final class ServiceContainer: ObservableObject {
         let isUITestHost = environment[Self.uiTestHostEnvironmentKey] == "1"
             || processArguments.contains("--vox-ui-test-host")
             || environment["VOX_DEMO_SEED"] == "1"
+        let hostKind = Self.classifyBlobTelemetryHost(
+            environment: processEnvironment ?? ProcessInfo.processInfo.environment,
+            arguments: processArguments
+        )
+        self.isTestEnvironment = isUITestHost || hostKind == .test
         let localNotificationScheduler = VoxNotificationScheduler(
             timeAnchorLearner: habitLearner,
             center: isUITestHost ? InMemoryVoxNotificationCenter() : nil
@@ -355,6 +363,9 @@ public final class ServiceContainer: ObservableObject {
         bindingRef = binding
         iosPresetPreferenceBinding = binding
         setupIOSLiveActivityAndIntentObservers(notificationCenter: notificationCenter)
+        if !isTestEnvironment {
+            keyboardBridgeHostCoordinator.start(observing: workspaceViewModel)
+        }
         watchCaptureAssembly?.start { [weak self] in
             guard await AppStartup.shared.prepare(), let self else { return false }
             return await self.initializePersistence()
@@ -782,7 +793,54 @@ public final class ServiceContainer: ObservableObject {
                 await editor?.stopRecording()
             }
         }
+        root.onKeyboardSession = { [weak self] sessionAction in
+            await self?.handleKeyboardSessionDeepLink(action: sessionAction)
+        }
         return root
+    }
+
+    public func makeKeyboardBridgeHostCoordinator() -> KeyboardBridgeHostCoordinator {
+        #if os(iOS)
+        let warmManager: any KeyboardWarmAudioSessionManaging = IOSKeyboardWarmAudioSessionManager()
+        let deviceSource: DeviceSource = .iPhone
+        #else
+        let warmManager: any KeyboardWarmAudioSessionManaging = NoopKeyboardWarmAudioSessionManager()
+        let deviceSource: DeviceSource = .mac
+        #endif
+        let store: KeyboardIPCStore = isTestEnvironment
+            ? KeyboardIPCStore(directoryURL: nil)
+            : .appGroupStore()
+        let notifications: any KeyboardNotificationSignaling = isTestEnvironment
+            ? NoopKeyboardNotificationSignal()
+            : DarwinNotificationBridge.shared
+        let useCase = DefaultKeyboardBridgeUseCase(
+            store: store,
+            notifications: notifications,
+            warmAudioManager: warmManager,
+            captureActions: KeyboardBridgeCaptureActions(
+                startTextCapture: { [weak self] in
+                    guard let self else { return nil }
+                    await self.initializePersistence()
+                    return await self.workspaceViewModel.startCaptureAndWait(mode: .text)
+                },
+                stopCapture: { [weak self] in
+                    guard let self else { return }
+                    await self.workspaceViewModel.completeCapture(deviceSource: deviceSource)
+                },
+                cancelCapture: { [weak self] in
+                    self?.workspaceViewModel.cancelCapture()
+                },
+                isRecording: { [weak self] in
+                    self?.workspaceViewModel.isRecordingActive ?? false
+                }
+            )
+        )
+        return KeyboardBridgeHostCoordinator(useCase: useCase)
+    }
+
+    public func handleKeyboardSessionDeepLink(action: KeyboardSessionAction) async {
+        await initializePersistence()
+        await keyboardBridgeHostCoordinator.handleDeepLink(action: action)
     }
 
     public var activeSessionCaptureMode: CaptureMode = .text {
@@ -816,7 +874,9 @@ public final class ServiceContainer: ObservableObject {
                     default: .todo
                 )
             }
-            _ = await workspaceViewModel.startCaptureAndWait(mode: targetMode)
+            if let startedID = await workspaceViewModel.startCaptureAndWait(mode: targetMode), targetMode == .text {
+                keyboardBridgeHostCoordinator.authorizeExternalTextCaptureIfKeyboardPresent(captureID: startedID)
+            }
         }
     }
 

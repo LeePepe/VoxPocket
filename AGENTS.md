@@ -65,8 +65,9 @@ scripts/verify --policy   # policy only; scripts/verify --layer VoxDomain = one 
   `scripts/verify` runs `scripts/ci/fetch-external-deps.sh`, which checks out AppleUITesting at its pinned SHA when
   missing. `scripts/verify` needs Python 3.11+ first on `PATH`.
 - `pre-commit` keeps the fast staged-layer build/test plus docs map/freshness checks.
-- 6DQ local verification (`scripts/verify`, `pre-commit`, `pre-push`) runs only fast, zero-popup logic tests (`mode: both`);
-  GUI/OCR rendering targets, app-shell GUI/remote probes (`mode: ci`), and `xcodebuild` run in required PR CI (`VERIFY_MODE=ci`) or locally with `RUN_HEAVY=1`.
+- 6DQ local verification (`scripts/verify`, `pre-commit`, `pre-push`) runs only fast, zero-popup
+  logic tests (`mode: both`); GUI/OCR rendering targets, app-shell GUI/remote probes (`mode: ci`),
+  and `xcodebuild` run in required PR CI (`VERIFY_MODE=ci`) or locally with `RUN_HEAVY=1`.
 - Never `--no-verify`, never weaken or skip tests, never edit policy/gates to pass.
 
 ## Required checks
@@ -95,9 +96,8 @@ emits but does not require. `iOS simulator` and `kimi-review` run on every PR an
 ## Red lines
 
 - Privacy (constitution IV): recorded audio, transcripts and refined text never go into
-  logs or telemetry payloads (metrics only: durations, counts, source labels, session IDs),
-  and never leave the app / paired-Watch / bundled-Keyboard-Extension App Group sandbox
-  (`Application Support/VoxPocket/` or transient purged `group.com.leepepe.voxpocket` IPC).
+  logs or telemetry payloads (metrics only: durations, counts, source labels, session IDs), and never
+  leave the app/Watch/Keyboard App Group sandbox (`Application Support/VoxPocket/`, purged `group.com.leepepe.voxpocket` IPC).
 - Secrets (constitution V): no keys or tokens in source. Keys come from environment
   variables. Azure model credentials may come from the runtime-only sandbox file
   `config.private.json` (owner-only 0600, excluded from backups, Git and app bundles,
