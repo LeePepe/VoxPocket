@@ -74,7 +74,7 @@ struct SystemCaptureLiveActivityClient: CaptureLiveActivityClient {
 ///   防止清理旧 Activity 期间收到取消/失败/完成事件后残留幽灵录音卡片；
 /// - `ActivityUIDismissalPolicy.after` 仅控制锁屏保留时间，调用 `end` 会立即从灵动岛移除活动；
 ///   因此在完成剪贴板回执 / 错误提示时，先保持活动处于完成/错误态短暂展示（默认 5s / 4s，且按 generation 守护、可被新一轮 `start` 或 `abort` 立即取消），
-///   窗口期满后再结束活动，并设置 `staleDate` 作为后台挂起时的系统兜底。
+///   窗口期满后再结束活动，同时为状态设置 `staleDate` 以在后台挂起导致定时任务暂停时至少标记为已过期。
 @available(iOS 16.2, *)
 @MainActor
 final class IOSCaptureLiveActivityCoordinator {
@@ -273,7 +273,6 @@ final class IOSCaptureLiveActivityCoordinator {
     func completeWithReceipt(
         modeRaw: String,
         todoID: String?,
-        title: String,
         priority: String,
         completedSubtasks: Int,
         totalSubtasks: Int,
@@ -295,7 +294,9 @@ final class IOSCaptureLiveActivityCoordinator {
                 for: destination,
                 characterCount: capturedCount
             )
-            let resolvedTitle = destination == .clipboard ? receiptBanner : title
+            // 遵守宪法 IV 隐私红线：无论是剪贴板还是待办回执，ActivityKit 均只使用固定非敏感状态标题，
+            // 绝不透出由语音转写/提炼派生的待办标题或正文（实际待办标题仅留在 App 沙箱内）。
+            let fixedStatusTitle = destination == .clipboard ? receiptBanner : "已存入待办"
             let finalState = VoxCaptureActivityAttributes.ContentState(
                 mode: destination.legacyModeLabel,
                 destination: destination,
@@ -306,7 +307,7 @@ final class IOSCaptureLiveActivityCoordinator {
                 audioBars: VoxCaptureIslandDisplayMapper.defaultRestBars,
                 characterCount: capturedCount,
                 todoID: hasInteractiveTodo ? todoID : nil,
-                title: resolvedTitle,
+                title: fixedStatusTitle,
                 subtitle: nil,
                 priorityBadge: priority,
                 completedSubtasks: hasInteractiveTodo ? completedSubtasks : 0,

@@ -906,7 +906,6 @@ public final class ServiceContainer: ObservableObject {
         ) { [weak self] note in
             let modeRaw = (note.userInfo?["mode"] as? String) ?? CaptureMode.todo.rawValue
             let todoID = note.userInfo?["todoID"] as? String
-            let title = (note.userInfo?["title"] as? String) ?? "已完成"
             let priority = (note.userInfo?["priority"] as? String) ?? "P0"
             let completedSubtasks = (note.userInfo?["completedSubtasks"] as? Int) ?? 0
             let totalSubtasks = (note.userInfo?["totalSubtasks"] as? Int) ?? 0
@@ -915,7 +914,6 @@ public final class ServiceContainer: ObservableObject {
                 self?.completeIOSCaptureLiveActivityWithReceipt(
                     modeRaw: modeRaw,
                     todoID: todoID,
-                    title: title,
                     priority: priority,
                     completedSubtasks: completedSubtasks,
                     totalSubtasks: totalSubtasks,
@@ -1003,7 +1001,6 @@ public final class ServiceContainer: ObservableObject {
     private func completeIOSCaptureLiveActivityWithReceipt(
         modeRaw: String,
         todoID: String?,
-        title: String,
         priority: String,
         completedSubtasks: Int,
         totalSubtasks: Int,
@@ -1014,7 +1011,6 @@ public final class ServiceContainer: ObservableObject {
         iosLiveActivityCoordinator.completeWithReceipt(
             modeRaw: modeRaw,
             todoID: todoID,
-            title: title,
             priority: priority,
             completedSubtasks: completedSubtasks,
             totalSubtasks: totalSubtasks,
@@ -1062,24 +1058,19 @@ public final class ServiceContainer: ObservableObject {
                 let total = max(1, todo.subtasks.count)
                 #if os(iOS) && canImport(ActivityKit)
                 if #available(iOS 16.2, *) {
-                    let updatedSubtasks = todo.subtasks.map { item in
-                        VoxIslandSubtaskPayload(
-                            id: item.id.uuidString,
-                            title: item.title,
-                            isCompleted: item.id == targetSubtask.id ? !item.isCompleted : item.isCompleted
-                        )
-                    }
+                    // 遵守宪法 IV 隐私红线：ActivityKit 仅更新非敏感完成进度，不透出语音派生的待办/子任务原文。
                     let updatedContent = ActivityContent(
                         state: VoxCaptureActivityAttributes.ContentState(
                             mode: "存入待办",
+                            destination: .todo,
                             elapsedSeconds: 0,
                             isRecording: false,
                             phase: newCompleted >= total ? .completedReceipt : .todoFocusPinned,
                             todoID: todoIDString,
-                            title: todo.title,
-                            subtitle: todo.description,
+                            title: newCompleted >= total ? "已完成待办" : "待办进行中",
+                            subtitle: nil,
                             priorityBadge: todo.priority.rawValue,
-                            subtasks: updatedSubtasks,
+                            subtasks: [],
                             completedSubtasks: newCompleted,
                             totalSubtasks: total,
                             statusReceiptText: "进度 \(newCompleted)/\(total)"
@@ -1099,11 +1090,12 @@ public final class ServiceContainer: ObservableObject {
                 let doneContent = ActivityContent(
                     state: VoxCaptureActivityAttributes.ContentState(
                         mode: "存入待办",
+                        destination: .todo,
                         elapsedSeconds: 0,
                         isRecording: false,
                         phase: .completedReceipt,
                         todoID: todoIDString,
-                        title: workspaceViewModel.todos.first(where: { $0.id == todoID })?.title ?? "已完成",
+                        title: "已完成待办",
                         statusReceiptText: "✓ 已完成"
                     ),
                     staleDate: nil

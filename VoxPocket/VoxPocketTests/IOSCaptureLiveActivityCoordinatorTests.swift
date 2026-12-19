@@ -111,7 +111,6 @@ struct IOSCaptureLiveActivityCoordinatorTests {
         coordinator.completeWithReceipt(
             modeRaw: "text",
             todoID: nil,
-            title: "已复制到剪贴板",
             priority: "P1",
             completedSubtasks: 0,
             totalSubtasks: 0,
@@ -163,7 +162,6 @@ struct IOSCaptureLiveActivityCoordinatorTests {
         coordinator.completeWithReceipt(
             modeRaw: "text",
             todoID: nil,
-            title: "已复制到剪贴板",
             priority: "P1",
             completedSubtasks: 0,
             totalSubtasks: 0,
@@ -217,7 +215,6 @@ struct IOSCaptureLiveActivityCoordinatorTests {
         coordinator.completeWithReceipt(
             modeRaw: "text",
             todoID: nil,
-            title: "已复制到剪贴板",
             priority: "P1",
             completedSubtasks: 0,
             totalSubtasks: 0,
@@ -231,6 +228,34 @@ struct IOSCaptureLiveActivityCoordinatorTests {
         try? await Task.sleep(for: .milliseconds(180))
 
         #expect(client.requestedStates.count == 2)
+        #expect(client.endedPhases.isEmpty)
+    }
+
+    @available(iOS 16.2, *)
+    @MainActor
+    @Test func todoReceiptUsesFixedNonSensitiveStatusTitleInsteadOfSpeechDerivedContent() async {
+        let client = FakeCaptureLiveActivityClient()
+        let coordinator = IOSCaptureLiveActivityCoordinator(client: client)
+
+        coordinator.start(modeRaw: "todo", startedAt: Date(timeIntervalSince1970: 5_000))
+        await coordinator.waitForIdle()
+        coordinator.completeWithReceipt(
+            modeRaw: "todo",
+            todoID: UUID().uuidString,
+            priority: "P0",
+            completedSubtasks: 1,
+            totalSubtasks: 3,
+            characterCount: 25
+        )
+        await coordinator.waitForIdle()
+
+        #expect(client.updatedStates.last?.phase == .todoFocusPinned)
+        #expect(client.updatedStates.last?.destination == .todo)
+        #expect(client.updatedStates.last?.title == "已存入待办")
+        #expect(client.updatedStates.last?.subtitle == nil)
+        #expect(client.updatedStates.last?.statusReceiptText == "已存入待办")
+        #expect(client.updatedStates.last?.completedSubtasks == 1)
+        #expect(client.updatedStates.last?.totalSubtasks == 3)
         #expect(client.endedPhases.isEmpty)
     }
 }

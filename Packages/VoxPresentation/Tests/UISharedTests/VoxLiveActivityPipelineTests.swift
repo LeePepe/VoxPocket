@@ -218,7 +218,15 @@ final class VoxLiveActivityPipelineTests: XCTestCase {
         XCTAssertEqual(collector.completedTotalSubtasks, 0)
         XCTAssertFalse(collector.leakedCanary, "Live Activity notifications must never leak transcript or refined text")
 
-        // 2. 空语音链路：发出 captureFailed（驱动 .errorAlert）而非静默销毁
+        // 2. Todo 录音链路：同样严禁把语音派生的待办标题写进 Live Activity 通知负载
+        _ = await vm.startCaptureAndWait(mode: .todo)
+        try editing.replaceAll(with: canary)
+        await vm.completeCapture(deviceSource: .iPhone)
+        XCTAssertEqual(collector.completedMode, CaptureMode.todo.rawValue)
+        XCTAssertEqual(collector.completedTitle, "已存入待办")
+        XCTAssertFalse(collector.leakedCanary, "Todo Live Activity receipt must never leak speech-derived title")
+
+        // 3. 空语音链路：发出 captureFailed（驱动 .errorAlert）而非静默销毁
         _ = await vm.startCaptureAndWait(mode: .text)
         await vm.completeCapture(rawTranscript: "", refinedText: "", deviceSource: .iPhone)
         XCTAssertEqual(collector.failedReasons.last, "未检测到语音")
