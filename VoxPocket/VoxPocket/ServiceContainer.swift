@@ -52,6 +52,9 @@ public final class ServiceContainer: ObservableObject {
     private var iosPresetPreferenceBinding: IOSPresetPreferenceBinding?
 #if os(iOS)
     private var watchCaptureAssembly: WatchCaptureAppAssembly?
+    private var activeLiveActivityStartedAt: Date?
+    private var activeLiveActivityBars: [Double] = VoxCaptureIslandDisplayMapper.defaultRestBars
+    private var activeLiveActivityPreviewText: String?
 #endif
 
     // MARK: - 单例
@@ -778,8 +781,9 @@ public final class ServiceContainer: ObservableObject {
         Task { await workspaceViewModel.reload() }
     }
 
-    /// 供 Action Button (`StartRecordingIntent`)、Widget (`ToggleQuickCaptureIntent`) 与灵动岛后台一键启停录音（不跳进主 App）。
-    public func toggleQuickCaptureFromIntent() async {
+    /// 供 Action Button (`StartRecordingIntent` / `DictateToClipboardIntent`)、Widget (`ToggleQuickCaptureIntent`) 与灵动岛后台一键启停录音（不跳进主 App）。
+    /// - Parameter forcedMode: 非空时强制覆盖本次录音去向（例如 `DictateToClipboardIntent` 强制 `.text` 复制到剪贴板），且不改写用户全局默认偏好。
+    public func toggleQuickCaptureFromIntent(forcedMode: CaptureMode? = nil) async {
         await initializePersistence()
         #if os(iOS)
         let source: DeviceSource = .iPhone
@@ -789,11 +793,16 @@ public final class ServiceContainer: ObservableObject {
         if workspaceViewModel.isRecordingActive {
             await workspaceViewModel.completeCapture(deviceSource: source)
         } else {
-            let preferredMode: CaptureMode = await preferencesStore.getValue(
-                for: .iosQuickCaptureDestination,
-                default: .todo
-            )
-            workspaceViewModel.startCapture(mode: preferredMode)
+            let targetMode: CaptureMode
+            if let forcedMode {
+                targetMode = forcedMode
+            } else {
+                targetMode = await preferencesStore.getValue(
+                    for: .iosQuickCaptureDestination,
+                    default: .todo
+                )
+            }
+            _ = await workspaceViewModel.startCaptureAndWait(mode: targetMode)
         }
     }
 
@@ -819,24 +828,43 @@ public final class ServiceContainer: ObservableObject {
             }
         }
         notificationCenter.addObserver(
+            forName: CancelCaptureIntent.didRequestCancelNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in
+                self?.workspaceViewModel.cancelCapture()
+            }
+        }
+        notificationCenter.addObserver(
             forName: Notification.Name("vox.liveActivity.recordingStarted"),
             object: nil,
             queue: .main
         ) { [weak self] note in
             let modeRaw = (note.userInfo?["mode"] as? String) ?? CaptureMode.todo.rawValue
+            let startedAt = (note.userInfo?["startedAt"] as? Date) ?? Date()
             Task { @MainActor in
-                self?.startIOSCaptureLiveActivity(modeRaw: modeRaw)
+                await self?.startIOSCaptureLiveActivity(modeRaw: modeRaw, startedAt: startedAt)
             }
         }
         notificationCenter.addObserver(
-            forName: Notification.Name("vox.liveActivity.elapsedUpdated"),
+            forName: Notification.Name("vox.liveActivity.liveStreamUpdated"),
             object: nil,
             queue: .main
         ) { [weak self] note in
-            let seconds = (note.userInfo?["seconds"] as? Int) ?? 0
             let modeRaw = (note.userInfo?["mode"] as? String) ?? CaptureMode.todo.rawValue
+            let seconds = (note.userInfo?["seconds"] as? Int) ?? 0
+            let startedAt = note.userInfo?["startedAt"] as? Date
+            let audioBars = (note.userInfo?["audioBars"] as? [Double]) ?? VoxCaptureIslandDisplayMapper.defaultRestBars
+            let previewText = note.userInfo?["previewText"] as? String
             Task { @MainActor in
-                self?.updateIOSCaptureLiveActivity(seconds: seconds, modeRaw: modeRaw)
+                self?.updateIOSCaptureLiveActivityStream(
+                    modeRaw: modeRaw,
+                    elapsedSeconds: seconds,
+                    startedAt: startedAt,
+                    audioBars: audioBars,
+                    previewText: previewText
+                )
             }
         }
         notificationCenter.addObserver(
@@ -848,12 +876,14 @@ public final class ServiceContainer: ObservableObject {
             let modeRaw = (note.userInfo?["mode"] as? String) ?? CaptureMode.todo.rawValue
             let title = (note.userInfo?["title"] as? String) ?? "处理中…"
             let subtitle = note.userInfo?["subtitle"] as? String
+            let previewText = note.userInfo?["previewText"] as? String
             Task { @MainActor in
                 self?.transitionIOSCaptureLiveActivityPhase(
                     phaseRaw: phaseRaw,
                     modeRaw: modeRaw,
                     title: title,
-                    subtitle: subtitle
+                    subtitle: subtitle,
+                    previewText: previewText
                 )
             }
         }
@@ -864,10 +894,11 @@ public final class ServiceContainer: ObservableObject {
         ) { [weak self] note in
             let modeRaw = (note.userInfo?["mode"] as? String) ?? CaptureMode.todo.rawValue
             let todoID = note.userInfo?["todoID"] as? String
-            let title = (note.userInfo?["title"] as? String) ?? "已存入待办"
+            let title = (note.userInfo?["title"] as? String) ?? "已完成"
             let priority = (note.userInfo?["priority"] as? String) ?? "P0"
             let completedSubtasks = (note.userInfo?["completedSubtasks"] as? Int) ?? 0
             let totalSubtasks = (note.userInfo?["totalSubtasks"] as? Int) ?? 0
+            let previewText = note.userInfo?["previewText"] as? String
             Task { @MainActor in
                 self?.completeIOSCaptureLiveActivityWithReceipt(
                     modeRaw: modeRaw,
@@ -875,8 +906,20 @@ public final class ServiceContainer: ObservableObject {
                     title: title,
                     priority: priority,
                     completedSubtasks: completedSubtasks,
-                    totalSubtasks: totalSubtasks
+                    totalSubtasks: totalSubtasks,
+                    previewText: previewText
                 )
+            }
+        }
+        notificationCenter.addObserver(
+            forName: Notification.Name("vox.liveActivity.captureFailed"),
+            object: nil,
+            queue: .main
+        ) { [weak self] note in
+            let modeRaw = (note.userInfo?["mode"] as? String) ?? CaptureMode.todo.rawValue
+            let reason = (note.userInfo?["reason"] as? String) ?? "未检测到语音"
+            Task { @MainActor in
+                self?.failIOSCaptureLiveActivity(modeRaw: modeRaw, reason: reason)
             }
         }
         notificationCenter.addObserver(
@@ -902,35 +945,72 @@ public final class ServiceContainer: ObservableObject {
         }
     }
 
-    private func startIOSCaptureLiveActivity(modeRaw: String) {
+    private func startIOSCaptureLiveActivity(modeRaw: String, startedAt: Date) async {
         #if canImport(ActivityKit)
         guard #available(iOS 16.2, *), ActivityAuthorizationInfo().areActivitiesEnabled else { return }
-        let modeTitle = modeRaw == CaptureMode.todo.rawValue ? "存入待办" : "复制文字"
+        let destination = VoxCaptureIslandDestination.inferred(from: modeRaw)
+        activeLiveActivityStartedAt = startedAt
+        activeLiveActivityBars = VoxCaptureIslandDisplayMapper.defaultRestBars
+        activeLiveActivityPreviewText = nil
+
+        // 启动新录音前先清理残留的旧 Live Activity，防止多张旧卡片重叠。
+        for existing in Activity<VoxCaptureActivityAttributes>.activities {
+            await existing.end(nil, dismissalPolicy: .immediate)
+        }
+
         let attributes = VoxCaptureActivityAttributes(sessionID: UUID().uuidString)
         let content = ActivityContent(
             state: VoxCaptureActivityAttributes.ContentState(
-                mode: modeTitle,
+                mode: destination.legacyModeLabel,
+                destination: destination,
                 elapsedSeconds: 0,
+                recordingStartedAt: startedAt,
                 isRecording: true,
                 phase: .listening,
+                audioBars: activeLiveActivityBars,
+                livePreviewText: nil,
                 title: "正在聆听…"
             ),
             staleDate: nil
         )
-        _ = try? Activity.request(attributes: attributes, content: content)
+        // iOS 音频边界：开始录音态不触发带提示音的 AlertConfiguration，
+        // 避免系统提示音录进麦克风或打断正在激活的 AVAudioSession；
+        // 开始态依靠高辨识度 Compact 红点波形 + 原生计时器及展开态波形卡片呈现。
+        do {
+            _ = try Activity.request(attributes: attributes, content: content, pushType: nil)
+        } catch {
+            logger.log(.warning, "Failed to request capture live activity", context: [
+                "destination": destination.rawValue
+            ])
+        }
         #endif
     }
 
-    private func updateIOSCaptureLiveActivity(seconds: Int, modeRaw: String) {
+    private func updateIOSCaptureLiveActivityStream(
+        modeRaw: String,
+        elapsedSeconds: Int,
+        startedAt: Date?,
+        audioBars: [Double],
+        previewText: String?
+    ) {
         #if canImport(ActivityKit)
         guard #available(iOS 16.2, *) else { return }
-        let modeTitle = modeRaw == CaptureMode.todo.rawValue ? "存入待办" : "复制文字"
+        let destination = VoxCaptureIslandDestination.inferred(from: modeRaw)
+        let resolvedStart = startedAt ?? activeLiveActivityStartedAt
+        activeLiveActivityBars = VoxCaptureIslandDisplayMapper.normalizedBars(audioBars)
+        if let previewText {
+            activeLiveActivityPreviewText = previewText
+        }
         let updated = ActivityContent(
             state: VoxCaptureActivityAttributes.ContentState(
-                mode: modeTitle,
-                elapsedSeconds: seconds,
+                mode: destination.legacyModeLabel,
+                destination: destination,
+                elapsedSeconds: elapsedSeconds,
+                recordingStartedAt: resolvedStart,
                 isRecording: true,
                 phase: .listening,
+                audioBars: activeLiveActivityBars,
+                livePreviewText: activeLiveActivityPreviewText,
                 title: "正在聆听…"
             ),
             staleDate: nil
@@ -947,18 +1027,26 @@ public final class ServiceContainer: ObservableObject {
         phaseRaw: String,
         modeRaw: String,
         title: String,
-        subtitle: String?
+        subtitle: String?,
+        previewText: String?
     ) {
         #if canImport(ActivityKit)
         guard #available(iOS 16.2, *) else { return }
-        let modeTitle = modeRaw == CaptureMode.todo.rawValue ? "存入待办" : "复制文字"
+        let destination = VoxCaptureIslandDestination.inferred(from: modeRaw)
         let phase = VoxCaptureIslandPhase(rawValue: phaseRaw) ?? .transcribing
+        if let previewText {
+            activeLiveActivityPreviewText = previewText
+        }
         let updated = ActivityContent(
             state: VoxCaptureActivityAttributes.ContentState(
-                mode: modeTitle,
+                mode: destination.legacyModeLabel,
+                destination: destination,
                 elapsedSeconds: 0,
+                recordingStartedAt: nil,
                 isRecording: false,
                 phase: phase,
+                audioBars: activeLiveActivityBars,
+                livePreviewText: previewText ?? activeLiveActivityPreviewText,
                 title: title,
                 subtitle: subtitle
             ),
@@ -978,42 +1066,114 @@ public final class ServiceContainer: ObservableObject {
         title: String,
         priority: String,
         completedSubtasks: Int,
-        totalSubtasks: Int
+        totalSubtasks: Int,
+        previewText: String?
     ) {
         #if canImport(ActivityKit)
         guard #available(iOS 16.2, *) else { return }
-        let modeTitle = modeRaw == CaptureMode.todo.rawValue ? "存入待办" : "复制文字"
-        let hasInteractiveTodo = (todoID != nil && !(todoID?.isEmpty ?? true))
-        let finalContent = ActivityContent(
-            state: VoxCaptureActivityAttributes.ContentState(
-                mode: modeTitle,
-                elapsedSeconds: 0,
-                isRecording: false,
-                phase: hasInteractiveTodo ? .todoFocusPinned : .completedReceipt,
-                todoID: todoID,
-                title: title,
-                priorityBadge: priority,
-                completedSubtasks: completedSubtasks,
-                totalSubtasks: totalSubtasks,
-                statusReceiptText: "✓ 已入库"
-            ),
-            staleDate: Date().addingTimeInterval(hasInteractiveTodo ? 8 * 3600 : 15)
+        let destination = VoxCaptureIslandDestination.inferred(from: modeRaw)
+        let hasInteractiveTodo = destination == .todo && (todoID != nil && !(todoID?.isEmpty ?? true))
+        let receiptBanner = VoxCaptureIslandDisplayMapper.defaultReceiptBanner(for: destination)
+        let resolvedTitle = destination == .clipboard ? receiptBanner : title
+        let finalState = VoxCaptureActivityAttributes.ContentState(
+            mode: destination.legacyModeLabel,
+            destination: destination,
+            elapsedSeconds: 0,
+            recordingStartedAt: nil,
+            isRecording: false,
+            phase: hasInteractiveTodo ? .todoFocusPinned : .completedReceipt,
+            audioBars: VoxCaptureIslandDisplayMapper.defaultRestBars,
+            livePreviewText: previewText ?? activeLiveActivityPreviewText,
+            todoID: hasInteractiveTodo ? todoID : nil,
+            title: resolvedTitle,
+            priorityBadge: priority,
+            completedSubtasks: hasInteractiveTodo ? completedSubtasks : 0,
+            totalSubtasks: hasInteractiveTodo ? totalSubtasks : 0,
+            statusReceiptText: receiptBanner
         )
+        let finalContent = ActivityContent(
+            state: finalState,
+            staleDate: Date().addingTimeInterval(hasInteractiveTodo ? 8 * 3600 : 10)
+        )
+        // 录音已结束且 AVAudioSession 已释放：可通过 AlertConfiguration 触发系统展开提示，
+        // 让用户在后台快捷指令录音完成后明确感知结果。
+        let alertConfig: AlertConfiguration = {
+            if destination == .clipboard {
+                return AlertConfiguration(
+                    title: "已复制到剪贴板",
+                    body: "润色文字已写入剪贴板，可直接粘贴",
+                    sound: .default
+                )
+            } else {
+                return AlertConfiguration(
+                    title: "已存入待办",
+                    body: "新语音待办已整理入库",
+                    sound: .default
+                )
+            }
+        }()
         Task {
             for activity in Activity<VoxCaptureActivityAttributes>.activities {
-                await activity.update(finalContent)
+                await activity.update(finalContent, alertConfiguration: alertConfig)
                 if !hasInteractiveTodo {
-                    try? await Task.sleep(for: .seconds(4))
-                    await activity.end(finalContent, dismissalPolicy: .default)
+                    // 使用系统级 dismissalPolicy(.after) 替代依赖后台易挂起的 Task.sleep，
+                    // 确保剪贴板回执展示足够时间（6 秒）后自动优雅收起。
+                    await activity.end(
+                        finalContent,
+                        dismissalPolicy: .after(Date().addingTimeInterval(6))
+                    )
                 }
             }
         }
+        activeLiveActivityStartedAt = nil
+        activeLiveActivityPreviewText = nil
+        #endif
+    }
+
+    private func failIOSCaptureLiveActivity(modeRaw: String, reason: String) {
+        #if canImport(ActivityKit)
+        guard #available(iOS 16.2, *) else { return }
+        let destination = VoxCaptureIslandDestination.inferred(from: modeRaw)
+        let errorState = VoxCaptureActivityAttributes.ContentState(
+            mode: destination.legacyModeLabel,
+            destination: destination,
+            elapsedSeconds: 0,
+            recordingStartedAt: nil,
+            isRecording: false,
+            phase: .errorAlert,
+            audioBars: VoxCaptureIslandDisplayMapper.defaultRestBars,
+            livePreviewText: reason,
+            title: reason,
+            statusReceiptText: "请重试"
+        )
+        let errorContent = ActivityContent(
+            state: errorState,
+            staleDate: Date().addingTimeInterval(6)
+        )
+        let alertConfig = AlertConfiguration(
+            title: "录音未完成",
+            body: LocalizedStringResource(stringLiteral: reason),
+            sound: .default
+        )
+        Task {
+            for activity in Activity<VoxCaptureActivityAttributes>.activities {
+                await activity.update(errorContent, alertConfiguration: alertConfig)
+                await activity.end(
+                    errorContent,
+                    dismissalPolicy: .after(Date().addingTimeInterval(4))
+                )
+            }
+        }
+        activeLiveActivityStartedAt = nil
+        activeLiveActivityPreviewText = nil
         #endif
     }
 
     private func endIOSCaptureLiveActivities() {
         #if canImport(ActivityKit)
         guard #available(iOS 16.2, *) else { return }
+        activeLiveActivityStartedAt = nil
+        activeLiveActivityPreviewText = nil
         Task {
             for activity in Activity<VoxCaptureActivityAttributes>.activities {
                 await activity.end(nil, dismissalPolicy: .immediate)
