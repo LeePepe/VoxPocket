@@ -283,6 +283,33 @@ class LocalHookTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0)
         self.assertEqual(self.calls(), "context:audit\npush\n")
 
+    def test_precommit_and_prepush_honor_layer_fast_test_filter_from_tech_context(self):
+        self.actual_gate_tools()
+        self.write(
+            "Packages/VoxPresentation/tech-context.md",
+            "---\n"
+            "layer: VoxPresentation\n"
+            "test: swift test --package-path Packages/VoxPresentation --explicit-target-dependency-import-check error --filter ^(UISharedTests|PlatformUITests|WidgetUITests)\\.\n"
+            "---\n",
+        )
+        self.write("Packages/VoxPresentation/Sources/View.swift", "// synthetic\n")
+        self.write("Packages/VoxPresentation/Tests/ViewTests.swift", "// synthetic\n")
+        self.git("add", "Packages")
+        commit_result = self.hook("pre-commit")
+        self.assertEqual(commit_result.returncode, 0, commit_result.stdout + commit_result.stderr)
+        self.assertIn(
+            "--filter ^(UISharedTests|PlatformUITests|WidgetUITests)\\.",
+            self.calls(),
+        )
+        self.log.write_text("")
+        self.commit("presentation change with tests")
+        push_result = self.hook("pre-push", self.push_input())
+        self.assertEqual(push_result.returncode, 0, push_result.stdout + push_result.stderr)
+        self.assertIn(
+            "--filter ^(UISharedTests|PlatformUITests|WidgetUITests)\\.",
+            self.calls(),
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
