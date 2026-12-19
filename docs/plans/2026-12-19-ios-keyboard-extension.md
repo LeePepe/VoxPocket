@@ -12,9 +12,9 @@ Last-Reviewed: 2026-12-19
 VoxPocketKeyboardExtension (VoxPocketKeyboard/**)   ← 薄 UI 壳（~48MB 内存限制）
   └─▶ KeyboardIPC (Packages/VoxInfrastructure)      ← 零重依赖：仅依赖 Foundation / Darwin CoreFoundation
 
-VoxPocket (VoxPocket/VoxPocket/**)                  ← 主 App 壳：KeyboardBridgeHostCoordinator + Warm Audio Session
-  ├─▶ KeyboardIPC (Packages/VoxInfrastructure)
-  ├─▶ UseCases (Packages/VoxApplication)            ← DeepLinkAction.keyboardSession
+VoxPocket (VoxPocket/VoxPocket/**)                  ← 主 App 壳：薄接线 KeyboardBridgeHostCoordinator + IOSKeyboardWarmAudioSessionManager
+  ├─▶ KeyboardIPC (Packages/VoxInfrastructure)      ← actor KeyboardIPCStore + 非续期 deliveryCreatedAt TTL
+  ├─▶ UseCases (Packages/VoxApplication)            ← DeepLinkAction.keyboardSession + DefaultKeyboardBridgeUseCase（按 captureID 授权/状态机/TTL 清理）
   └─▶ UIShared (Packages/VoxPresentation)           ← VoxWorkspaceViewModel + 设置引导
 ```
 

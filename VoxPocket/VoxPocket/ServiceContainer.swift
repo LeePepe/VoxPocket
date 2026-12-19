@@ -782,15 +782,15 @@ public final class ServiceContainer: ObservableObject {
         let warmManager: any KeyboardWarmAudioSessionManaging = NoopKeyboardWarmAudioSessionManager()
         let deviceSource: DeviceSource = .mac
         #endif
-        return KeyboardBridgeHostCoordinator(
+        let useCase = DefaultKeyboardBridgeUseCase(
             store: .appGroupStore(),
             notifications: DarwinNotificationBridge.shared,
             warmAudioManager: warmManager,
-            captureActions: KeyboardBridgeHostCoordinator.CaptureActions(
+            captureActions: KeyboardBridgeCaptureActions(
                 startTextCapture: { [weak self] in
-                    guard let self else { return }
+                    guard let self else { return nil }
                     await self.initializePersistence()
-                    await self.workspaceViewModel.startCaptureAndWait(mode: .text)
+                    return await self.workspaceViewModel.startCaptureAndWait(mode: .text)
                 },
                 stopCapture: { [weak self] in
                     guard let self else { return }
@@ -804,6 +804,7 @@ public final class ServiceContainer: ObservableObject {
                 }
             )
         )
+        return KeyboardBridgeHostCoordinator(useCase: useCase)
     }
 
     public func handleKeyboardSessionDeepLink(action: KeyboardSessionAction) async {
@@ -837,9 +838,12 @@ public final class ServiceContainer: ObservableObject {
                 default: .todo
             )
             if preferredMode == .text {
-                keyboardBridgeHostCoordinator.authorizeExternalTextCaptureIfKeyboardPresent()
+                if let startedID = await workspaceViewModel.startCaptureAndWait(mode: .text) {
+                    keyboardBridgeHostCoordinator.authorizeExternalTextCaptureIfKeyboardPresent(captureID: startedID)
+                }
+            } else {
+                workspaceViewModel.startCapture(mode: preferredMode)
             }
-            workspaceViewModel.startCapture(mode: preferredMode)
         }
     }
 

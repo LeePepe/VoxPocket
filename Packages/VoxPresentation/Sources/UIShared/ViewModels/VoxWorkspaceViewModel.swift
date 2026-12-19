@@ -226,14 +226,25 @@ public final class VoxWorkspaceViewModel: ObservableObject, VoxWorkspaceViewStat
         }
     }
 
+    public var currentCaptureGeneration: UUID { captureGeneration }
+
     public func startCaptureAndWait() async {
         startCaptureInPreferredMode()
         _ = await captureStartTask?.value
     }
 
-    public func startCaptureAndWait(mode: CaptureMode) async {
+    @discardableResult
+    public func startCaptureAndWait(mode: CaptureMode) async -> UUID? {
+        guard !isRecordingActive, !isProcessingCapture, !isCompletingCapture, captureStartTask == nil else {
+            return nil
+        }
         startCapture(mode: mode)
-        _ = await captureStartTask?.value
+        let startedGeneration = captureGeneration
+        let started = await captureStartTask?.value ?? true
+        guard started, captureGeneration == startedGeneration, isRecordingActive else {
+            return nil
+        }
+        return startedGeneration
     }
 
     public func startCapture(mode: CaptureMode) {

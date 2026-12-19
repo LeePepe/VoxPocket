@@ -2,6 +2,7 @@ import XCTest
 import CoreModels
 import KeyboardIPC
 import Synchronization
+import UIShared
 import UseCases
 @testable import VoxPocket
 
@@ -12,7 +13,7 @@ final class KeyboardBridgeHostCoordinatorTests: XCTestCase {
     override func setUp() {
         super.setUp()
         tempDirectory = FileManager.default.temporaryDirectory
-            .appendingPathComponent("voxpocket-keyboard-host-tests-\(UUID().uuidString)", isDirectory: true)
+            .appendingPathComponent("voxpocket-keyboard-host-wiring-\(UUID().uuidString)", isDirectory: true)
     }
 
     override func tearDown() {
@@ -22,341 +23,121 @@ final class KeyboardBridgeHostCoordinatorTests: XCTestCase {
         super.tearDown()
     }
 
-    func testCommandLifecyclePingStartStopCancelAndAck() async throws {
+    /// 验证 App 壳装配层：把 `VoxWorkspaceViewModel` 与 `DefaultKeyboardBridgeUseCase` 正确接线，
+    /// 并且当主 App 已有私密录音进行时，键盘启动请求返回 nil 被拒绝，不会接管或泄露该次私密文本。
+    func testAppShellWiringForwardsAuthorizedCaptureAndIsolatesActivePrivateCapture() async throws {
         let store = KeyboardIPCStore(directoryURL: tempDirectory)
-        let signal = InMemoryNotificationSignal()
-        let warmManager = FakeWarmAudioSessionManager()
+        let signal = InMemoryHostWiringSignal()
+        let warmManager = FakeHostWarmAudioManager()
+        let editing = DefaultEditingUseCase()
+        let workspace = VoxWorkspaceViewModel(
+            useCase: FakeHostCaptureAndTodoUseCase(),
+            editingUseCase: editing
+        )
 
-        var isRecording = false
-        var events: [String] = []
-        let fixedNow = Date(timeIntervalSince1970: 1_760_100_000)
-
-        let coordinator = KeyboardBridgeHostCoordinator(
+        let useCase = DefaultKeyboardBridgeUseCase(
             store: store,
             notifications: signal,
             warmAudioManager: warmManager,
-            captureActions: KeyboardBridgeHostCoordinator.CaptureActions(
+            captureActions: KeyboardBridgeCaptureActions(
                 startTextCapture: {
-                    isRecording = true
-                    events.append("start")
+                    await workspace.startCaptureAndWait(mode: .text)
                 },
                 stopCapture: {
-                    isRecording = false
-                    events.append("stop")
+                    await workspace.completeCapture(deviceSource: .iPhone)
                 },
                 cancelCapture: {
-                    isRecording = false
-                    events.append("cancel")
+                    workspace.cancelCapture()
                 },
-                isRecording: { isRecording }
-            ),
-            idleTimeoutSeconds: 600,
-            heartbeatIntervalSeconds: 60,
-            nowProvider: { fixedNow }
+                isRecording: {
+                    workspace.isRecordingActive
+                }
+            )
         )
+        let coordinator = KeyboardBridgeHostCoordinator(useCase: useCase)
+        coordinator.start(observing: workspace)
+        await useCase.flushPendingPersistence()
 
-        coordinator.start(observing: nil)
-        await coordinator.flushPendingPersistence()
+        // 1. Start a private in-app capture first.
+        workspace.startCapture(mode: .text)
+        XCTAssertTrue(workspace.isRecordingActive)
 
-        // 1. Ping refreshes host heartbeat
-        let wrotePing = await store.writeCommand(KeyboardBridgeCommand(kind: .ping, sentAt: fixedNow))
-        XCTAssertTrue(wrotePing)
-        await coordinator.processIncomingCommandFromStore()
-        let afterPingOpt = await store.readSnapshot()
-        let afterPing = try XCTUnwrap(afterPingOpt)
-        XCTAssertEqual(afterPing.hostHeartbeatAt, fixedNow)
-        let remainingPing = await store.readCommand()
-        XCTAssertNil(remainingPing)
-
-        // 2. StartRecording activates warm audio session and starts .text capture
-        let startCmd = KeyboardBridgeCommand(kind: .startRecording, sentAt: fixedNow)
-        let wroteStart = await store.writeCommand(startCmd)
-        XCTAssertTrue(wroteStart)
-        await coordinator.processIncomingCommandFromStore()
-        XCTAssertEqual(events, ["start"])
-        XCTAssertTrue(warmManager.isWarmActive)
+        // 2. Keyboard requests start via deep link while private capture is active:
+        //    must be rejected (banner shown, phase = .error) and must NOT expose private text on completion.
+        await coordinator.handleDeepLink(action: .start)
+        XCTAssertTrue(coordinator.isKeyboardSessionBannerVisible)
         XCTAssertTrue(coordinator.isWarmSessionActive)
 
-        // Duplicate command ID must be ignored idempotently
-        await coordinator.handleCommand(startCmd)
-        XCTAssertEqual(events, ["start"])
+        try editing.replaceAll(with: "私密 App 内口述内容")
+        await workspace.completeCapture(deviceSource: .iPhone)
+        await useCase.flushPendingPersistence()
 
-        // 3. State sync moves through listening -> transcribing -> refining -> readyToInsert
-        coordinator.syncCaptureState(.recording(mode: .text), livePreview: "正在说的话")
-        await coordinator.flushPendingPersistence()
-        let listeningSnap = await store.readSnapshot()
-        XCTAssertEqual(listeningSnap?.phase, .listening)
-        XCTAssertEqual(listeningSnap?.previewText, "正在说的话")
+        let snapshotAfterPrivate = await store.readSnapshot()
+        XCTAssertNotEqual(snapshotAfterPrivate?.phase, .readyToInsert)
+        XCTAssertNil(snapshotAfterPrivate?.finalText)
 
-        coordinator.syncCaptureState(.transcribing, livePreview: "正在说的话")
-        await coordinator.flushPendingPersistence()
-        let transcribingSnap = await store.readSnapshot()
-        XCTAssertEqual(transcribingSnap?.phase, .transcribing)
+        // 3. Now workspace is idle: keyboard deep link starts a fresh capture and delivers its text.
+        await coordinator.handleDeepLink(action: .start)
+        XCTAssertTrue(workspace.isRecordingActive)
+        try editing.replaceAll(with: "键盘授权上屏文本")
+        await workspace.completeCapture(deviceSource: .iPhone)
+        await useCase.flushPendingPersistence()
 
-        coordinator.syncCaptureState(.refining(mode: .text), livePreview: "正在说的话", streamingRefined: "润色中")
-        await coordinator.flushPendingPersistence()
-        let refiningSnap = await store.readSnapshot()
-        XCTAssertEqual(refiningSnap?.phase, .refining)
-        XCTAssertEqual(refiningSnap?.previewText, "润色中")
-
-        // 4. StopRecording forwards to captureActions when recording
-        let wroteStop = await store.writeCommand(KeyboardBridgeCommand(kind: .stopRecording, sentAt: fixedNow))
-        XCTAssertTrue(wroteStop)
-        await coordinator.processIncomingCommandFromStore()
-        XCTAssertEqual(events, ["start", "stop"])
-
-        // 5. Completed text publishes readyToInsert with unique deliveryID; subsequent .idle must not erase before ack
-        coordinator.syncCaptureState(.completed, completedText: "最终润色文本")
-        await coordinator.flushPendingPersistence()
-        let readySnapshotOpt = await store.readSnapshot()
-        let readySnapshot = try XCTUnwrap(readySnapshotOpt)
-        XCTAssertEqual(readySnapshot.phase, .readyToInsert)
-        XCTAssertEqual(readySnapshot.finalText, "最终润色文本")
-        XCTAssertEqual(readySnapshot.deliveryCreatedAt, fixedNow)
-        let deliveryID = try XCTUnwrap(readySnapshot.deliveryID)
-
-        coordinator.syncCaptureState(.idle)
-        await coordinator.flushPendingPersistence()
-        let stillReady = await store.readSnapshot()
-        XCTAssertEqual(stillReady?.phase, .readyToInsert)
-        XCTAssertEqual(stillReady?.deliveryID, deliveryID)
-
-        // 6. AckDelivery clears sensitive text and returns snapshot to .idle
-        let wroteAck = await store.writeCommand(KeyboardBridgeCommand(kind: .ackDelivery(deliveryID: deliveryID), sentAt: fixedNow))
-        XCTAssertTrue(wroteAck)
-        await coordinator.processIncomingCommandFromStore()
-        let clearedSnapshotOpt = await store.readSnapshot()
-        let clearedSnapshot = try XCTUnwrap(clearedSnapshotOpt)
-        XCTAssertEqual(clearedSnapshot.phase, .idle)
-        XCTAssertNil(clearedSnapshot.finalText)
-        XCTAssertNil(clearedSnapshot.previewText)
-        XCTAssertNil(clearedSnapshot.deliveryID)
-        XCTAssertNil(clearedSnapshot.deliveryCreatedAt)
-
-        // 7. CancelRecording cancels capture and resets snapshot to .idle
-        let wroteCancel = await store.writeCommand(KeyboardBridgeCommand(kind: .cancelRecording, sentAt: fixedNow))
-        XCTAssertTrue(wroteCancel)
-        await coordinator.processIncomingCommandFromStore()
-        XCTAssertEqual(events, ["start", "stop", "cancel"])
-        let afterCancel = await store.readSnapshot()
-        XCTAssertEqual(afterCancel?.phase, .idle)
-
-        coordinator.stop()
-        XCTAssertFalse(warmManager.isWarmActive)
-    }
-
-    func testUnrequestedInAppTextCaptureDoesNotPublishToKeyboard() async {
-        let store = KeyboardIPCStore(directoryURL: tempDirectory)
-        let signal = InMemoryNotificationSignal()
-        let warmManager = FakeWarmAudioSessionManager()
-
-        let coordinator = KeyboardBridgeHostCoordinator(
-            store: store,
-            notifications: signal,
-            warmAudioManager: warmManager,
-            captureActions: KeyboardBridgeHostCoordinator.CaptureActions(
-                startTextCapture: {},
-                stopCapture: {},
-                cancelCapture: {},
-                isRecording: { false }
-            )
-        )
-        coordinator.start(observing: nil)
-        await coordinator.flushPendingPersistence()
-
-        // Ordinary in-app .text capture with no keyboard request must NOT disclose text to App Group.
-        coordinator.syncCaptureState(.recording(mode: .text), livePreview: "普通主App内录音")
-        coordinator.syncCaptureState(.transcribing, livePreview: "普通主App内录音")
-        coordinator.syncCaptureState(.refining(mode: .text), streamingRefined: "私密润色内容")
-        coordinator.syncCaptureState(.completed, completedText: "私密润色内容")
-        await coordinator.flushPendingPersistence()
-
-        let snapshot = await store.readSnapshot()
-        XCTAssertEqual(snapshot?.phase, .idle)
-        XCTAssertNil(snapshot?.previewText)
-        XCTAssertNil(snapshot?.finalText)
-        XCTAssertNil(snapshot?.deliveryID)
-        coordinator.stop()
-    }
-
-    func testExternalActionButtonCaptureDeliversOnlyWhenKeyboardRecentlyActive() async throws {
-        let store = KeyboardIPCStore(directoryURL: tempDirectory)
-        let signal = InMemoryNotificationSignal()
-        let warmManager = FakeWarmAudioSessionManager()
-        let nowBox = Mutex<Date>(Date(timeIntervalSince1970: 1_760_200_000))
-
-        let coordinator = KeyboardBridgeHostCoordinator(
-            store: store,
-            notifications: signal,
-            warmAudioManager: warmManager,
-            captureActions: KeyboardBridgeHostCoordinator.CaptureActions(
-                startTextCapture: {},
-                stopCapture: {},
-                cancelCapture: {},
-                isRecording: { false }
-            ),
-            keyboardPresenceWindowSeconds: 10,
-            nowProvider: { nowBox.withLock { $0 } }
-        )
-        coordinator.start(observing: nil)
-        await coordinator.flushPendingPersistence()
-
-        // Without recent keyboard activity, external capture stays private to main app.
-        coordinator.authorizeExternalTextCaptureIfKeyboardPresent()
-        coordinator.syncCaptureState(.recording(mode: .text))
-        coordinator.syncCaptureState(.completed, completedText: "未挂键盘时不应外发")
-        await coordinator.flushPendingPersistence()
-        let beforePing = await store.readSnapshot()
-        XCTAssertNil(beforePing?.finalText)
-
-        // Keyboard pings (active in another app), then Action Button triggers .text capture.
-        await coordinator.handleCommand(KeyboardBridgeCommand(kind: .ping))
-        coordinator.authorizeExternalTextCaptureIfKeyboardPresent()
-        coordinator.syncCaptureState(.recording(mode: .text))
-        coordinator.syncCaptureState(.completed, completedText: "挂着键盘时的快捷上屏")
-        await coordinator.flushPendingPersistence()
-        let afterPingOpt = await store.readSnapshot()
-        let afterPing = try XCTUnwrap(afterPingOpt)
-        XCTAssertEqual(afterPing.phase, .readyToInsert)
-        XCTAssertEqual(afterPing.finalText, "挂着键盘时的快捷上屏")
-
-        coordinator.stop()
-    }
-
-    func testDeliveryTTLAutoPurgesEvenWithoutAckAndHeartbeatsDoNotRenewTTL() async throws {
-        let store = KeyboardIPCStore(directoryURL: tempDirectory)
-        let signal = InMemoryNotificationSignal()
-        let warmManager = FakeWarmAudioSessionManager()
-        let nowBox = Mutex<Date>(Date(timeIntervalSince1970: 1_760_300_000))
-
-        let coordinator = KeyboardBridgeHostCoordinator(
-            store: store,
-            notifications: signal,
-            warmAudioManager: warmManager,
-            captureActions: KeyboardBridgeHostCoordinator.CaptureActions(
-                startTextCapture: {},
-                stopCapture: {},
-                cancelCapture: {},
-                isRecording: { false }
-            ),
-            heartbeatIntervalSeconds: 60,
-            deliveryTTLSeconds: 0.15,
-            nowProvider: { nowBox.withLock { $0 } }
-        )
-        coordinator.start(observing: nil)
-        await coordinator.handleCommand(KeyboardBridgeCommand(kind: .startRecording))
-        coordinator.syncCaptureState(.recording(mode: .text))
-        coordinator.syncCaptureState(.completed, completedText: "短时待清理正文")
-        await coordinator.flushPendingPersistence()
-
-        let readyOpt = await store.readSnapshot()
-        let ready = try XCTUnwrap(readyOpt)
-        XCTAssertEqual(ready.phase, .readyToInsert)
-        XCTAssertEqual(ready.finalText, "短时待清理正文")
-
-        // Advance logical clock past TTL and wait for host timer to fire
-        nowBox.withLock { $0 = $0.addingTimeInterval(0.3) }
-        try await Task.sleep(for: .milliseconds(250))
-        await coordinator.flushPendingPersistence()
-
-        let purgedOpt = await store.readSnapshot()
-        let purged = try XCTUnwrap(purgedOpt)
-        XCTAssertEqual(purged.phase, .idle)
-        XCTAssertNil(purged.finalText)
-        XCTAssertNil(purged.previewText)
-        XCTAssertNil(purged.deliveryID)
-        coordinator.stop()
-    }
-
-    func testDeepLinkKeyboardSessionShowsBannerAndStartsOrWarms() async {
-        let store = KeyboardIPCStore(directoryURL: tempDirectory)
-        let signal = InMemoryNotificationSignal()
-        let warmManager = FakeWarmAudioSessionManager()
-        var startCount = 0
-
-        let coordinator = KeyboardBridgeHostCoordinator(
-            store: store,
-            notifications: signal,
-            warmAudioManager: warmManager,
-            captureActions: KeyboardBridgeHostCoordinator.CaptureActions(
-                startTextCapture: { startCount += 1 },
-                stopCapture: {},
-                cancelCapture: {},
-                isRecording: { false }
-            )
-        )
-
-        await coordinator.handleDeepLink(action: .warm)
-        XCTAssertTrue(warmManager.isWarmActive)
-        XCTAssertTrue(coordinator.isKeyboardSessionBannerVisible)
-        XCTAssertEqual(startCount, 0)
+        let snapshotAfterKeyboardOpt = await store.readSnapshot()
+        let snapshotAfterKeyboard = try XCTUnwrap(snapshotAfterKeyboardOpt)
+        XCTAssertEqual(snapshotAfterKeyboard.phase, .readyToInsert)
+        XCTAssertEqual(snapshotAfterKeyboard.finalText, "键盘授权上屏文本")
 
         coordinator.dismissKeyboardSessionBanner()
         XCTAssertFalse(coordinator.isKeyboardSessionBannerVisible)
 
-        await coordinator.handleDeepLink(action: .start)
-        XCTAssertTrue(coordinator.isKeyboardSessionBannerVisible)
-        XCTAssertEqual(startCount, 1)
-
         coordinator.stop()
-    }
-
-    func testTodoModeCapturesDoNotLeakToKeyboardDelivery() async {
-        let store = KeyboardIPCStore(directoryURL: tempDirectory)
-        let signal = InMemoryNotificationSignal()
-        let warmManager = FakeWarmAudioSessionManager()
-
-        let coordinator = KeyboardBridgeHostCoordinator(
-            store: store,
-            notifications: signal,
-            warmAudioManager: warmManager,
-            captureActions: KeyboardBridgeHostCoordinator.CaptureActions(
-                startTextCapture: {},
-                stopCapture: {},
-                cancelCapture: {},
-                isRecording: { false }
-            )
-        )
-        coordinator.start(observing: nil)
-
-        coordinator.syncCaptureState(.recording(mode: .todo), livePreview: "私有待办")
-        coordinator.syncCaptureState(.completed, completedText: "私有待办")
-        await coordinator.flushPendingPersistence()
-
-        let snapshot = await store.readSnapshot()
-        XCTAssertNotEqual(snapshot?.phase, .readyToInsert)
-        XCTAssertNil(snapshot?.finalText)
-        coordinator.stop()
+        XCTAssertFalse(coordinator.isWarmSessionActive)
     }
 }
 
 @MainActor
-private final class FakeWarmAudioSessionManager: KeyboardWarmAudioSessionManaging {
+private final class FakeHostWarmAudioManager: KeyboardWarmAudioSessionManaging {
     private(set) var isWarmActive: Bool = false
     func activateWarmSession() { isWarmActive = true }
     func deactivateWarmSession() { isWarmActive = false }
 }
 
-private final class InMemoryNotificationSignal: KeyboardNotificationSignaling, Sendable {
+private final class InMemoryHostWiringSignal: KeyboardNotificationSignaling, Sendable {
     private let state = Mutex<[UUID: (name: String, handler: @Sendable () -> Void)]>([:])
-
     func post(name: String) {
-        let handlers = state.withLock { map in
-            map.values.filter { $0.name == name }.map(\.handler)
-        }
-        for handler in handlers {
-            handler()
-        }
+        let handlers = state.withLock { map in map.values.filter { $0.name == name }.map(\.handler) }
+        for handler in handlers { handler() }
     }
-
     @discardableResult
     func observe(name: String, handler: @escaping @Sendable () -> Void) -> UUID {
         let id = UUID()
         state.withLock { $0[id] = (name, handler) }
         return id
     }
-
     func removeObserver(id: UUID) {
         _ = state.withLock { $0.removeValue(forKey: id) }
     }
+}
+
+private actor FakeHostCaptureAndTodoUseCase: VoiceCaptureAndTodoUseCase {
+    private var captures: [VoiceCapture] = []
+    private var todos: [VoiceTodo] = []
+    func recordCompletedCapture(mode: CaptureMode, rawTranscript: String, refinedText: String, localAudioFileName: String?, durationSeconds: TimeInterval, deviceSource: DeviceSource) async throws -> (capture: VoiceCapture, todo: VoiceTodo?) {
+        let capture = VoiceCapture(mode: mode, rawTranscript: rawTranscript, refinedText: refinedText, localAudioFileName: localAudioFileName, durationSeconds: durationSeconds, deviceSource: deviceSource, state: .completed)
+        captures.append(capture)
+        return (capture, nil)
+    }
+    func recordFailedCapture(mode: CaptureMode, stage: FailureStage, reason: String, rawTranscript: String, localAudioFileName: String?, durationSeconds: TimeInterval, deviceSource: DeviceSource) async throws -> VoiceCapture {
+        VoiceCapture(mode: mode, rawTranscript: rawTranscript, state: .failed(stage: stage, reason: reason))
+    }
+    func retryCapture(id: UUID, targetMode: CaptureMode?) async throws -> (capture: VoiceCapture, todo: VoiceTodo?) { (captures[0], nil) }
+    func convertCaptureToTodo(captureID: UUID) async throws -> VoiceTodo { VoiceTodo(title: "t") }
+    func updateTodo(_ todo: VoiceTodo) async throws -> VoiceTodo { todo }
+    func runTodoWithAI(todoID: UUID, project: ProjectBinding, template: AIRunnerTemplate) async throws -> VoiceTodo { VoiceTodo(title: "t") }
+    func markTodoDone(todoID: UUID) async throws -> VoiceTodo { VoiceTodo(title: "t") }
+    func deleteCapture(id: UUID) async throws {}
+    func deleteTodo(id: UUID) async throws {}
+    func fetchCaptures() async throws -> [VoiceCapture] { captures }
+    func fetchTodos() async throws -> [VoiceTodo] { todos }
 }
