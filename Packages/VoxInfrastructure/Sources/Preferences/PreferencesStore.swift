@@ -27,6 +27,10 @@ public enum PreferencesKey: String, CaseIterable, Sendable {
     case linearTodoTeamKey = "sync.linear.teamKey"
     case userAIRunnerConfig = "ai.userRunnerConfig"
     case voiceDictionaryLearningEnabled = "voice.dictionary.learningEnabled"
+    case voiceDictionaryICloudSyncEnabled = "voice.dictionary.icloudSyncEnabled"
+    case voiceDictionarySyncAutoLearnedEnabled = "voice.dictionary.syncAutoLearnedEnabled"
+    case voiceDictionaryCloudHotwordsEnabled = "voice.dictionary.cloudHotwordsEnabled"
+    case speechAutoDetectLanguageEnabled = "speech.autoDetectLanguageEnabled"
 }
 
 public actor ProductTelemetryPreferences {
@@ -114,6 +118,7 @@ public enum PreferencesNotification {
     public static let stageModelsDidChange = Notification.Name("vox.preferences.stageModelsDidChange")
     public static let iosQuickCaptureDestinationDidChange = Notification.Name("vox.preferences.iosQuickCaptureDestinationDidChange")
     public static let userAIRunnerConfigDidChange = Notification.Name("vox.preferences.userAIRunnerConfigDidChange")
+    public static let voiceDictionaryDidChange = Notification.Name("vox.preferences.voiceDictionaryDidChange")
 }
 
 public protocol PreferencesStore: AnyObject, Sendable {

@@ -2,6 +2,7 @@ import XCTest
 @testable import UseCases
 import Persistence
 import Preferences
+import VoxKitBridge
 
 final class VoiceDictionaryUseCaseTests: XCTestCase {
     func testClearOnSharedRepositoryIsVisibleToUseCase() async {
@@ -82,6 +83,45 @@ final class VoiceDictionaryUseCaseTests: XCTestCase {
         let afterSuppression = await useCase.topMatches(in: "alpha")
         XCTAssertNil(suppressedCorrection)
         XCTAssertTrue(afterSuppression.isEmpty)
+    }
+
+    func testManualHotwordAndCorrectionRefreshHintsAndRespectCloudOptOut() async {
+        let store = VoiceDictionaryStore(fileURL: nil)
+        let suite = "VoiceDictionaryManualHintsTests.\(UUID().uuidString)"
+        let preferences = UserDefaultsPreferencesStore(defaults: UserDefaults(suiteName: suite)!)
+        defer { UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite) }
+
+        let hintsProvider = VoiceDictionaryHintsProvider()
+        let useCase = DefaultVoiceDictionaryUseCase(
+            store: store,
+            preferences: preferences,
+            hintsProvider: hintsProvider
+        )
+
+        let hotword = await useCase.addHotword(phrase: "VoxPocket", aliases: ["沃克斯"])
+        let correction = await useCase.addCorrection(source: "斯威夫特数据", replacement: "SwiftData")
+        XCTAssertNotNil(hotword)
+        XCTAssertNotNil(correction)
+        // Cloud hotwords default to opt-out (false); on-device hints and local matching work immediately.
+        XCTAssertTrue(hintsProvider.currentRecognitionHints().hotwords.isEmpty)
+        let defaultCloudHints = await useCase.recognitionHints(limit: 100, forCloud: true)
+        XCTAssertTrue(defaultCloudHints.hotwords.isEmpty)
+        let localHints = await useCase.recognitionHints(limit: 100, forCloud: false)
+        XCTAssertEqual(localHints.hotwords.map(\.phrase), ["VoxPocket", "SwiftData"])
+        XCTAssertEqual(hintsProvider.onDeviceView().currentRecognitionHints().hotwords.map(\.phrase), ["VoxPocket", "SwiftData"])
+
+        // Explicitly opting in enables cloud hotwords immediately without rebuilding engine.
+        await useCase.setCloudHotwordsEnabled(true)
+        XCTAssertEqual(hintsProvider.currentRecognitionHints().hotwords.map(\.phrase), ["VoxPocket", "SwiftData"])
+        let optInCloudHints = await useCase.recognitionHints(limit: 100, forCloud: true)
+        XCTAssertEqual(optInCloudHints.hotwords.map(\.phrase), ["VoxPocket", "SwiftData"])
+
+        // Turning cloud hotwords back off suppresses cloud hints while keeping on-device & local matching active.
+        await useCase.setCloudHotwordsEnabled(false)
+        XCTAssertTrue(hintsProvider.currentRecognitionHints().hotwords.isEmpty)
+
+        let applied = await useCase.applyLocally(to: "测试沃克斯与斯威夫特数据")
+        XCTAssertEqual(applied, "测试VoxPocket与SwiftData")
     }
 
     private actor InMemoryDictionaryRepository: VoiceDictionaryRepository {

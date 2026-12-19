@@ -32,13 +32,15 @@ public struct StageModelSettings: Equatable, Sendable {
     public var hasExplicitRealtimeStreamModel: Bool
     public var gptRealtimeDeployment: String
     public var maiRealtimeDeployment: String
+    public var autoDetectLanguage: Bool
 
     public init(speech: SpeechModelSelection = .realtime, intent: TextModelSelection = .appleIntelligence,
                 tone: TextModelSelection = .appleIntelligence, refinement: TextModelSelection = .azureFoundry,
                 skipAnalysis: Bool = true, realtimeDeployment: String = "",
                 realtimeStreamModel: RealtimeStreamModelKind? = nil,
                 hasExplicitRealtimeStreamModel: Bool = false,
-                gptRealtimeDeployment: String = "", maiRealtimeDeployment: String = "") {
+                gptRealtimeDeployment: String = "", maiRealtimeDeployment: String = "",
+                autoDetectLanguage: Bool = true) {
         self.speech = speech; self.intent = intent; self.tone = tone
         self.refinement = refinement; self.skipAnalysis = skipAnalysis
         self.realtimeDeployment = Self.sanitizedDeployment(realtimeDeployment)
@@ -47,6 +49,7 @@ public struct StageModelSettings: Equatable, Sendable {
         self.hasExplicitRealtimeStreamModel = hasExplicitRealtimeStreamModel || realtimeStreamModel != nil
         self.realtimeStreamModel = realtimeStreamModel
             ?? (self.gptRealtimeDeployment.isEmpty && !self.maiRealtimeDeployment.isEmpty ? .maiTranscribe2 : .gptRealtime)
+        self.autoDetectLanguage = autoDetectLanguage
     }
 
     public static func load(from store: any PreferencesStore) async -> Self {
@@ -58,6 +61,7 @@ public struct StageModelSettings: Equatable, Sendable {
         let gptDeployment: String? = await store.getValue(for: .gptRealtimeDeployment)
         let maiDeployment: String? = await store.getValue(for: .maiRealtimeDeployment)
         let storedStreamModel: String? = await store.getValue(for: .realtimeStreamModel)
+        let autoDetect: Bool = await store.getValue(for: .speechAutoDetectLanguageEnabled) ?? true
         let gpt = sanitizedDeployment(gptDeployment ?? "")
         let mai = sanitizedDeployment(maiDeployment ?? "")
         let streamModel = storedStreamModel.flatMap(RealtimeStreamModelKind.init(rawValue:))
@@ -69,7 +73,8 @@ public struct StageModelSettings: Equatable, Sendable {
                     realtimeDeployment: sanitizedDeployment(deployment ?? ""),
                     realtimeStreamModel: streamModel,
                     gptRealtimeDeployment: gpt,
-                    maiRealtimeDeployment: mai)
+                    maiRealtimeDeployment: mai,
+                    autoDetectLanguage: autoDetect)
     }
 
     public func effectiveRealtimeStreamModel(gptDefault: String = "", maiDefault: String = "") -> RealtimeStreamModelKind {

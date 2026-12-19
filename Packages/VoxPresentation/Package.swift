@@ -30,7 +30,7 @@ let package = Package(
         .package(path: "../VoxDomain"),
         .package(path: "../VoxInfrastructure"),
         .package(path: "../VoxApplication"),
-        .package(url: "https://github.com/LeePepe/VoxKit.git", exact: "0.1.1"),
+        .package(url: "https://github.com/LeePepe/VoxKit.git", exact: "0.2.0"),
         // LokiKit from the immutable shared-telemetry v0.2.0 release; tag integrity is checked by scripts/ci/fetch-external-deps.sh.
         .package(url: "https://github.com/LeePepe/shared-telemetry.git", exact: "0.2.0"),
     ],
@@ -92,6 +92,7 @@ let package = Package(
                 .product(name: "CoreModels", package: "VoxDomain"),
                 .product(name: "TextHistory", package: "VoxDomain"),
                 .product(name: "UseCases", package: "VoxApplication"),
+                .product(name: "Persistence", package: "VoxInfrastructure"),
                 .product(name: "PlatformAdapters", package: "VoxInfrastructure"),
                 .product(name: "Preferences", package: "VoxInfrastructure"),
                 .product(name: "VoxKitBridge", package: "VoxInfrastructure"),

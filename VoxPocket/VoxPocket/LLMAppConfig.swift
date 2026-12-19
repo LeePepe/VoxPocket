@@ -83,7 +83,8 @@ enum LLMAppConfig {
         deploymentOverride: String = "",
         streamModel: RealtimeStreamModelKind? = nil,
         gptDeploymentOverride: String = "",
-        maiDeploymentOverride: String = ""
+        maiDeploymentOverride: String = "",
+        autoDetectLanguage: Bool = true
     ) -> AzureRealtimeTranscriptionConfig? {
         let deployment: String?
         if let streamModel {
@@ -110,7 +111,8 @@ enum LLMAppConfig {
               StageModelSettings.validDeploymentOverride(deployment),
               let endpoint = secureURL(environment["AZURE_OPENAI_ENDPOINT"]),
               let key = nonempty(environment["AZURE_API_KEY"]) ?? nonempty(environment["whisperkey"]) else { return nil }
-        return try? AzureRealtimeTranscriptionConfig(endpoint: endpoint, apiKey: Credential(rawValue: key), deployment: deployment)
+        return (try? AzureRealtimeTranscriptionConfig(endpoint: endpoint, apiKey: Credential(rawValue: key), deployment: deployment))?
+            .withAutoDetectLanguage(autoDetectLanguage)
     }
 
     static func realtimeTranscriptionConfig(
@@ -122,7 +124,11 @@ enum LLMAppConfig {
             legacyDefault: environment["AZURE_REALTIME_TRANSCRIPTION_DEPLOYMENT"] ?? ""
         )
         guard !deployment.isEmpty else { return nil }
-        return realtimeTranscriptionConfig(environment: environment, deploymentOverride: deployment)
+        return realtimeTranscriptionConfig(
+            environment: environment,
+            deploymentOverride: deployment,
+            autoDetectLanguage: settings.autoDetectLanguage
+        )
     }
 
     private static func nonempty(_ value: String?) -> String? {

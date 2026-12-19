@@ -14,6 +14,7 @@ public final class VoxWorkspaceViewModel: ObservableObject, VoxWorkspaceViewStat
     private let transcriptionUseCase: (any TranscriptionUseCase)?
     private let editingUseCase: (any EditingUseCase)?
     private let refinementUseCase: (any RefinementUseCase)?
+    public let dictionaryUseCase: (any VoiceDictionaryUseCase)?
     public let modelSettingsAvailability: ModelSettingsAvailability
     private var reloadTask: Task<Void, Never>?
     private var captureStartTask: Task<Bool, Never>?
@@ -66,7 +67,8 @@ public final class VoxWorkspaceViewModel: ObservableObject, VoxWorkspaceViewStat
         recordingUseCase: (any RecordingUseCase)? = nil,
         transcriptionUseCase: (any TranscriptionUseCase)? = nil,
         editingUseCase: (any EditingUseCase)? = nil,
-        refinementUseCase: (any RefinementUseCase)? = nil
+        refinementUseCase: (any RefinementUseCase)? = nil,
+        dictionaryUseCase: (any VoiceDictionaryUseCase)? = nil
     ) {
         self.useCase = useCase
         self.projectBindings = projectBindings
@@ -80,6 +82,7 @@ public final class VoxWorkspaceViewModel: ObservableObject, VoxWorkspaceViewStat
         self.transcriptionUseCase = transcriptionUseCase
         self.editingUseCase = editingUseCase
         self.refinementUseCase = refinementUseCase
+        self.dictionaryUseCase = dictionaryUseCase
         bindRecordingTelemetry()
         reloadTask = Task { [weak self] in
             await self?.loadPreferredCaptureDestination(defaultMode: defaultCaptureMode)
@@ -449,6 +452,13 @@ public final class VoxWorkspaceViewModel: ObservableObject, VoxWorkspaceViewStat
                 try await refinementUseCase.refine(customPrompt: nil)
                 if let current = editingUseCase?.currentText, !current.isEmpty {
                     refined = current
+                }
+            }
+            if let dictionaryUseCase {
+                let targetText = refined.isEmpty ? raw : refined
+                let locallyCorrected = await dictionaryUseCase.applyLocally(to: targetText)
+                if !locallyCorrected.isEmpty {
+                    refined = locallyCorrected
                 }
             }
             guard captureGeneration == generation else { return }

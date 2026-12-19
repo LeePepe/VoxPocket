@@ -16,13 +16,33 @@ public final class DefaultRefinementUseCase: @unchecked Sendable {
     private let runner: any RefineWorkflowRunning
     private let editingUseCase: EditingUseCase
     private let telemetry: any TelemetryService
+    private let dictionaryUseCase: (any VoiceDictionaryUseCase)?
 
     private let stateSubject = CurrentValueSubject<RefinementState, Never>(.idle)
 
-    public init(runner: any RefineWorkflowRunning, editing: EditingUseCase, telemetry: any TelemetryService = NoopTelemetryService()) {
+    public init(
+        runner: any RefineWorkflowRunning,
+        editing: EditingUseCase,
+        telemetry: any TelemetryService = NoopTelemetryService(),
+        dictionaryUseCase: (any VoiceDictionaryUseCase)? = nil
+    ) {
         self.runner = runner
         self.editingUseCase = editing
         self.telemetry = telemetry
+        self.dictionaryUseCase = dictionaryUseCase
+    }
+
+    private func buildRefinementContext() async -> RefinementContext? {
+        guard let dictionaryUseCase else { return nil }
+        let isOnDevice = runner.currentProviderType == .appleIntelligence
+        let cloudEnabled = await dictionaryUseCase.isCloudHotwordsEnabled()
+        guard isOnDevice || cloudEnabled else { return nil }
+        let entries = await dictionaryUseCase.listEntries()
+        return RefinementPromptContextPolicy.refinementContext(
+            isOnDevice: isOnDevice,
+            dictionaryEntries: entries,
+            cloudVocabularyHintsEnabled: cloudEnabled
+        )
     }
 }
 
@@ -55,7 +75,8 @@ extension DefaultRefinementUseCase: RefinementUseCase {
 
         do {
             let prompt = RefinementPromptContextPolicy.effectivePrompt(customPrompt: customPrompt)
-            let request = RefinementRequest(text: text, customPrompt: prompt)
+            let context = await buildRefinementContext()
+            let request = RefinementRequest(text: text, customPrompt: prompt, context: context)
             let response = try await runner.refine(request)
             try editingUseCase.replaceAll(with: response.refinedText)
             stateSubject.send(.completed)
@@ -82,7 +103,8 @@ extension DefaultRefinementUseCase: RefinementUseCase {
 
         do {
             let prompt = RefinementPromptContextPolicy.effectivePrompt(customPrompt: customPrompt)
-            let request = RefinementRequest(text: selectedText, customPrompt: prompt)
+            let context = await buildRefinementContext()
+            let request = RefinementRequest(text: selectedText, customPrompt: prompt, context: context)
             let response = try await runner.refine(request)
             let textRange = CoreModels.TextRange(location: range.location, length: range.length)
             try editingUseCase.applyEdit(range: textRange, newText: response.refinedText)
@@ -106,11 +128,7 @@ extension DefaultRefinementUseCase: RefinementUseCase {
             return AsyncThrowingStream { $0.finish() }
         }
 
-        let request = RefinementRequest(
-            text: text,
-            customPrompt: RefinementPromptContextPolicy.effectivePrompt(customPrompt: customPrompt),
-            transcriptionMetadata: transcriptionMetadata
-        )
+        let basePrompt = RefinementPromptContextPolicy.effectivePrompt(customPrompt: customPrompt)
         nonisolated(unsafe) let stateSubject = self.stateSubject
         let runner = self.runner
 
@@ -125,6 +143,13 @@ extension DefaultRefinementUseCase: RefinementUseCase {
                 continuation.yield(.state(refiningState))
 
                 do {
+                    let context = await self.buildRefinementContext()
+                    let request = RefinementRequest(
+                        text: text,
+                        customPrompt: basePrompt,
+                        transcriptionMetadata: transcriptionMetadata,
+                        context: context
+                    )
                     // 获取流式响应
                     let innerStream = try await runner.refineStreaming(request)
 
@@ -167,10 +192,7 @@ extension DefaultRefinementUseCase: RefinementUseCase {
             return AsyncThrowingStream { $0.finish() }
         }
 
-        let request = RefinementRequest(
-            text: text,
-            customPrompt: RefinementPromptContextPolicy.effectivePrompt(customPrompt: customPrompt)
-        )
+        let basePrompt = RefinementPromptContextPolicy.effectivePrompt(customPrompt: customPrompt)
         nonisolated(unsafe) let stateSubject = self.stateSubject
         let runner = self.runner
         let telemetry = self.telemetry
@@ -184,6 +206,12 @@ extension DefaultRefinementUseCase: RefinementUseCase {
 
                 do {
                     guard !Task.isCancelled else { continuation.finish(); return }
+                    let context = await self.buildRefinementContext()
+                    let request = RefinementRequest(
+                        text: text,
+                        customPrompt: basePrompt,
+                        context: context
+                    )
                     let innerStream = try await runner.refineStreaming(request)
                     for try await chunk in innerStream {
                         guard !Task.isCancelled else { break }
@@ -239,10 +267,12 @@ extension DefaultRefinementUseCase: RefinementUseCase {
 
         do {
             let metadata = TranscriptionMetadata(from: result)
+            let context = await buildRefinementContext()
             let request = RefinementRequest(
                 text: result.text,
                 customPrompt: RefinementPromptContextPolicy.effectivePrompt(customPrompt: customPrompt),
-                transcriptionMetadata: metadata
+                transcriptionMetadata: metadata,
+                context: context
             )
 
             let response = try await runner.refine(request)
