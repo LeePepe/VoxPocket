@@ -1,6 +1,6 @@
 # Harness Metrics Baseline
 
-Last-Reviewed: 2026-12-04
+Last-Reviewed: 2026-12-19
 Owner: VoxPocket Engineering
 Cadence: Weekly snapshot (every Tuesday)
 
