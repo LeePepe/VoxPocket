@@ -61,6 +61,12 @@ Recorded audio, live/final transcripts, and refined user text are sensitive user
   `VoxPocketWatch` and `VoxPocket` companion sandboxes is an authorized intra-app companion
   channel provided the received file is immediately claimed into the iPhone app's
   `Application Support/VoxPocket/WatchInbox` sandbox and never logged or sent to telemetry.
+  On iOS, the app-owned App Group container (`group.com.leepepe.voxpocket`) shared exclusively
+  between the `VoxPocket` main app and its bundled `VoxPocketKeyboardExtension` is likewise
+  an authorized intra-app extension sandbox boundary for transient voice-keyboard status and
+  explicitly requested text delivery, provided that delivered text is purged upon consumption
+  ack or TTL expiry, secrets (`config.private.json`) never enter the App Group, and no
+  transcript or refined text ever enters logs or telemetry.
 
 ### V. Secrets & External-Vendor Hygiene (NON-NEGOTIABLE)
 - No hardcoded secrets, API keys, or tokens in source. Only the App shell (`VoxPocketApp`)
@@ -153,4 +159,6 @@ adoption, credentials, CI-gate changes, delivery changes, or shared-telemetry ed
 
 **Amendment (2026-11-15)**: Clarify Principle IV for Apple Watch companion integration (`VoxPocketKit` / `VoxPocketWatch`): encrypted paired-device `WCSession` transfers from the Watch app sandbox into the paired iPhone app's `Application Support/VoxPocket/WatchInbox` sandbox are part of the app's companion sandbox boundary; audio, transcripts, and Todo titles remain strictly prohibited from logs and telemetry.
 
-**Version**: 1.5.0 | **Ratified**: 2026-07-15 | **Last Amended**: 2026-11-15
+**Amendment (2026-12-19)**: Clarify Principle IV for the iOS Custom Keyboard Extension (`VoxPocketKeyboardExtension`): the app-owned App Group (`group.com.leepepe.voxpocket`) shared exclusively between `VoxPocket` and `VoxPocketKeyboardExtension` is part of the app's extension sandbox boundary for transient live preview and explicitly keyboard-requested text delivery (purged on ack or TTL expiry); secrets (`config.private.json`) stay strictly in the main app sandbox, and audio/transcripts/refined text remain prohibited from logs and telemetry. Stage `VoxPocketKeyboard/**` ownership in `VoxPocket/tech-context.md`.
+
+**Version**: 1.6.0 | **Ratified**: 2026-07-15 | **Last Amended**: 2026-12-19
