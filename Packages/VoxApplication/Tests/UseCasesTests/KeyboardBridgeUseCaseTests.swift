@@ -56,18 +56,18 @@ final class KeyboardBridgeUseCaseTests: XCTestCase {
         await useCase.flushPendingPersistence()
 
         // 1. Ping refreshes host heartbeat
-        let wrotePing = await store.writeCommand(KeyboardBridgeCommand(kind: .ping, sentAt: fixedNow))
+        let wrotePing = await store.enqueueCommand(KeyboardBridgeCommand(kind: .ping, sentAt: fixedNow))
         XCTAssertTrue(wrotePing)
         await useCase.processIncomingCommandFromStore()
         let afterPingOpt = await store.readSnapshot()
         let afterPing = try XCTUnwrap(afterPingOpt)
         XCTAssertEqual(afterPing.hostHeartbeatAt, fixedNow)
-        let remainingPing = await store.readCommand()
-        XCTAssertNil(remainingPing)
+        let remainingPing = await store.readPendingCommands()
+        XCTAssertTrue(remainingPing.isEmpty)
 
         // 2. StartRecording activates warm audio session and starts an identified .text capture
-        let startCmd = KeyboardBridgeCommand(kind: .startRecording, sentAt: fixedNow)
-        let wroteStart = await store.writeCommand(startCmd)
+        let startCmd = KeyboardBridgeCommand(kind: .startRecording, sentAt: fixedNow.addingTimeInterval(1))
+        let wroteStart = await store.enqueueCommand(startCmd)
         XCTAssertTrue(wroteStart)
         await useCase.processIncomingCommandFromStore()
         XCTAssertEqual(events, ["start"])
@@ -97,7 +97,7 @@ final class KeyboardBridgeUseCaseTests: XCTestCase {
         XCTAssertEqual(refiningSnap?.previewText, "润色中")
 
         // 4. StopRecording forwards to captureActions when recording the authorized capture
-        let wroteStop = await store.writeCommand(KeyboardBridgeCommand(kind: .stopRecording, sentAt: fixedNow))
+        let wroteStop = await store.enqueueCommand(KeyboardBridgeCommand(kind: .stopRecording, sentAt: fixedNow.addingTimeInterval(2)))
         XCTAssertTrue(wroteStop)
         await useCase.processIncomingCommandFromStore()
         XCTAssertEqual(events, ["start", "stop"])
@@ -119,7 +119,7 @@ final class KeyboardBridgeUseCaseTests: XCTestCase {
         XCTAssertEqual(stillReady?.deliveryID, deliveryID)
 
         // 6. AckDelivery clears sensitive text and returns snapshot to .idle
-        let wroteAck = await store.writeCommand(KeyboardBridgeCommand(kind: .ackDelivery(deliveryID: deliveryID), sentAt: fixedNow))
+        let wroteAck = await store.enqueueCommand(KeyboardBridgeCommand(kind: .ackDelivery(deliveryID: deliveryID), sentAt: fixedNow.addingTimeInterval(3)))
         XCTAssertTrue(wroteAck)
         await useCase.processIncomingCommandFromStore()
         let clearedOpt = await store.readSnapshot()
@@ -131,9 +131,9 @@ final class KeyboardBridgeUseCaseTests: XCTestCase {
         XCTAssertNil(clearedSnapshot.deliveryCreatedAt)
 
         // 7. Start another keyboard capture, then CancelRecording cancels and resets snapshot to .idle
-        let secondStart = KeyboardBridgeCommand(kind: .startRecording, sentAt: fixedNow)
+        let secondStart = KeyboardBridgeCommand(kind: .startRecording, sentAt: fixedNow.addingTimeInterval(4))
         await useCase.handleCommand(secondStart)
-        let wroteCancel = await store.writeCommand(KeyboardBridgeCommand(kind: .cancelRecording, sentAt: fixedNow))
+        let wroteCancel = await store.enqueueCommand(KeyboardBridgeCommand(kind: .cancelRecording, sentAt: fixedNow.addingTimeInterval(5)))
         XCTAssertTrue(wroteCancel)
         await useCase.processIncomingCommandFromStore()
         XCTAssertEqual(events, ["start", "stop", "start", "cancel"])
@@ -142,6 +142,65 @@ final class KeyboardBridgeUseCaseTests: XCTestCase {
 
         useCase.stop()
         XCTAssertFalse(warmManager.isWarmActive)
+    }
+
+    func testConsecutiveStartAndStopCommandsInQueueAndConcurrentEnqueueDuringStartAreNeverLost() async throws {
+        let store = KeyboardIPCStore(directoryURL: makeTempDirectory())
+        let signal = InMemoryKeyboardSignal()
+        let warmManager = FakeKeyboardWarmAudioManager()
+        let base = Date(timeIntervalSince1970: 1_760_400_000)
+
+        let state = Mutex<(isRecording: Bool, events: [String])>((false, []))
+        let useCase = DefaultKeyboardBridgeUseCase(
+            store: store,
+            notifications: signal,
+            warmAudioManager: warmManager,
+            captureActions: KeyboardBridgeCaptureActions(
+                startTextCapture: {
+                    let id = UUID()
+                    // Simulate keyboard enqueueing a stopRecording command while host is mid-startRecording
+                    let stopMidFlight = KeyboardBridgeCommand(
+                        kind: .stopRecording,
+                        sentAt: base.addingTimeInterval(0.05)
+                    )
+                    _ = await store.enqueueCommand(stopMidFlight)
+                    state.withLock {
+                        $0.isRecording = true
+                        $0.events.append("start")
+                    }
+                    return id
+                },
+                stopCapture: {
+                    state.withLock {
+                        $0.isRecording = false
+                        $0.events.append("stop")
+                    }
+                },
+                cancelCapture: {
+                    state.withLock {
+                        $0.isRecording = false
+                        $0.events.append("cancel")
+                    }
+                },
+                isRecording: { state.withLock { $0.isRecording } }
+            ),
+            nowProvider: { base }
+        )
+
+        // Enqueue startRecording; while startTextCapture runs, stopRecording arrives in the queue.
+        // Host acknowledging startRecording by ID MUST NOT delete the newly arrived stopRecording.
+        let startCmd = KeyboardBridgeCommand(kind: .startRecording, sentAt: base)
+        let enqueued = await store.enqueueCommand(startCmd)
+        XCTAssertTrue(enqueued)
+
+        await useCase.processIncomingCommandFromStore()
+
+        let finalState = state.withLock { $0 }
+        XCTAssertEqual(finalState.events, ["start", "stop"])
+        XCTAssertFalse(finalState.isRecording)
+        let remaining = await store.readPendingCommands()
+        XCTAssertTrue(remaining.isEmpty)
+        useCase.stop()
     }
 
     func testKeyboardStartDuringActivePrivateInAppCaptureIsRejectedAndNeverDisclosesPrivateText() async throws {

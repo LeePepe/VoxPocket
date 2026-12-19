@@ -34,11 +34,15 @@ public final class DefaultKeyboardBridgeUseCase: KeyboardBridgeUseCase {
     private let heartbeatIntervalSeconds: TimeInterval
     private let audioThrottleIntervalSeconds: TimeInterval
     private let deliveryTTLSeconds: TimeInterval
+    private let previewTTLSeconds: TimeInterval
     private let keyboardPresenceWindowSeconds: TimeInterval
     private let nowProvider: @Sendable () -> Date
 
     private var commandObserverID: UUID?
-    private var lastProcessedCommandID: UUID?
+    private var processedCommandIDs: Set<UUID> = []
+    private var processedCommandOrder: [UUID] = []
+    private var isDrainingCommands: Bool = false
+    private var needsAnotherCommandDrain: Bool = false
     private var activeSessionID = UUID()
     private var activeCaptureMode: CaptureMode = .text
     /// 绑定到本次键盘交付的唯一捕获 ID；与其它任何未授权捕获 ID 均不匹配。
@@ -63,6 +67,7 @@ public final class DefaultKeyboardBridgeUseCase: KeyboardBridgeUseCase {
         heartbeatIntervalSeconds: TimeInterval = 3.0,
         audioThrottleIntervalSeconds: TimeInterval = 0.08,
         deliveryTTLSeconds: TimeInterval = KeyboardBridgeConstants.defaultDeliveryTTL,
+        previewTTLSeconds: TimeInterval = KeyboardBridgeConstants.defaultSensitivePreviewTTL,
         keyboardPresenceWindowSeconds: TimeInterval = 15.0,
         nowProvider: @escaping @Sendable () -> Date = { Date() }
     ) {
@@ -74,6 +79,7 @@ public final class DefaultKeyboardBridgeUseCase: KeyboardBridgeUseCase {
         self.heartbeatIntervalSeconds = max(0.5, heartbeatIntervalSeconds)
         self.audioThrottleIntervalSeconds = max(0.01, audioThrottleIntervalSeconds)
         self.deliveryTTLSeconds = max(0.05, deliveryTTLSeconds)
+        self.previewTTLSeconds = max(0.05, previewTTLSeconds)
         self.keyboardPresenceWindowSeconds = max(1.0, keyboardPresenceWindowSeconds)
         self.nowProvider = nowProvider
         self.latestSnapshot = .idle(sessionID: activeSessionID, hostHeartbeatAt: nil, updatedAt: nowProvider())
@@ -91,9 +97,17 @@ public final class DefaultKeyboardBridgeUseCase: KeyboardBridgeUseCase {
 
     public func start() {
         let now = nowProvider()
-        let ttl = deliveryTTLSeconds
+        let deliveryTTL = deliveryTTLSeconds
+        let previewTTL = previewTTLSeconds
         Task { [store] in
-            _ = await store.purgeExpiredDeliveryIfNeeded(now: now, maxAge: ttl)
+            // 主 App 启动恢复：清除上次进程异常退出残留的活跃阶段敏感预览文本及已过期交付。
+            _ = await store.purgeExpiredSensitiveContentIfNeeded(
+                now: now,
+                deliveryMaxAge: deliveryTTL,
+                previewMaxAge: previewTTL,
+                recoverAbandonedActiveSession: true
+            )
+            _ = await store.purgeExpiredCommandsIfNeeded(now: now, maxAge: deliveryTTL)
         }
         if commandObserverID == nil {
             commandObserverID = notifications.observe(name: KeyboardBridgeConstants.commandNotificationName) { [weak self] in
@@ -149,16 +163,43 @@ public final class DefaultKeyboardBridgeUseCase: KeyboardBridgeUseCase {
     }
 
     public func processIncomingCommandFromStore() async {
-        guard let command = await store.readCommand() else { return }
-        await handleCommand(command)
+        if isDrainingCommands {
+            needsAnotherCommandDrain = true
+            return
+        }
+        isDrainingCommands = true
+        defer { isDrainingCommands = false }
+
+        var shouldContinue = true
+        while shouldContinue {
+            needsAnotherCommandDrain = false
+            let pending = await store.readPendingCommands()
+            for command in pending {
+                await handleCommand(command)
+            }
+            if needsAnotherCommandDrain {
+                shouldContinue = true
+            } else {
+                let remaining = await store.readPendingCommands()
+                shouldContinue = !remaining.isEmpty
+            }
+        }
     }
 
     public func handleCommand(_ command: KeyboardBridgeCommand) async {
-        guard command.id != lastProcessedCommandID else { return }
-        lastProcessedCommandID = command.id
-        await store.clearCommand()
+        if processedCommandIDs.contains(command.id) {
+            await store.acknowledgeCommand(id: command.id)
+            return
+        }
+        recordProcessedCommandID(command.id)
         lastKeyboardActivityAt = nowProvider()
 
+        await executeCommand(command)
+        // 在函数返回前按该指令 ID 精确确认删除，保证队列中后续新入队的指令完全不受影响。
+        await store.acknowledgeCommand(id: command.id)
+    }
+
+    private func executeCommand(_ command: KeyboardBridgeCommand) async {
         switch command.kind {
         case .ping:
             await publishHeartbeatNow()
@@ -454,15 +495,29 @@ public final class DefaultKeyboardBridgeUseCase: KeyboardBridgeUseCase {
     }
 
     private func nextHeartbeatSnapshot(now: Date) -> KeyboardBridgeSnapshot {
-        if latestSnapshot.isDeliveryExpired(now: now, maxAge: deliveryTTLSeconds) {
+        if latestSnapshot.hasExpiredSensitiveContent(
+            now: now,
+            deliveryMaxAge: deliveryTTLSeconds,
+            previewMaxAge: previewTTLSeconds
+        ) {
             pendingDeliveryID = nil
             deliveryExpiryTask?.cancel()
             deliveryExpiryTask = nil
             return latestSnapshot
-                .clearingDelivery(preservingHeartbeat: true, now: now)
+                .clearingSensitiveContent(preservingHeartbeat: true, now: now)
                 .withHostHeartbeat(now, updatedAt: now)
         }
         return latestSnapshot.withHostHeartbeat(now, updatedAt: now)
+    }
+
+    private func recordProcessedCommandID(_ id: UUID) {
+        processedCommandIDs.insert(id)
+        processedCommandOrder.append(id)
+        let maxTracked = 128
+        if processedCommandOrder.count > maxTracked {
+            let evicted = processedCommandOrder.removeFirst()
+            processedCommandIDs.remove(evicted)
+        }
     }
 
     private func schedulePublishHeartbeat() {

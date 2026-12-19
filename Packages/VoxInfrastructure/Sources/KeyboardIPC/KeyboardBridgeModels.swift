@@ -108,6 +108,13 @@ public struct KeyboardBridgeSnapshot: Codable, Equatable, Hashable, Sendable {
         return age >= -5.0 && age <= maxAge
     }
 
+    /// 判断快照中是否包含任意敏感用户文本（`previewText` 或 `finalText`）。
+    public var hasSensitiveText: Bool {
+        let hasPreview = !(previewText?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+        let hasFinal = !(finalText?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+        return hasPreview || hasFinal
+    }
+
     /// 判断当前 `readyToInsert` 交付是否已超过 TTL（基于不可续期的 `deliveryCreatedAt`）。
     public func isDeliveryExpired(
         now: Date = Date(),
@@ -116,6 +123,19 @@ public struct KeyboardBridgeSnapshot: Codable, Equatable, Hashable, Sendable {
         guard phase == .readyToInsert else { return false }
         let origin = deliveryCreatedAt ?? updatedAt
         return now.timeIntervalSince(origin) > maxAge
+    }
+
+    /// 判断快照中的任意敏感文本是否已过期或属于宿主异常退出遗留（覆盖 `readyToInsert`、`listening`、`transcribing`、`refining` 及任意携带敏感文本的阶段）。
+    public func hasExpiredSensitiveContent(
+        now: Date = Date(),
+        deliveryMaxAge: TimeInterval = KeyboardBridgeConstants.defaultDeliveryTTL,
+        previewMaxAge: TimeInterval = KeyboardBridgeConstants.defaultSensitivePreviewTTL
+    ) -> Bool {
+        guard hasSensitiveText else { return false }
+        if phase == .readyToInsert {
+            return isDeliveryExpired(now: now, maxAge: deliveryMaxAge)
+        }
+        return now.timeIntervalSince(updatedAt) > previewMaxAge
     }
 
     /// 判断是否存在可消费、未过期的最终文本交付。
@@ -152,8 +172,8 @@ public struct KeyboardBridgeSnapshot: Codable, Equatable, Hashable, Sendable {
         )
     }
 
-    /// 不可变更新副本：确认交付消费或过期后清理敏感正文并回到 idle。
-    public func clearingDelivery(
+    /// 不可变更新副本：清理快照中所有敏感正文并回到 idle（适用于交付确认、TTL 过期或宿主崩溃恢复）。
+    public func clearingSensitiveContent(
         preservingHeartbeat: Bool = true,
         now: Date = Date()
     ) -> KeyboardBridgeSnapshot {
@@ -170,6 +190,14 @@ public struct KeyboardBridgeSnapshot: Codable, Equatable, Hashable, Sendable {
             hostHeartbeatAt: preservingHeartbeat ? hostHeartbeatAt : nil,
             updatedAt: now
         )
+    }
+
+    /// 不可变更新副本：确认交付消费或过期后清理敏感正文并回到 idle。
+    public func clearingDelivery(
+        preservingHeartbeat: Bool = true,
+        now: Date = Date()
+    ) -> KeyboardBridgeSnapshot {
+        clearingSensitiveContent(preservingHeartbeat: preservingHeartbeat, now: now)
     }
 }
 

@@ -51,24 +51,34 @@ final class KeyboardIPCTests: XCTestCase {
         XCTAssertEqual(loaded.updatedAt, now)
     }
 
-    func testCommandRoundTripAndClear() async throws {
+    func testQueuedCommandsPreserveConsecutiveWritesAndAcknowledgeByIDOnly() async throws {
         let store = KeyboardIPCStore(directoryURL: tempDirectory)
-        let deliveryID = UUID()
-        let command = KeyboardBridgeCommand(
-            kind: .ackDelivery(deliveryID: deliveryID),
-            sentAt: Date(timeIntervalSince1970: 1_760_000_010)
-        )
+        let base = Date(timeIntervalSince1970: 1_760_000_010)
+        let startCmd = KeyboardBridgeCommand(kind: .startRecording, sentAt: base)
+        let stopCmd = KeyboardBridgeCommand(kind: .stopRecording, sentAt: base.addingTimeInterval(0.05))
+        let cancelCmd = KeyboardBridgeCommand(kind: .cancelRecording, sentAt: base.addingTimeInterval(0.10))
 
-        let wrote = await store.writeCommand(command)
-        XCTAssertTrue(wrote)
-        let loadedOpt = await store.readCommand()
-        let loaded = try XCTUnwrap(loadedOpt)
-        XCTAssertEqual(loaded.id, command.id)
-        XCTAssertEqual(loaded.kind, .ackDelivery(deliveryID: deliveryID))
+        let w1 = await store.enqueueCommand(startCmd)
+        let w2 = await store.enqueueCommand(stopCmd)
+        let w3 = await store.enqueueCommand(cancelCmd)
+        XCTAssertTrue(w1 && w2 && w3)
 
-        await store.clearCommand()
-        let cleared = await store.readCommand()
-        XCTAssertNil(cleared)
+        let pending = await store.readPendingCommands()
+        XCTAssertEqual(pending.map(\.id), [startCmd.id, stopCmd.id, cancelCmd.id])
+        XCTAssertEqual(pending.map(\.kind), [.startRecording, .stopRecording, .cancelRecording])
+
+        // Acknowledging startCmd must NOT delete unread stopCmd / cancelCmd
+        let ackedFirst = await store.acknowledgeCommand(id: startCmd.id)
+        XCTAssertTrue(ackedFirst)
+        let remainingAfterFirst = await store.readPendingCommands()
+        XCTAssertEqual(remainingAfterFirst.map(\.id), [stopCmd.id, cancelCmd.id])
+
+        // Acknowledging remaining commands drains queue cleanly
+        let ackedSecond = await store.acknowledgeCommand(id: stopCmd.id)
+        let ackedThird = await store.acknowledgeCommand(id: cancelCmd.id)
+        XCTAssertTrue(ackedSecond && ackedThird)
+        let drained = await store.readPendingCommands()
+        XCTAssertTrue(drained.isEmpty)
     }
 
     func testCorruptedOrUnsupportedSchemaSnapshotFailsSafeToNil() async throws {
@@ -186,9 +196,15 @@ final class KeyboardIPCTests: XCTestCase {
         let wroteHeartbeat = await store.writeSnapshot(snapshot.withHostHeartbeat(heartbeatAt))
         XCTAssertTrue(wroteHeartbeat)
 
-        let purgedBeforeExpiry = await store.purgeExpiredDeliveryIfNeeded(now: createdAt.addingTimeInterval(110), maxAge: 120)
+        let purgedBeforeExpiry = await store.purgeExpiredSensitiveContentIfNeeded(
+            now: createdAt.addingTimeInterval(110),
+            deliveryMaxAge: 120
+        )
         XCTAssertFalse(purgedBeforeExpiry)
-        let purgedAfterExpiry = await store.purgeExpiredDeliveryIfNeeded(now: createdAt.addingTimeInterval(125), maxAge: 120)
+        let purgedAfterExpiry = await store.purgeExpiredSensitiveContentIfNeeded(
+            now: createdAt.addingTimeInterval(125),
+            deliveryMaxAge: 120
+        )
         XCTAssertTrue(purgedAfterExpiry)
 
         let cleanedOpt = await store.readSnapshot()
@@ -198,7 +214,58 @@ final class KeyboardIPCTests: XCTestCase {
         XCTAssertNil(cleaned.previewText)
         XCTAssertNil(cleaned.deliveryID)
         XCTAssertNil(cleaned.deliveryCreatedAt)
-        XCTAssertEqual(cleaned.hostHeartbeatAt, heartbeatAt)
+    }
+
+    func testPurgeExpiresAndRecoversSensitivePreviewTextAcrossAllActivePhases() async throws {
+        let store = KeyboardIPCStore(directoryURL: tempDirectory)
+        let startedAt = Date(timeIntervalSince1970: 1_760_000_400)
+
+        for phase: KeyboardBridgePhase in [.listening, .transcribing, .refining] {
+            let activeSnapshot = KeyboardBridgeSnapshot(
+                phase: phase,
+                audioBars: [0.3, 0.5, 0.8, 0.5, 0.3],
+                previewText: "未完成的敏感实时转写",
+                hostHeartbeatAt: startedAt,
+                updatedAt: startedAt
+            )
+            let wrote = await store.writeSnapshot(activeSnapshot)
+            XCTAssertTrue(wrote)
+
+            // Still within previewMaxAge: not expired yet
+            let purgedEarly = await store.purgeExpiredSensitiveContentIfNeeded(
+                now: startedAt.addingTimeInterval(30),
+                previewMaxAge: 60
+            )
+            XCTAssertFalse(purgedEarly)
+
+            // Host died and previewMaxAge elapsed: keyboard purge cleans previewText and resets to idle
+            let purgedLate = await store.purgeExpiredSensitiveContentIfNeeded(
+                now: startedAt.addingTimeInterval(65),
+                previewMaxAge: 60
+            )
+            XCTAssertTrue(purgedLate)
+
+            let afterExpiryOpt = await store.readSnapshot()
+            let afterExpiry = try XCTUnwrap(afterExpiryOpt)
+            XCTAssertEqual(afterExpiry.phase, .idle)
+            XCTAssertNil(afterExpiry.previewText)
+            XCTAssertNil(afterExpiry.finalText)
+
+            // Startup recovery clears abandoned active phase immediately even before TTL expiry
+            let wroteAgain = await store.writeSnapshot(activeSnapshot)
+            XCTAssertTrue(wroteAgain)
+            let recovered = await store.purgeExpiredSensitiveContentIfNeeded(
+                now: startedAt.addingTimeInterval(5),
+                previewMaxAge: 60,
+                recoverAbandonedActiveSession: true
+            )
+            XCTAssertTrue(recovered)
+            let afterRecoveryOpt = await store.readSnapshot()
+            let afterRecovery = try XCTUnwrap(afterRecoveryOpt)
+            XCTAssertEqual(afterRecovery.phase, .idle)
+            XCTAssertNil(afterRecovery.previewText)
+            XCTAssertNil(afterRecovery.hostHeartbeatAt)
+        }
     }
 
     func testAudioBarsFromLevelProducesSymmetricNormalizedFiveBars() {

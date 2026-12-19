@@ -157,7 +157,7 @@ final class VoxKeyboardBridgeViewModel: ObservableObject {
 
     func refreshFromStoreAndConsumeIfNeeded() async {
         guard hasFullAccess else { return }
-        _ = await store.purgeExpiredDeliveryIfNeeded()
+        _ = await store.purgeExpiredSensitiveContentIfNeeded()
         guard !Task.isCancelled, let latest = await store.readSnapshot() else { return }
         snapshot = latest
         if latest.phase != .error {
@@ -270,7 +270,7 @@ final class VoxKeyboardBridgeViewModel: ObservableObject {
         let store = self.store
         let notifications = self.notifications
         Task {
-            if await store.writeCommand(command) {
+            if await store.enqueueCommand(command) {
                 notifications.post(name: KeyboardBridgeConstants.commandNotificationName)
             }
         }
