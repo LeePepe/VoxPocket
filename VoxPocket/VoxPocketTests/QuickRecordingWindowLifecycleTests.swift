@@ -66,6 +66,22 @@ struct QuickRecordingWindowLifecycleTests {
 
         #expect(firstViewModel as AnyObject !== secondViewModel as AnyObject)
     }
+
+    @MainActor
+    @Test func quickRecordingPanelUsesStatusBarLevelAndTopAlignment() {
+        let windowManager = WindowManager.shared
+        windowManager.closeWindow(.quickRecording)
+        defer { windowManager.closeWindow(.quickRecording) }
+
+        windowManager.showWindow(.quickRecording)
+        let panel = requireNotNil(NSApp.windows.compactMap { $0 as? QuickRecordingPanel }.first { $0.isVisible })
+        #expect(panel.isFloatingPanel)
+        #expect(panel.level.rawValue >= NSWindow.Level.statusBar.rawValue)
+        if panel.placement.isAttached,
+           let screen = NSScreen.screens.first(where: { $0.frame.contains(panel.placement.panelFrame) }) {
+            #expect(abs(panel.frame.maxY - screen.frame.maxY) < 1)
+        }
+    }
 }
 
 @MainActor

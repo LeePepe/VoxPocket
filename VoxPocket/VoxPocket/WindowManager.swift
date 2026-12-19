@@ -266,8 +266,10 @@ public final class WindowManager: ObservableObject {
             defer: false
         )
 
-        panel.level = .statusBar
         panel.isFloatingPanel = true
+        // 必须在 isFloatingPanel 之后设置 level：NSPanel.isFloatingPanel = true 会把 level 重置为 .floating (3)，
+        // 导致 AppKit 将贴顶刘海浮窗推到菜单栏下方。
+        panel.level = .statusBar
         panel.hidesOnDeactivate = false
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         panel.isOpaque = false
