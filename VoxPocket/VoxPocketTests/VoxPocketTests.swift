@@ -106,6 +106,7 @@ struct VoxPocketTests {
 
         #if os(iOS)
         #expect(StartRecordingIntent.openAppWhenRun == false)
+        #expect(DictateToClipboardIntent.openAppWhenRun == false)
 
         intentNotificationCenter.post(
             name: Notification.Name("vox.liveActivity.toggleCapture"),
@@ -121,11 +122,35 @@ struct VoxPocketTests {
             name: Notification.Name("vox.liveActivity.finishCapture"),
             object: nil
         )
+        for _ in 0..<200 where container.workspaceViewModel.isRecordingActive || container.workspaceViewModel.isProcessingCapture {
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(container.workspaceViewModel.isRecordingActive == false)
+        #expect(container.workspaceViewModel.captureState == .idle)
+
+        // 灵动岛一键取消录音通知路径
+        await container.toggleQuickCaptureFromIntent(forcedMode: .text)
+        #expect(container.workspaceViewModel.isRecordingActive == true)
+        intentNotificationCenter.post(
+            name: Notification.Name("vox.liveActivity.cancelCapture"),
+            object: nil
+        )
         for _ in 0..<200 where container.workspaceViewModel.isRecordingActive {
-            await Task.yield()
+            try? await Task.sleep(for: .milliseconds(5))
         }
         #expect(container.workspaceViewModel.isRecordingActive == false)
         #endif
+
+        // 无论全局偏好设置为 .todo，forcedMode: .text（DictateToClipboardIntent 路径）强制以剪贴板模式录音且不覆盖全局偏好
+        await store.setValue(CaptureMode.todo, for: .iosQuickCaptureDestination)
+        await container.toggleQuickCaptureFromIntent(forcedMode: .text)
+        #expect(container.workspaceViewModel.isRecordingActive == true)
+        #expect(container.workspaceViewModel.captureState == .recording(mode: .text))
+        await container.toggleQuickCaptureFromIntent(forcedMode: .text)
+        #expect(container.workspaceViewModel.isRecordingActive == false)
+        let persistedAfterClipboardShortcut: CaptureMode? = await store.getValue(for: .iosQuickCaptureDestination)
+        #expect(persistedAfterClipboardShortcut == .todo)
+        #expect(VoxPocketShortcuts.appShortcuts.count == 2)
 
         // Verify handleTodoIslandAction routes specific subtask IDs and aiDoIt dispatch in ServiceContainer
         await container.workspaceViewModel.seedDemoDataIfEmptyForPreview()
