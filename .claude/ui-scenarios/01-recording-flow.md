@@ -24,7 +24,7 @@
 3. **Recording state check** (observation only — no actual recording in CI):
    - Verify `vox.editor.undo` present (toolbar)
    - Verify `vox.editor.redo` present (toolbar)
-   - Verify `vox.editor.refine.toggle` present (toolbar)
+   - Verify `vox.editor.raw` present (toolbar)
    - Take screenshot
    - Evaluate: "Toolbar buttons are visible and appropriately sized. Layout feels balanced."
 

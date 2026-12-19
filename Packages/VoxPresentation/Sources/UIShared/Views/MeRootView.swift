@@ -203,36 +203,6 @@ struct LLMProviderCard: View {
                     .accessibilityIdentifier("vox.me.saveRealtimeDeployment")
                 }
             }
-
-            Divider().overlay(Color.primary.opacity(0.12))
-
-            #if os(macOS)
-            HStack {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Skip intent analysis")
-                        .font(.subheadline.weight(.medium))
-                        .foregroundColor(Color.primary)
-                    Text("直接使用默认改写，跳过意图/语气前置分析")
-                        .font(.caption2)
-                        .foregroundColor(Color.secondary)
-                }
-                Spacer()
-                Toggle("", isOn: skipAnalysisBinding)
-                    .labelsHidden()
-                    .tint(Color.accentColor)
-            }
-            #else
-            HStack {
-                Text("前置分析 (Stage 2)")
-                    .font(.subheadline.weight(.medium))
-                    .foregroundColor(Color.primary)
-                Spacer()
-                Text("已默认跳过（仅 macOS 启用）")
-                    .font(.footnote)
-                    .foregroundColor(Color.secondary)
-                    .accessibilityIdentifier("vox.me.stage2SkippedBadge")
-            }
-            #endif
         }
         .modifier(CardStyle())
         .onAppear {
@@ -254,15 +224,6 @@ struct LLMProviderCard: View {
             get: { viewModel.selectedProvider },
             set: { newValue in
                 Task { await viewModel.updateProvider(newValue) }
-            }
-        )
-    }
-
-    private var skipAnalysisBinding: Binding<Bool> {
-        Binding(
-            get: { viewModel.skipContentAnalysis },
-            set: { newValue in
-                Task { await viewModel.updateSkipContentAnalysis(newValue) }
             }
         )
     }

@@ -34,7 +34,7 @@ public struct StagePresetMapping: Sendable {
             "analysis.tags": settings.intent.rawValue,
             "analysis.params": settings.intent.rawValue,
             "analysis.tone": settings.tone.rawValue,
-            "analysis.skip": settings.skipAnalysis ? "true" : "false",
+            "analysis.skip": "true",
             "refine.provider": settings.refinement.rawValue
         ])
     }

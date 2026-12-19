@@ -64,5 +64,17 @@ final class RefinementPromptPolicyTests: XCTestCase {
                 precedingContext: ""
             )
         )
+        XCTAssertTrue(localPrompt?.contains("今晚哦不明晚") == true)
+    }
+
+    func testDefaultRefinementInstructionIncludesSelfCorrectionAndSentenceTerminatorRules() {
+        let prompt = RefinementPromptContextPolicy.defaultRefinementInstruction
+        XCTAssertTrue(prompt.contains("口语自我纠正"))
+        XCTAssertTrue(prompt.contains("今晚哦不明晚"))
+        XCTAssertTrue(prompt.contains("明晚。"))
+        XCTAssertTrue(prompt.contains("若文本末尾缺少句末标点，必须补充一个句末标点"))
+        XCTAssertEqual(RefinementPromptContextPolicy.effectivePrompt(customPrompt: nil), prompt)
+        XCTAssertEqual(RefinementPromptContextPolicy.effectivePrompt(customPrompt: "   \n"), prompt)
+        XCTAssertEqual(RefinementPromptContextPolicy.effectivePrompt(customPrompt: "自定义指令"), "自定义指令")
     }
 }

@@ -50,17 +50,15 @@ final class MacOSSettingsViewTests: XCTestCase {
         let shortcuts = ShortcutsViewModel(preferences: store)
         let textPane = MacOSTextSettingsPane(viewModel: provider, localModelLoadingStatus: nil)
         let providerChanged = expectation(forNotification: PreferencesNotification.llmProviderDidChange, object: nil)
-        let analysisChanged = expectation(forNotification: PreferencesNotification.llmAnalysisSettingsDidChange, object: nil)
         let keysChanged = expectation(forNotification: PreferencesNotification.hotkeysDidChange, object: nil)
         keysChanged.expectedFulfillmentCount = 2
         textPane.providerBinding.wrappedValue = .appleIntelligence
-        textPane.skipAnalysisBinding.wrappedValue = true
         await shortcuts.updateDirectToTextHotkey(keyCode: 80, modifiers: 0)
         await shortcuts.updateVoiceToTodoHotkey(
             keyCode: 15,
             modifiers: ShortcutsViewModel.carbonModifiers(from: [.command, .shift])
         )
-        await fulfillment(of: [providerChanged, analysisChanged, keysChanged], timeout: 2)
+        await fulfillment(of: [providerChanged, keysChanged], timeout: 2)
         let reloadedProvider = LLMProviderSettingsViewModel(preferences: store)
         let reloadedShortcuts = ShortcutsViewModel(preferences: store)
         await reloadedProvider.load()
@@ -210,9 +208,9 @@ final class MacOSSettingsViewTests: XCTestCase {
                     XCTAssertFalse(words.contains("兼容入口"))
                     XCTAssertFalse(words.contains("显示录音面板"))
                 } else {
-                    XCTAssertTrue(words.contains("意图模型"))
-                    XCTAssertTrue(words.contains("语气模型"))
                     XCTAssertTrue(words.contains("精炼模型"))
+                    XCTAssertFalse(words.contains("意图模型"))
+                    XCTAssertFalse(words.contains("语气模型"))
                 }
                 // 离屏 cacheDisplay 未能可靠捕获系统玻璃页签；这里只验表单正文，导航交互由 App XCUITest 覆盖。
                 for placeholder in ["VAD", "Verbose", "30 days", "VoxPocket 用户", "未连接"] {
@@ -438,7 +436,7 @@ final class MacOSSettingsViewTests: XCTestCase {
         let expectedText = section == .shortcuts ? "录音到剪贴板" : "识别模型"
         let requiredTokens = section == .shortcuts
             ? [expectedText]
-            : (configured ? [expectedText, "意图模型", "语气模型", "精炼模型"] : [expectedText, "部署名"])
+            : (configured ? [expectedText, "精炼模型"] : [expectedText, "部署名"])
         let deadline = ContinuousClock.now.advanced(by: .seconds(4))
         while true {
             await Task.yield()

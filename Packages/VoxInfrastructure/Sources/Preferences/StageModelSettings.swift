@@ -69,7 +69,7 @@ public struct StageModelSettings: Equatable, Sendable {
                 tone: TextModelSelection = .appleIntelligence,
                 refinement: TextModelSelection = .azureFoundry,
                 refinementEnabled: Bool = true,
-                skipAnalysis: Bool = false, realtimeDeployment: String = "",
+                skipAnalysis: Bool = true, realtimeDeployment: String = "",
                 realtimeStreamModel: RealtimeStreamModelKind? = nil,
                 hasExplicitRealtimeStreamModel: Bool = false,
                 gptRealtimeDeployment: String = "", maiRealtimeDeployment: String = "") {
@@ -96,7 +96,6 @@ public struct StageModelSettings: Equatable, Sendable {
         let tone: String? = await store.getValue(for: .toneModel)
         let refinement: String? = await store.getValue(for: .llmProvider)
         let refinementEnabled: Bool? = await store.getValue(for: .refinementEnabled)
-        let skip: Bool? = await store.getValue(for: .llmSkipContentAnalysis)
         let deployment: String? = await store.getValue(for: .realtimeDeployment)
         let gptDeployment: String? = await store.getValue(for: .gptRealtimeDeployment)
         let maiDeployment: String? = await store.getValue(for: .maiRealtimeDeployment)
@@ -111,7 +110,7 @@ public struct StageModelSettings: Equatable, Sendable {
                     tone: tone.flatMap(TextModelSelection.init(rawValue:)) ?? .appleIntelligence,
                     refinement: refinement.flatMap(TextModelSelection.init(rawValue:)) ?? .azureFoundry,
                     refinementEnabled: refinementEnabled ?? true,
-                    skipAnalysis: skip ?? false,
+                    skipAnalysis: true,
                     realtimeDeployment: sanitizedDeployment(deployment ?? ""),
                     realtimeStreamModel: streamModel,
                     gptRealtimeDeployment: gpt,

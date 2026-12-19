@@ -123,14 +123,15 @@ struct RealtimeTranscriberConfigurationTests {
         #expect(availability.textModelName == "默认文本模型")
     }
 
-    @MainActor @Test func analysisRoutingUsesIndependentIntentAndToneSelections() {
-        let settings = StageModelSettings(intent: .azureFoundry, tone: .appleIntelligence, refinement: .azureFoundry)
+    @MainActor @Test func analysisRoutingSkipsPreRefinementAnalysis() {
+        let settings = StageModelSettings(intent: .azureFoundry, tone: .appleIntelligence, refinement: .azureFoundry, skipAnalysis: false)
         let preset = StagePresetMapping.preset(settings: settings, batchConfigured: true,
             realtimeConfigured: true, azureTextConfigured: true)
         let pipeline = preset.exportedPipeline()
-        #expect(pipeline.analysis["intent"] == "azureFoundry")
-        #expect(pipeline.analysis["entities"] == "azureFoundry")
-        #expect(pipeline.analysis["tone"] == "appleIntelligence")
+        #expect(pipeline.analysis["intent"] == "skipped")
+        #expect(pipeline.analysis["entities"] == "skipped")
+        #expect(pipeline.analysis["tone"] == "skipped")
+        #expect(pipeline.refine == "azureFoundry")
     }
 
     @MainActor @Test func defaultStreamModelPrefersMAIOverGPTWhenBothConfigured() {

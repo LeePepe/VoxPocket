@@ -217,7 +217,7 @@ UITestingBridge.start()  // 暴露 /ax-tree 和 /health
    | `vox.transcript.live` | AXStaticText | ✅ |
    | `vox.editor.undo` | AXButton | ✅ （iPhone + iPad/Mac） |
    | `vox.editor.redo` | AXButton | ✅ （iPhone + iPad/Mac） |
-   | `vox.editor.refine.toggle` | AXButton | ✅ （iPhone + iPad/Mac） |
+   | `vox.editor.raw` | AXButton | ✅ （iPhone + iPad/Mac） |
 
 ### 低优先级
 

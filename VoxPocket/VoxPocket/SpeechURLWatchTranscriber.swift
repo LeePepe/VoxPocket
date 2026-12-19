@@ -3,6 +3,7 @@ import Foundation
 @preconcurrency import Speech
 import Synchronization
 import UIKit
+import UseCases
 import VoxPocketKit
 import VoxKitBridge
 import VoxRefine
@@ -19,7 +20,13 @@ nonisolated struct SpeechURLWatchTranscriber: WatchAudioTranscribing {
         guard autoRefinementGate.isEnabled, refinement.isConfigured else { return WatchTranscribedCapture(rawTranscript: raw) }
         let once = WatchRecognitionOnce<String>()
         let refineTask = Task {
-            do { once.finish(.success(try await refinement.refine(RefinementRequest(text: raw)).refinedText)) }
+            do {
+                let request = RefinementRequest(
+                    text: raw,
+                    customPrompt: RefinementPromptContextPolicy.defaultRefinementInstruction
+                )
+                once.finish(.success(try await refinement.refine(request).refinedText))
+            }
             catch { once.finish(.failure(WatchCaptureError.captureFailed)) }
         }
         let timeout = Task {

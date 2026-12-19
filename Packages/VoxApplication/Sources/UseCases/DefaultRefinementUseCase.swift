@@ -54,7 +54,8 @@ extension DefaultRefinementUseCase: RefinementUseCase {
         stateSubject.send(.refining(progress: "处理中..."))
 
         do {
-            let request = RefinementRequest(text: text, customPrompt: customPrompt)
+            let prompt = RefinementPromptContextPolicy.effectivePrompt(customPrompt: customPrompt)
+            let request = RefinementRequest(text: text, customPrompt: prompt)
             let response = try await runner.refine(request)
             try editingUseCase.replaceAll(with: response.refinedText)
             stateSubject.send(.completed)
@@ -80,7 +81,8 @@ extension DefaultRefinementUseCase: RefinementUseCase {
         stateSubject.send(.refining(progress: "处理中..."))
 
         do {
-            let request = RefinementRequest(text: selectedText, customPrompt: customPrompt)
+            let prompt = RefinementPromptContextPolicy.effectivePrompt(customPrompt: customPrompt)
+            let request = RefinementRequest(text: selectedText, customPrompt: prompt)
             let response = try await runner.refine(request)
             let textRange = CoreModels.TextRange(location: range.location, length: range.length)
             try editingUseCase.applyEdit(range: textRange, newText: response.refinedText)
@@ -106,7 +108,7 @@ extension DefaultRefinementUseCase: RefinementUseCase {
 
         let request = RefinementRequest(
             text: text,
-            customPrompt: customPrompt,
+            customPrompt: RefinementPromptContextPolicy.effectivePrompt(customPrompt: customPrompt),
             transcriptionMetadata: transcriptionMetadata
         )
         nonisolated(unsafe) let stateSubject = self.stateSubject
@@ -165,7 +167,10 @@ extension DefaultRefinementUseCase: RefinementUseCase {
             return AsyncThrowingStream { $0.finish() }
         }
 
-        let request = RefinementRequest(text: text, customPrompt: customPrompt)
+        let request = RefinementRequest(
+            text: text,
+            customPrompt: RefinementPromptContextPolicy.effectivePrompt(customPrompt: customPrompt)
+        )
         nonisolated(unsafe) let stateSubject = self.stateSubject
         let runner = self.runner
         let telemetry = self.telemetry
@@ -236,7 +241,7 @@ extension DefaultRefinementUseCase: RefinementUseCase {
             let metadata = TranscriptionMetadata(from: result)
             let request = RefinementRequest(
                 text: result.text,
-                customPrompt: customPrompt,
+                customPrompt: RefinementPromptContextPolicy.effectivePrompt(customPrompt: customPrompt),
                 transcriptionMetadata: metadata
             )
 

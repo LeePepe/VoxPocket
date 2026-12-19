@@ -27,7 +27,7 @@ TRACKED = (
 )
 APP_GOLDENS = (
     (ROOT / "scripts/tests/golden/golden_b_macos.json", 192,
-     "edf27b458c5bc410565c200d4bd4b2a91af4d65c04caf1039e84a51a28564b16"),
+     "86ad3d607d4864de4fcc4be0d20d2430517864820ed296a671d59e849952c178"),
     (ROOT / "scripts/tests/golden/golden_b_ios.json", 232,
      "5c9e99ff2563dfcef98b048b86f115bbb4159f3762196764d9c94d38edcea2c4"),
 )

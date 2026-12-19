@@ -130,30 +130,31 @@ final class WorkflowPresetMappingTests: XCTestCase {
         for speech in speechSelections {
             for intent in textSelections {
                 for tone in textSelections {
-                    let settings = StageModelSettings(speech: speech, intent: intent, tone: tone,
-                        refinement: .azureFoundry, skipAnalysis: true)
-                    for batchConfigured in [false, true] {
-                        for realtimeConfigured in [false, true] {
-                            let pipeline = StagePresetMapping.exportedPipeline(settings: settings,
-                                batchConfigured: batchConfigured, realtimeConfigured: realtimeConfigured,
-                                azureTextConfigured: true)
-                            let expectedSpeech: [String]
-                            if speech == .appleSpeech || !batchConfigured {
-                                expectedSpeech = ["capture.microphone", "speech.apple"]
-                            } else if speech == .realtime && realtimeConfigured {
-                                expectedSpeech = ["capture.microphone", "speech.apple", "speech.azure.realtime", "speech.azure.batch"]
-                            } else {
-                                expectedSpeech = ["capture.microphone", "speech.apple", "speech.azure.batch"]
+                    for skip in [false, true] {
+                        let settings = StageModelSettings(speech: speech, intent: intent, tone: tone,
+                            refinement: .azureFoundry, skipAnalysis: skip)
+                        for batchConfigured in [false, true] {
+                            for realtimeConfigured in [false, true] {
+                                let pipeline = StagePresetMapping.exportedPipeline(settings: settings,
+                                    batchConfigured: batchConfigured, realtimeConfigured: realtimeConfigured,
+                                    azureTextConfigured: true)
+                                let expectedSpeech: [String]
+                                if speech == .appleSpeech || !batchConfigured {
+                                    expectedSpeech = ["capture.microphone", "speech.apple"]
+                                } else if speech == .realtime && realtimeConfigured {
+                                    expectedSpeech = ["capture.microphone", "speech.apple", "speech.azure.realtime", "speech.azure.batch"]
+                                } else {
+                                    expectedSpeech = ["capture.microphone", "speech.apple", "speech.azure.batch"]
+                                }
+                                XCTAssertEqual(pipeline.speech, expectedSpeech)
+                                XCTAssertEqual(pipeline.analysis["intent"], "skipped")
+                                XCTAssertEqual(pipeline.analysis["entities"], "skipped")
+                                XCTAssertEqual(pipeline.analysis["tags"], "skipped")
+                                XCTAssertEqual(pipeline.analysis["params"], "skipped")
+                                XCTAssertEqual(pipeline.analysis["tone"], "skipped")
+                                XCTAssertEqual(pipeline.analysis["skip"], nil)
+                                XCTAssertEqual(pipeline.refine, "azureFoundry")
                             }
-                            XCTAssertEqual(pipeline.speech, expectedSpeech)
-                            let expectedAnalysis = settings.skipAnalysis ? "skipped" : intent.rawValue
-                            XCTAssertEqual(pipeline.analysis["intent"], expectedAnalysis)
-                            XCTAssertEqual(pipeline.analysis["entities"], expectedAnalysis)
-                            XCTAssertEqual(pipeline.analysis["tags"], expectedAnalysis)
-                            XCTAssertEqual(pipeline.analysis["params"], expectedAnalysis)
-                            XCTAssertEqual(pipeline.analysis["tone"], settings.skipAnalysis ? "skipped" : tone.rawValue)
-                            XCTAssertEqual(pipeline.analysis["skip"], nil)
-                            XCTAssertEqual(pipeline.refine, "azureFoundry")
                         }
                     }
                 }
