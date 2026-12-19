@@ -10,6 +10,15 @@ public protocol KeyboardNotificationSignaling: Sendable {
     func removeObserver(id: UUID)
 }
 
+/// 空操作通知信号实现，用于 XCTest / UI Test Host 隔离真实 Darwin Notification。
+public struct NoopKeyboardNotificationSignal: KeyboardNotificationSignaling, Sendable {
+    public init() {}
+    public func post(name: String) {}
+    @discardableResult
+    public func observe(name: String, handler: @escaping @Sendable () -> Void) -> UUID { UUID() }
+    public func removeObserver(id: UUID) {}
+}
+
 /// 基于 `CFNotificationCenterGetDarwinNotifyCenter()` 的轻量跨进程通知桥接。
 ///
 /// 并发安全：所有回调表均由 `Mutex<State>` 守护，C 回调仅拷贝闭包副本并在锁外派发。

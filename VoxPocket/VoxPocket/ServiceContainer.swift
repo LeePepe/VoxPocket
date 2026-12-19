@@ -49,6 +49,7 @@ public final class ServiceContainer: ObservableObject {
     internal let preferencesStore: any PreferencesStore
     private let logger: Logger
     private let sdk: SDKHostConfiguration
+    private let isTestEnvironment: Bool
     private let persistenceStartup = AppPersistenceStartup()
     private var iosPresetPreferenceBinding: IOSPresetPreferenceBinding?
 #if os(iOS)
@@ -233,6 +234,11 @@ public final class ServiceContainer: ObservableObject {
         let isUITestHost = environment[Self.uiTestHostEnvironmentKey] == "1"
             || processArguments.contains("--vox-ui-test-host")
             || environment["VOX_DEMO_SEED"] == "1"
+        let hostKind = Self.classifyBlobTelemetryHost(
+            environment: processEnvironment ?? ProcessInfo.processInfo.environment,
+            arguments: processArguments
+        )
+        self.isTestEnvironment = isUITestHost || hostKind == .test
         let localNotificationScheduler = VoxNotificationScheduler(
             timeAnchorLearner: habitLearner,
             center: isUITestHost ? InMemoryVoxNotificationCenter() : nil
@@ -340,7 +346,9 @@ public final class ServiceContainer: ObservableObject {
         bindingRef = binding
         iosPresetPreferenceBinding = binding
         setupIOSLiveActivityAndIntentObservers(notificationCenter: notificationCenter)
-        keyboardBridgeHostCoordinator.start(observing: workspaceViewModel)
+        if !isTestEnvironment {
+            keyboardBridgeHostCoordinator.start(observing: workspaceViewModel)
+        }
         watchCaptureAssembly?.start { [weak self] in
             guard await AppStartup.shared.prepare(), let self else { return false }
             return await self.initializePersistence()
@@ -782,9 +790,15 @@ public final class ServiceContainer: ObservableObject {
         let warmManager: any KeyboardWarmAudioSessionManaging = NoopKeyboardWarmAudioSessionManager()
         let deviceSource: DeviceSource = .mac
         #endif
+        let store: KeyboardIPCStore = isTestEnvironment
+            ? KeyboardIPCStore(directoryURL: nil)
+            : .appGroupStore()
+        let notifications: any KeyboardNotificationSignaling = isTestEnvironment
+            ? NoopKeyboardNotificationSignal()
+            : DarwinNotificationBridge.shared
         let useCase = DefaultKeyboardBridgeUseCase(
-            store: .appGroupStore(),
-            notifications: DarwinNotificationBridge.shared,
+            store: store,
+            notifications: notifications,
             warmAudioManager: warmManager,
             captureActions: KeyboardBridgeCaptureActions(
                 startTextCapture: { [weak self] in
