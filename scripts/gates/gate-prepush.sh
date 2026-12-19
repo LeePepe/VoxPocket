@@ -46,6 +46,8 @@ n="$(echo "$changed" | grep -oE '^Packages/[^/]+' | sort -u | grep -c . || true)
 [ "${n:-0}" -gt 1 ] && echo "⚠️ 本次改动涉及 $n 个 layer,考虑按 layer 拆成独立提交(AGENTS.md · 收窄范围)"
 
 # 门3:秒级快路径 —— 对改到的 SPM layer 并发跑 swift test(6DQ / RG-003 并发波次提速)
+# 若该层在 tech-context.md 声明了轻量 test 过滤（如 VoxPresentation 排除 GUI/OCR 渲染 target），默认仅跑零弹窗逻辑层；
+# 完整渲染/GUI 重验证归 CI (VERIFY_MODE=ci) 或本地显式 RUN_HEAVY=1 走 scripts/verify 统一执行。
 layers="$(echo "$changed" | grep -oE '^Packages/[^/]+' | sort -u || true)"
 pids=()
 names=()
@@ -53,9 +55,17 @@ while IFS= read -r L; do
   [ -z "$L" ] && continue
   [ -d "$L" ] || continue
   name="$(basename "$L")"
+  test_filter=""
+  if [ -f "$L/tech-context.md" ]; then
+    test_filter="$(sed -nE 's/^test:.*--filter[[:space:]]+([^[:space:]]+).*/\1/p' "$L/tech-context.md" | head -n 1)"
+  fi
   echo "🧪 fast test [$name] (parallel)"
   # The import check rejects imports of undeclared targets so declared layer direction holds.
-  swift test --package-path "$L" --explicit-target-dependency-import-check error >/tmp/pp-"$name".log 2>&1 &
+  if [ -n "$test_filter" ]; then
+    swift test --package-path "$L" --explicit-target-dependency-import-check error --filter "$test_filter" >/tmp/pp-"$name".log 2>&1 &
+  else
+    swift test --package-path "$L" --explicit-target-dependency-import-check error >/tmp/pp-"$name".log 2>&1 &
+  fi
   pids+=("$!")
   names+=("$name")
 done <<< "$layers"
@@ -70,16 +80,9 @@ for i in "${!pids[@]}"; do
 done
 [ "$failed" -eq 0 ] || exit 1
 
-# ⛔ app 壳(VoxPocket/VoxPocket/**)的 xcodebuild 是分钟级重验证 —— 不在此跑,交 CI required。
+# ⛔ app 壳(VoxPocket/VoxPocket/**)的 xcodebuild 及重型/GUI 门禁统一由 scripts/verify (CI 或 RUN_HEAVY=1) 调度。
 if echo "$changed" | grep -qE '^VoxPocket/VoxPocket/'; then
-  echo "ℹ️ 改动含 app 壳——xcodebuild 全量验证由 CI required 把关(见 pre-push 硬约束)。"
-fi
-
-# 逃生舱(默认关闭):RUN_HEAVY=1 时本地跑一次 app-target 全量验证。
-if [ "${RUN_HEAVY:-0}" = "1" ]; then
-  echo "🔨 RUN_HEAVY=1 — 本地跑 app-target 构建(平时由 CI 把关)"
-  xcodebuild -project VoxPocket/VoxPocket.xcodeproj -scheme VoxPocket build \
-    >/tmp/pp-heavy.log 2>&1 || { echo "❌ 重验证失败"; tail -40 /tmp/pp-heavy.log; exit 1; }
+  echo "ℹ️ 改动含 app 壳——xcodebuild 全量验证由 CI required 把关(RUN_HEAVY=1 scripts/verify 可本地显式开启)。"
 fi
 
 echo "✅ pre-push 快门禁通过"

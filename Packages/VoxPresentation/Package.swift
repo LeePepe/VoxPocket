@@ -101,6 +101,16 @@ let package = Package(
             ]
         ),
         .testTarget(
+            name: "UISharedRenderingTests",
+            dependencies: [
+                "UIShared",
+                .product(name: "CoreModels", package: "VoxDomain"),
+                .product(name: "UseCases", package: "VoxApplication"),
+                .product(name: "PlatformAdapters", package: "VoxInfrastructure"),
+                .product(name: "Preferences", package: "VoxInfrastructure"),
+            ]
+        ),
+        .testTarget(
             name: "PlatformUITests",
             dependencies: [
                 .product(name: "Persistence", package: "VoxInfrastructure"),
@@ -114,6 +124,13 @@ let package = Package(
                 .product(name: "VoxLLM", package: "VoxKit"),
                 .product(name: "VoxRefine", package: "VoxKit"),
                 .product(name: "LokiKit", package: "shared-telemetry"),
+            ]
+        ),
+        .testTarget(
+            name: "PlatformUIRenderingTests",
+            dependencies: [
+                "PlatformUI",
+                "UIShared",
             ]
         ),
         .testTarget(

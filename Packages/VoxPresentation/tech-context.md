@@ -3,7 +3,19 @@ layer: VoxPresentation
 role: SwiftUI 视图与 ViewModel —— 展示层,驱动录音/编辑/精炼的用户界面
 owns: [Packages/VoxPresentation/**]
 depends_on: [VoxDomain, VoxInfrastructure, VoxApplication]
-gate: {build: "swift build --package-path Packages/VoxPresentation --explicit-target-dependency-import-check error", test: "swift test --package-path Packages/VoxPresentation --explicit-target-dependency-import-check error"}
+gate:
+  build:
+    command: "swift build --package-path Packages/VoxPresentation --explicit-target-dependency-import-check error"
+    kind: build
+    mode: both
+  test:
+    command: 'swift test --package-path Packages/VoxPresentation --explicit-target-dependency-import-check error --filter "^(UISharedTests|PlatformUITests|WidgetUITests)\."'
+    kind: test
+    mode: both
+  test-rendering:
+    command: 'swift test --package-path Packages/VoxPresentation --explicit-target-dependency-import-check error --filter "^(UISharedRenderingTests|PlatformUIRenderingTests)\."'
+    kind: test
+    mode: ci
 red_lines:
   - 可依赖下层四包 VoxDomain/VoxInfrastructure/VoxApplication(+ 外部 LokiKit、VoxKit);除 App 组装壳外不得被任何 layer 依赖(宪法 II)
   - 所有 ViewModel 与 UI 代码 @MainActor;禁止主线程阻塞调用(宪法 III)
@@ -13,7 +25,7 @@ roles:
   Types:   [ViewStates, Models, DesignSystem]
   Runtime: [ViewModels, Snackbar]
   UI:      [Views, Components, VoxTodoPreviewHost]
-test: swift test --package-path Packages/VoxPresentation --explicit-target-dependency-import-check error
+test: swift test --package-path Packages/VoxPresentation --explicit-target-dependency-import-check error --filter ^(UISharedTests|PlatformUITests|WidgetUITests)\.
 targets: [UIShared, PlatformUI, WidgetUI, VoxTodoPreviewHost]
 ---
 
