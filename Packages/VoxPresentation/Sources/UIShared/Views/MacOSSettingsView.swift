@@ -446,15 +446,9 @@ struct MacOSTextSettingsPane: View {
                 set: { provider in Task { await viewModel.updateProvider(provider) } })
     }
 
-    var skipAnalysisBinding: Binding<Bool> {
-        Binding(get: { viewModel.skipContentAnalysis },
-                set: { skip in Task { await viewModel.updateSkipContentAnalysis(skip) } })
-    }
-
     var body: some View {
         Form {
             speechSection
-            analysisSection
             refinementSection
             if let status = localModelLoadingStatus { MacOSLocalModelSettingsSection(status: status) }
             Section {
@@ -524,25 +518,6 @@ struct MacOSTextSettingsPane: View {
             } header: { Text("1 · 语音识别") }
     }
 
-    private var analysisSection: some View {
-        Section {
-                Toggle("跳过意图与语气分析", isOn: skipAnalysisBinding)
-                    .accessibilityIdentifier("vox.settings.skipAnalysis")
-                Picker("意图模型", selection: Binding(get: { viewModel.intentModel }, set: { model in
-                    Task { await viewModel.updateIntentModel(model) }
-                })) { analysisOptions }
-                    .disabled(viewModel.skipContentAnalysis)
-                    .accessibilityIdentifier("vox.settings.intentModel")
-                Picker("语气模型", selection: Binding(get: { viewModel.toneModel }, set: { model in
-                    Task { await viewModel.updateToneModel(model) }
-                })) { analysisOptions }
-                    .disabled(viewModel.skipContentAnalysis)
-                    .accessibilityIdentifier("vox.settings.toneModel")
-                Text("跳过可减少前置处理步骤，仍会执行文本精炼。")
-                    .font(.callout).foregroundStyle(.secondary)
-            } header: { Text("2 · 内容分析") }
-    }
-
     private var refinementSection: some View {
         Section {
                 Picker("精炼模型", selection: providerBinding) {
@@ -552,24 +527,15 @@ struct MacOSTextSettingsPane: View {
                 .accessibilityIdentifier("vox.settings.llmProvider")
                 Text("云端模型会接收对应阶段的文本。Apple Intelligence 需要设备支持并已启用。")
                     .font(.callout).foregroundStyle(.secondary)
-                if !viewModel.availability.textConfigured &&
-                    (viewModel.selectedProvider == .azureFoundry || (!viewModel.skipContentAnalysis &&
-                     (viewModel.intentModel == .azureFoundry || viewModel.toneModel == .azureFoundry))) {
+                if !viewModel.availability.textConfigured && viewModel.selectedProvider == .azureFoundry {
                     Label {
-                        Text("意图、语气或精炼所选的云端模型尚未配置，请检查本机模型配置。")
+                        Text("精炼所选的云端模型尚未配置，请检查本机模型配置。")
                     } icon: {
                         Image(systemName: "exclamationmark.triangle").foregroundStyle(.orange)
                     }
                     .font(.callout).foregroundStyle(.primary)
                 }
-            } header: { Text("3 · 文本精炼") }
-    }
-
-    private var analysisOptions: some View {
-        Group {
-            Text("Apple Intelligence").tag(TextModelSelection.appleIntelligence)
-            Text(viewModel.cloudModelLabel).tag(TextModelSelection.azureFoundry)
-        }
+            } header: { Text("2 · 文本精炼") }
     }
 
     private var speechStatus: some View {
