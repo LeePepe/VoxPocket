@@ -50,7 +50,7 @@ public final class VoiceDictionarySettingsViewModel: ObservableObject {
     @Published public private(set) var isLearningEnabled: Bool = true
     @Published public private(set) var isICloudSyncEnabled: Bool = true
     @Published public private(set) var isSyncAutoLearnedEnabled: Bool = true
-    @Published public private(set) var isCloudHotwordsEnabled: Bool = true
+    @Published public private(set) var isCloudHotwordsEnabled: Bool = false
     @Published public private(set) var isAutoDetectLanguageEnabled: Bool = true
     @Published public private(set) var syncStatus: VoiceDictionarySyncStatus = .idle
     @Published public private(set) var isSyncing: Bool = false

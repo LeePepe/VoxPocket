@@ -29,7 +29,7 @@ final class VoiceDictionarySettingsViewModelTests: XCTestCase {
         await vm.load()
         XCTAssertTrue(vm.entries.isEmpty)
         XCTAssertTrue(vm.isICloudSyncEnabled)
-        XCTAssertTrue(vm.isCloudHotwordsEnabled)
+        XCTAssertFalse(vm.isCloudHotwordsEnabled)
         XCTAssertTrue(vm.isAutoDetectLanguageEnabled)
 
         // Add hotword with aliases
@@ -81,6 +81,8 @@ final class VoiceDictionarySettingsViewModelTests: XCTestCase {
 
         await vm.setAutoDetectLanguageEnabled(false)
         XCTAssertFalse(vm.isAutoDetectLanguageEnabled)
+        await vm.setCloudHotwordsEnabled(true)
+        XCTAssertTrue(vm.isCloudHotwordsEnabled)
         await vm.setCloudHotwordsEnabled(false)
         XCTAssertFalse(vm.isCloudHotwordsEnabled)
 

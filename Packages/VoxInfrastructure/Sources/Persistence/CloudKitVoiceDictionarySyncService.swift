@@ -108,21 +108,74 @@ public final class CloudKitVoiceDictionaryTransport: VoiceDictionaryCloudSyncTra
     public func saveEntries(_ entries: [VoiceDictionaryEntry]) async throws {
         guard !Self.isTestOrDisabledHost(), !entries.isEmpty else { return }
         let database = databaseProvider()
-        let records = entries.map(Self.encodeRecord(from:))
-        // 按每批 100 条幂等写入（changedKeys），避免触发 CloudKit 单请求上限。
+        // 按每批 100 条执行冲突感知写入：先按 ID 拉取现有 server record 以携带 recordChangeTag，
+        // 若服务器版本已更新于本地，跳过覆盖交由下次同步 LWW 合并；同时逐条检查 saveResults 绝不吞错。
         let batchSize = 100
         var offset = 0
-        while offset < records.count {
-            let end = min(offset + batchSize, records.count)
-            let batch = Array(records[offset..<end])
-            _ = try await database.modifyRecords(saving: batch, deleting: [], savePolicy: .changedKeys, atomically: false)
+        while offset < entries.count {
+            let end = min(offset + batchSize, entries.count)
+            let batchEntries = Array(entries[offset..<end])
+            let recordIDs = batchEntries.map { CKRecord.ID(recordName: $0.id.uuidString) }
+            let existingByID: [CKRecord.ID: CKRecord]
+            do {
+                let fetched = try await database.records(for: recordIDs)
+                var map: [CKRecord.ID: CKRecord] = [:]
+                for (recordID, result) in fetched {
+                    if case .success(let record) = result {
+                        map[recordID] = record
+                    }
+                }
+                existingByID = map
+            } catch {
+                // 仅在网络/账号等顶层错误时向外抛错，绝不盲目用无 changeTag 的新记录覆盖远端。
+                throw error
+            }
+
+            var recordsToSave: [CKRecord] = []
+            for entry in batchEntries {
+                let recordID = CKRecord.ID(recordName: entry.id.uuidString)
+                if let existing = existingByID[recordID] {
+                    if let remoteEntry = Self.decodeEntry(from: existing),
+                       remoteEntry.updatedAt > entry.updatedAt {
+                        // 远端版本较新，拒绝覆盖，交由 LWW 拉取合并保留远端真相。
+                        continue
+                    }
+                    Self.apply(entry, to: existing)
+                    recordsToSave.append(existing)
+                } else {
+                    recordsToSave.append(Self.encodeRecord(from: entry))
+                }
+            }
+
+            if !recordsToSave.isEmpty {
+                let modifyResult = try await database.modifyRecords(
+                    saving: recordsToSave,
+                    deleting: [],
+                    savePolicy: .ifServerRecordUnchanged,
+                    atomically: false
+                )
+                try Self.validateSaveResults(modifyResult.saveResults)
+            }
             offset = end
+        }
+    }
+
+    static func validateSaveResults(_ saveResults: [CKRecord.ID: Result<CKRecord, Error>]) throws {
+        for (_, result) in saveResults {
+            if case .failure(let error) = result {
+                throw error
+            }
         }
     }
 
     static func encodeRecord(from entry: VoiceDictionaryEntry) -> CKRecord {
         let recordID = CKRecord.ID(recordName: entry.id.uuidString)
         let record = CKRecord(recordType: recordType, recordID: recordID)
+        apply(entry, to: record)
+        return record
+    }
+
+    private static func apply(_ entry: VoiceDictionaryEntry, to record: CKRecord) {
         record["entryID"] = entry.id.uuidString as CKRecordValue
         record["kind"] = entry.kind.rawValue as CKRecordValue
         record["origin"] = entry.origin.rawValue as CKRecordValue
@@ -132,7 +185,6 @@ public final class CloudKitVoiceDictionaryTransport: VoiceDictionaryCloudSyncTra
         record["occurrences"] = entry.occurrences as CKRecordValue
         record["updatedAt"] = entry.updatedAt as CKRecordValue
         record["isDeleted"] = (entry.isDeleted ? 1 : 0) as CKRecordValue
-        return record
     }
 
     static func decodeEntry(from record: CKRecord) -> VoiceDictionaryEntry? {
@@ -254,28 +306,8 @@ public actor CloudKitVoiceDictionarySyncService: VoiceDictionarySyncServing {
 
     @discardableResult
     public func pushLocalChanges(syncEnabled: Bool, includeAutoLearned: Bool) async -> VoiceDictionarySyncStatus {
-        guard syncEnabled else {
-            status = .syncOff
-            return status
-        }
-        guard await transport.isAccountAvailable() else {
-            status = .unavailable(reason: "未登录 iCloud，已保存在本地词表")
-            return status
-        }
-        status = .syncing
-        do {
-            let allLocal = await store.allRecordsIncludingDeleted()
-            let eligible = Self.filterForSync(allLocal, includeAutoLearned: includeAutoLearned)
-            if !eligible.isEmpty {
-                try await transport.saveEntries(eligible)
-            }
-            let activeCount = await store.entries().count
-            status = .synced(at: nowProvider(), entryCount: activeCount)
-            return status
-        } catch {
-            status = .failed(code: Self.sanitizedErrorCode(from: error))
-            return status
-        }
+        // 先拉取远端最新快照执行 LWW 合并，仅回推严格较新的本地变更，防止陈旧设备覆盖他端新修改或删除 tombstone。
+        await syncNow(syncEnabled: syncEnabled, includeAutoLearned: includeAutoLearned)
     }
 
     private static func filterForSync(

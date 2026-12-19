@@ -1,5 +1,8 @@
 import Foundation
 import XCTest
+#if canImport(CloudKit)
+import CloudKit
+#endif
 @testable import Persistence
 
 final class VoiceDictionarySharedVocabularyTests: XCTestCase {
@@ -183,6 +186,49 @@ final class VoiceDictionarySharedVocabularyTests: XCTestCase {
         let remaining = await store.entries()
         XCTAssertEqual(remaining.map(\.canonicalPhrase), ["OfflineTerm"])
     }
+
+    func testPushLocalChangesMergesRemoteBeforeUploadingToAvoidOverwritingNewerRemoteVersion() async {
+        let t1 = Date(timeIntervalSince1970: 1_700_001_000)
+        let t2 = t1.addingTimeInterval(300)
+        let sharedID = UUID()
+
+        // Stale device holds an older copy of sharedID at t1 and edits an unrelated term locally.
+        let store = VoiceDictionaryStore(fileURL: nil, nowProvider: { t1 })
+        let staleLocal = VoiceDictionaryEntry.manualCorrection(
+            id: sharedID,
+            source: "k8s",
+            replacement: "OldLocal",
+            updatedAt: t1
+        )
+        _ = await store.updateEntry(staleLocal)
+        _ = await store.addHotword(phrase: "UnrelatedNewTerm", aliases: [])
+
+        // Remote holds a newer tombstone for sharedID at t2.
+        let remoteTombstone = staleLocal.markedDeleted(at: t2)
+        let transport = MockCloudSyncTransport(accountAvailable: true, remoteEntries: [remoteTombstone])
+        let sync = CloudKitVoiceDictionarySyncService(store: store, transport: transport, nowProvider: { t2 })
+
+        let status = await sync.pushLocalChanges(syncEnabled: true, includeAutoLearned: true)
+        guard case .synced = status else {
+            return XCTFail("Expected .synced, got \(status)")
+        }
+
+        // Stale device must NOT overwrite remoteTombstone; only UnrelatedNewTerm is uploaded.
+        let uploaded = await transport.savedEntries()
+        XCTAssertEqual(uploaded.map(\.canonicalPhrase), ["UnrelatedNewTerm"])
+        let remaining = await store.entries()
+        XCTAssertEqual(remaining.map(\.canonicalPhrase), ["UnrelatedNewTerm"])
+    }
+
+    #if canImport(CloudKit)
+    func testValidateSaveResultsThrowsOnPerRecordFailure() {
+        let recordID = CKRecord.ID(recordName: UUID().uuidString)
+        let saveResults: [CKRecord.ID: Result<CKRecord, Error>] = [
+            recordID: .failure(NSError(domain: CKErrorDomain, code: CKError.serverRecordChanged.rawValue))
+        ]
+        XCTAssertThrowsError(try CloudKitVoiceDictionaryTransport.validateSaveResults(saveResults))
+    }
+    #endif
 }
 
 private actor MockCloudSyncTransport: VoiceDictionaryCloudSyncTransport {

@@ -38,7 +38,7 @@ public extension VoiceDictionaryUseCase {
     func setICloudSyncEnabled(_ enabled: Bool) async { _ = enabled }
     func isSyncAutoLearnedEnabled() async -> Bool { true }
     func setSyncAutoLearnedEnabled(_ enabled: Bool) async { _ = enabled }
-    func isCloudHotwordsEnabled() async -> Bool { true }
+    func isCloudHotwordsEnabled() async -> Bool { false }
     func setCloudHotwordsEnabled(_ enabled: Bool) async { _ = enabled }
     func isAutoDetectLanguageEnabled() async -> Bool { true }
     func setAutoDetectLanguageEnabled(_ enabled: Bool) async { _ = enabled }
@@ -118,7 +118,7 @@ public actor DefaultVoiceDictionaryUseCase: VoiceDictionaryUseCase {
     }
 
     public func isCloudHotwordsEnabled() async -> Bool {
-        await preferences.getValue(for: .voiceDictionaryCloudHotwordsEnabled, default: true)
+        await preferences.getValue(for: .voiceDictionaryCloudHotwordsEnabled, default: false)
     }
 
     public func setCloudHotwordsEnabled(_ enabled: Bool) async {

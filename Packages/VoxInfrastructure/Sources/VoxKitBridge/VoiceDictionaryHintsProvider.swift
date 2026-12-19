@@ -11,7 +11,7 @@ import Persistence
 public final class VoiceDictionaryHintsProvider: RecognitionHintsProviding, Sendable {
     private struct Snapshot: Sendable {
         var entries: [VoiceDictionaryEntry] = []
-        var cloudHotwordsEnabled: Bool = true
+        var cloudHotwordsEnabled: Bool = false
         var locale: Locale? = nil
     }
 
@@ -27,7 +27,7 @@ public final class VoiceDictionaryHintsProvider: RecognitionHintsProviding, Send
     ///   - maximumHotwords: 上限（VoxKit 0.2.0 默认最大 100 条）。
     public init(
         initialEntries: [VoiceDictionaryEntry] = [],
-        cloudHotwordsEnabled: Bool = true,
+        cloudHotwordsEnabled: Bool = false,
         isCloudChannel: Bool = true,
         locale: Locale? = nil,
         maximumHotwords: Int = 100

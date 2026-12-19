@@ -196,7 +196,7 @@ public final class ServiceContainer: ObservableObject {
             : CloudKitVoiceDictionarySyncService.makeDefault(store: dictionaryStore)
         let dictionaryHintsProvider = VoiceDictionaryHintsProvider(
             initialEntries: [],
-            cloudHotwordsEnabled: true,
+            cloudHotwordsEnabled: false,
             isCloudChannel: true
         )
         let dictionaryUseCase = DefaultVoiceDictionaryUseCase(
