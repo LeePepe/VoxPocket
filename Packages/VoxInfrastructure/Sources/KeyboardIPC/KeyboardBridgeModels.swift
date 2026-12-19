@@ -19,6 +19,8 @@ public struct KeyboardBridgeSnapshot: Codable, Equatable, Hashable, Sendable {
     public let previewText: String?
     public let finalText: String?
     public let deliveryID: UUID?
+    /// 最终文本交付的创建时间（独立于 `updatedAt` 与心跳，确保心跳刷新不会续期 TTL）。
+    public let deliveryCreatedAt: Date?
     public let errorMessage: String?
     public let hostHeartbeatAt: Date?
     public let updatedAt: Date
@@ -31,6 +33,7 @@ public struct KeyboardBridgeSnapshot: Codable, Equatable, Hashable, Sendable {
         previewText: String? = nil,
         finalText: String? = nil,
         deliveryID: UUID? = nil,
+        deliveryCreatedAt: Date? = nil,
         errorMessage: String? = nil,
         hostHeartbeatAt: Date? = nil,
         updatedAt: Date = Date()
@@ -42,6 +45,7 @@ public struct KeyboardBridgeSnapshot: Codable, Equatable, Hashable, Sendable {
         self.previewText = previewText
         self.finalText = finalText
         self.deliveryID = deliveryID
+        self.deliveryCreatedAt = deliveryCreatedAt ?? (phase == .readyToInsert && deliveryID != nil ? updatedAt : nil)
         self.errorMessage = errorMessage
         self.hostHeartbeatAt = hostHeartbeatAt
         self.updatedAt = updatedAt
@@ -64,6 +68,7 @@ public struct KeyboardBridgeSnapshot: Codable, Equatable, Hashable, Sendable {
             previewText: nil,
             finalText: nil,
             deliveryID: nil,
+            deliveryCreatedAt: nil,
             errorMessage: nil,
             hostHeartbeatAt: hostHeartbeatAt,
             updatedAt: updatedAt
@@ -103,6 +108,16 @@ public struct KeyboardBridgeSnapshot: Codable, Equatable, Hashable, Sendable {
         return age >= -5.0 && age <= maxAge
     }
 
+    /// 判断当前 `readyToInsert` 交付是否已超过 TTL（基于不可续期的 `deliveryCreatedAt`）。
+    public func isDeliveryExpired(
+        now: Date = Date(),
+        maxAge: TimeInterval = KeyboardBridgeConstants.defaultDeliveryTTL
+    ) -> Bool {
+        guard phase == .readyToInsert else { return false }
+        let origin = deliveryCreatedAt ?? updatedAt
+        return now.timeIntervalSince(origin) > maxAge
+    }
+
     /// 判断是否存在可消费、未过期的最终文本交付。
     public func pendingDelivery(
         lastConsumedDeliveryID: UUID?,
@@ -113,15 +128,14 @@ public struct KeyboardBridgeSnapshot: Codable, Equatable, Hashable, Sendable {
               let deliveryID,
               deliveryID != lastConsumedDeliveryID,
               let text = finalText,
-              !text.isEmpty else {
+              !text.isEmpty,
+              !isDeliveryExpired(now: now, maxAge: maxAge) else {
             return nil
         }
-        let age = now.timeIntervalSince(updatedAt)
-        guard age <= maxAge else { return nil }
         return (deliveryID, text)
     }
 
-    /// 不可变更新副本：刷新心跳同时保留当前状态。
+    /// 不可变更新副本：刷新心跳同时保留原有 `deliveryCreatedAt`（不延长待交付文本的 TTL）。
     public func withHostHeartbeat(_ heartbeatAt: Date, updatedAt: Date? = nil) -> KeyboardBridgeSnapshot {
         KeyboardBridgeSnapshot(
             schemaVersion: schemaVersion,
@@ -131,13 +145,14 @@ public struct KeyboardBridgeSnapshot: Codable, Equatable, Hashable, Sendable {
             previewText: previewText,
             finalText: finalText,
             deliveryID: deliveryID,
+            deliveryCreatedAt: deliveryCreatedAt,
             errorMessage: errorMessage,
             hostHeartbeatAt: heartbeatAt,
             updatedAt: updatedAt ?? heartbeatAt
         )
     }
 
-    /// 不可变更新副本：确认交付消费后清理敏感正文并回到 idle。
+    /// 不可变更新副本：确认交付消费或过期后清理敏感正文并回到 idle。
     public func clearingDelivery(
         preservingHeartbeat: Bool = true,
         now: Date = Date()
@@ -150,6 +165,7 @@ public struct KeyboardBridgeSnapshot: Codable, Equatable, Hashable, Sendable {
             previewText: nil,
             finalText: nil,
             deliveryID: nil,
+            deliveryCreatedAt: nil,
             errorMessage: nil,
             hostHeartbeatAt: preservingHeartbeat ? hostHeartbeatAt : nil,
             updatedAt: now

@@ -96,9 +96,9 @@ public final class NoopKeyboardWarmAudioSessionManager: KeyboardWarmAudioSession
 ///
 /// 职责：
 /// 1. 监听键盘扩展通过 App Group + Darwin Notification 发来的 `ping` / `startRecording` / `stopRecording` / `cancelRecording` / `ackDelivery` 指令；
-/// 2. 订阅 `VoxWorkspaceViewModel` 的录音状态、实时转写、润色与最终完成文本，节流写入 App Group 快照并通知键盘；
-/// 3. 兼容 Action Button / 灵动岛触发的 `.text` 捕获：只要键盘挂起即可直接把最终文本上屏；
-/// 4. 管理 `voxpocket://keyboardSession?action=start|warm` 激活的后台保活会话与默认 10 分钟空闲超时释放。
+/// 2. 仅当本次录音明确属于已激活的键盘交付请求（键盘触发 `startRecording`、`voxpocket://keyboardSession?action=start`，或键盘处于活跃连接态时的快捷语音录入）时，才将实时预览与最终文本发布到 App Group 快照，严防普通 App 内录入误泄至第三方输入框；
+/// 3. 所有 App Group 文件读写全部通过 `actor KeyboardIPCStore` 异步串行执行，严禁主线程同步 I/O（宪法 III）；
+/// 4. 使用独立不可续期的 `deliveryCreatedAt` 与宿主动时清理器确保 `readyToInsert` 文本在 ack 或 TTL 到期后必定被清除（宪法 IV）。
 ///
 /// 隐私（宪法 IV）：严禁在日志中输出 `previewText`、`finalText` 或任何转写/润色正文。
 @MainActor
@@ -133,12 +133,18 @@ public final class KeyboardBridgeHostCoordinator: ObservableObject {
     private let idleTimeoutSeconds: TimeInterval
     private let heartbeatIntervalSeconds: TimeInterval
     private let audioThrottleIntervalSeconds: TimeInterval
+    private let deliveryTTLSeconds: TimeInterval
+    private let keyboardPresenceWindowSeconds: TimeInterval
     private let nowProvider: @Sendable () -> Date
 
     private var commandObserverID: UUID?
     private var lastProcessedCommandID: UUID?
     private var activeSessionID = UUID()
     private var activeCaptureMode: CaptureMode = .text
+    /// 显式绑定到键盘交付的捕获标记：只有键盘发起或键盘活跃挂载期间的 `.text` 捕获才会发布给键盘。
+    private var isCaptureAuthorizedForKeyboardDelivery: Bool = false
+    /// 最近一次收到键盘扩展活跃信号（ping / start / ack）的时间戳，用于判定 Action Button 录入时键盘是否正挂载。
+    private var lastKeyboardActivityAt: Date?
     private var lastAudioPublishAt: Date = .distantPast
     private var latestLivePreview: String = ""
     private var latestStreamingRefined: String = ""
@@ -147,6 +153,8 @@ public final class KeyboardBridgeHostCoordinator: ObservableObject {
     private var subscriptions = Set<AnyCancellable>()
     private var heartbeatTask: Task<Void, Never>?
     private var idleTimeoutTask: Task<Void, Never>?
+    private var deliveryExpiryTask: Task<Void, Never>?
+    private var pendingPublishTask: Task<Void, Never>?
 
     public init(
         store: KeyboardIPCStore = .appGroupStore(),
@@ -156,6 +164,8 @@ public final class KeyboardBridgeHostCoordinator: ObservableObject {
         idleTimeoutSeconds: TimeInterval = KeyboardBridgeConstants.defaultWarmSessionIdleTimeout,
         heartbeatIntervalSeconds: TimeInterval = 3.0,
         audioThrottleIntervalSeconds: TimeInterval = 0.08,
+        deliveryTTLSeconds: TimeInterval = KeyboardBridgeConstants.defaultDeliveryTTL,
+        keyboardPresenceWindowSeconds: TimeInterval = 15.0,
         nowProvider: @escaping @Sendable () -> Date = { Date() }
     ) {
         self.store = store
@@ -165,6 +175,8 @@ public final class KeyboardBridgeHostCoordinator: ObservableObject {
         self.idleTimeoutSeconds = max(1.0, idleTimeoutSeconds)
         self.heartbeatIntervalSeconds = max(0.5, heartbeatIntervalSeconds)
         self.audioThrottleIntervalSeconds = max(0.01, audioThrottleIntervalSeconds)
+        self.deliveryTTLSeconds = max(0.05, deliveryTTLSeconds)
+        self.keyboardPresenceWindowSeconds = max(1.0, keyboardPresenceWindowSeconds)
         self.nowProvider = nowProvider
         self.latestSnapshot = .idle(sessionID: activeSessionID, hostHeartbeatAt: nil, updatedAt: nowProvider())
     }
@@ -175,11 +187,17 @@ public final class KeyboardBridgeHostCoordinator: ObservableObject {
         }
         heartbeatTask?.cancel()
         idleTimeoutTask?.cancel()
+        deliveryExpiryTask?.cancel()
+        pendingPublishTask?.cancel()
     }
 
     /// 绑定 `VoxWorkspaceViewModel` 并开始监听键盘 Darwin Notification 指令。
     public func start(observing workspace: VoxWorkspaceViewModel? = nil) {
-        store.purgeExpiredDeliveryIfNeeded(now: nowProvider())
+        let now = nowProvider()
+        let ttl = deliveryTTLSeconds
+        Task { [store] in
+            _ = await store.purgeExpiredDeliveryIfNeeded(now: now, maxAge: ttl)
+        }
         if commandObserverID == nil {
             commandObserverID = notifications.observe(name: KeyboardBridgeConstants.commandNotificationName) { [weak self] in
                 Task { @MainActor [weak self] in
@@ -190,7 +208,7 @@ public final class KeyboardBridgeHostCoordinator: ObservableObject {
         if let workspace {
             bind(workspace: workspace)
         }
-        publishHeartbeat()
+        schedulePublishHeartbeat()
     }
 
     public func stop() {
@@ -202,6 +220,9 @@ public final class KeyboardBridgeHostCoordinator: ObservableObject {
         heartbeatTask = nil
         idleTimeoutTask?.cancel()
         idleTimeoutTask = nil
+        deliveryExpiryTask?.cancel()
+        deliveryExpiryTask = nil
+        isCaptureAuthorizedForKeyboardDelivery = false
         deactivateWarmSession()
     }
 
@@ -209,15 +230,22 @@ public final class KeyboardBridgeHostCoordinator: ObservableObject {
         isKeyboardSessionBannerVisible = false
     }
 
+    /// 等待所有挂起的异步快照持久化完成（主要供单元测试确定性断言）。
+    public func flushPendingPersistence() async {
+        await pendingPublishTask?.value
+    }
+
     /// 响应 `voxpocket://keyboardSession?action=start|warm` Deep Link。
     public func handleDeepLink(action: KeyboardSessionAction) async {
+        lastKeyboardActivityAt = nowProvider()
         activateWarmSession(showBanner: true)
         switch action {
         case .warm:
-            publishHeartbeat()
+            await publishHeartbeatNow()
         case .start:
             activeSessionID = UUID()
             activeCaptureMode = .text
+            isCaptureAuthorizedForKeyboardDelivery = true
             await captureActions.startTextCapture()
         }
     }
@@ -229,7 +257,7 @@ public final class KeyboardBridgeHostCoordinator: ObservableObject {
         if showBanner {
             isKeyboardSessionBannerVisible = true
         }
-        publishHeartbeat()
+        schedulePublishHeartbeat()
         startHeartbeatLoopIfNeeded()
         resetIdleTimeoutTimer()
     }
@@ -247,20 +275,30 @@ public final class KeyboardBridgeHostCoordinator: ObservableObject {
         isKeyboardSessionBannerVisible = false
     }
 
+    /// 当用户通过 Action Button / 快捷指令启动 `.text` 录入时调用：
+    /// 仅当键盘最近活跃挂载时才授权此次捕获结果自动上屏到键盘。
+    public func authorizeExternalTextCaptureIfKeyboardPresent() {
+        guard isKeyboardRecentlyActive() else { return }
+        activeSessionID = UUID()
+        activeCaptureMode = .text
+        isCaptureAuthorizedForKeyboardDelivery = true
+    }
+
     /// 主动从共享存储拉取并处理最新键盘指令（用于 Darwin Notification 回调与单元测试）。
     public func processIncomingCommandFromStore() async {
-        guard let command = store.readCommand() else { return }
+        guard let command = await store.readCommand() else { return }
         await handleCommand(command)
     }
 
     public func handleCommand(_ command: KeyboardBridgeCommand) async {
         guard command.id != lastProcessedCommandID else { return }
         lastProcessedCommandID = command.id
-        store.clearCommand()
+        await store.clearCommand()
+        lastKeyboardActivityAt = nowProvider()
 
         switch command.kind {
         case .ping:
-            publishHeartbeat()
+            await publishHeartbeatNow()
             if isWarmSessionActive {
                 resetIdleTimeoutTimer()
             }
@@ -268,10 +306,13 @@ public final class KeyboardBridgeHostCoordinator: ObservableObject {
             activateWarmSession(showBanner: false)
             activeSessionID = UUID()
             activeCaptureMode = .text
+            isCaptureAuthorizedForKeyboardDelivery = true
             latestLivePreview = ""
             latestStreamingRefined = ""
             latestAudioBars = KeyboardBridgeSnapshot.zeroAudioBars
             pendingDeliveryID = nil
+            deliveryExpiryTask?.cancel()
+            deliveryExpiryTask = nil
             await captureActions.startTextCapture()
         case .stopRecording:
             if isWarmSessionActive {
@@ -284,8 +325,9 @@ public final class KeyboardBridgeHostCoordinator: ObservableObject {
             if isWarmSessionActive {
                 resetIdleTimeoutTimer()
             }
+            isCaptureAuthorizedForKeyboardDelivery = false
             captureActions.cancelCapture()
-            publishSnapshot(
+            await publishSnapshotNow(
                 KeyboardBridgeSnapshot(
                     sessionID: activeSessionID,
                     phase: .idle,
@@ -293,6 +335,7 @@ public final class KeyboardBridgeHostCoordinator: ObservableObject {
                     previewText: nil,
                     finalText: nil,
                     deliveryID: nil,
+                    deliveryCreatedAt: nil,
                     errorMessage: nil,
                     hostHeartbeatAt: nowProvider(),
                     updatedAt: nowProvider()
@@ -301,8 +344,10 @@ public final class KeyboardBridgeHostCoordinator: ObservableObject {
         case .ackDelivery(let deliveryID):
             if pendingDeliveryID == nil || pendingDeliveryID == deliveryID || latestSnapshot.deliveryID == deliveryID {
                 pendingDeliveryID = nil
+                deliveryExpiryTask?.cancel()
+                deliveryExpiryTask = nil
                 let now = nowProvider()
-                publishSnapshot(latestSnapshot.clearingDelivery(preservingHeartbeat: true, now: now))
+                await publishSnapshotNow(latestSnapshot.clearingDelivery(preservingHeartbeat: true, now: now))
             }
             if isWarmSessionActive {
                 resetIdleTimeoutTimer()
@@ -328,8 +373,9 @@ public final class KeyboardBridgeHostCoordinator: ObservableObject {
             .sink { [weak self, weak workspace] text in
                 guard let self, let workspace else { return }
                 self.latestLivePreview = text
-                if case .recording(let mode) = workspace.captureState, mode == .text {
-                    self.publishListeningSnapshot(force: true)
+                if self.isCaptureAuthorizedForKeyboardDelivery,
+                   case .recording(let mode) = workspace.captureState, mode == .text {
+                    self.schedulePublishListeningSnapshot(force: true)
                 }
             }
             .store(in: &subscriptions)
@@ -339,8 +385,9 @@ public final class KeyboardBridgeHostCoordinator: ObservableObject {
             .sink { [weak self, weak workspace] text in
                 guard let self, let workspace else { return }
                 self.latestStreamingRefined = text
-                if case .refining(let mode) = workspace.captureState, mode == .text {
-                    self.publishRefiningSnapshot()
+                if self.isCaptureAuthorizedForKeyboardDelivery,
+                   case .refining(let mode) = workspace.captureState, mode == .text {
+                    self.schedulePublishRefiningSnapshot()
                 }
             }
             .store(in: &subscriptions)
@@ -348,14 +395,18 @@ public final class KeyboardBridgeHostCoordinator: ObservableObject {
         workspace.$audioLevel
             .sink { [weak self, weak workspace] level in
                 guard let self, let workspace else { return }
-                guard case .recording(let mode) = workspace.captureState, mode == .text else { return }
+                guard self.isCaptureAuthorizedForKeyboardDelivery,
+                      case .recording(let mode) = workspace.captureState, mode == .text else { return }
                 self.latestAudioBars = KeyboardBridgeSnapshot.audioBars(fromLevel: level)
-                self.publishListeningSnapshot(force: false)
+                self.schedulePublishListeningSnapshot(force: false)
             }
             .store(in: &subscriptions)
     }
 
     /// 将 `VoxWorkspaceViewModel` 的阶段变化同步给 App Group 快照（测试也可直接驱动）。
+    ///
+    /// 仅当本次捕获被明确授权给键盘交付（`isCaptureAuthorizedForKeyboardDelivery == true`）时，
+    /// 才写入实时预览或 `readyToInsert` 文本；普通主 App 内录音严禁泄漏到键盘扩展。
     public func syncCaptureState(
         _ state: CaptureSessionState,
         livePreview: String = "",
@@ -369,15 +420,17 @@ public final class KeyboardBridgeHostCoordinator: ObservableObject {
         switch state {
         case .recording(let mode):
             activeCaptureMode = mode
-            if mode == .text {
-                if isWarmSessionActive {
-                    resetIdleTimeoutTimer()
-                }
-                publishListeningSnapshot(force: true)
+            guard mode == .text, isCaptureAuthorizedForKeyboardDelivery else {
+                isCaptureAuthorizedForKeyboardDelivery = false
+                return
             }
+            if isWarmSessionActive {
+                resetIdleTimeoutTimer()
+            }
+            schedulePublishListeningSnapshot(force: true)
         case .transcribing:
-            guard activeCaptureMode == .text else { return }
-            publishSnapshot(
+            guard activeCaptureMode == .text, isCaptureAuthorizedForKeyboardDelivery else { return }
+            schedulePublishSnapshot(
                 KeyboardBridgeSnapshot(
                     sessionID: activeSessionID,
                     phase: .transcribing,
@@ -385,6 +438,7 @@ public final class KeyboardBridgeHostCoordinator: ObservableObject {
                     previewText: nonEmpty(latestLivePreview),
                     finalText: nil,
                     deliveryID: nil,
+                    deliveryCreatedAt: nil,
                     errorMessage: nil,
                     hostHeartbeatAt: now,
                     updatedAt: now
@@ -392,13 +446,15 @@ public final class KeyboardBridgeHostCoordinator: ObservableObject {
             )
         case .refining(let mode):
             activeCaptureMode = mode
-            guard mode == .text else { return }
-            publishRefiningSnapshot()
+            guard mode == .text, isCaptureAuthorizedForKeyboardDelivery else { return }
+            schedulePublishRefiningSnapshot()
         case .completed:
-            guard activeCaptureMode == .text else { return }
+            let authorized = isCaptureAuthorizedForKeyboardDelivery
+            isCaptureAuthorizedForKeyboardDelivery = false
+            guard activeCaptureMode == .text, authorized else { return }
             let trimmed = completedText.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmed.isEmpty else {
-                publishSnapshot(
+                schedulePublishSnapshot(
                     KeyboardBridgeSnapshot.idle(
                         sessionID: activeSessionID,
                         hostHeartbeatAt: now,
@@ -412,22 +468,25 @@ public final class KeyboardBridgeHostCoordinator: ObservableObject {
             if isWarmSessionActive {
                 resetIdleTimeoutTimer()
             }
-            publishSnapshot(
-                KeyboardBridgeSnapshot(
-                    sessionID: activeSessionID,
-                    phase: .readyToInsert,
-                    audioBars: KeyboardBridgeSnapshot.zeroAudioBars,
-                    previewText: trimmed,
-                    finalText: trimmed,
-                    deliveryID: deliveryID,
-                    errorMessage: nil,
-                    hostHeartbeatAt: now,
-                    updatedAt: now
-                )
+            let readySnapshot = KeyboardBridgeSnapshot(
+                sessionID: activeSessionID,
+                phase: .readyToInsert,
+                audioBars: KeyboardBridgeSnapshot.zeroAudioBars,
+                previewText: trimmed,
+                finalText: trimmed,
+                deliveryID: deliveryID,
+                deliveryCreatedAt: now,
+                errorMessage: nil,
+                hostHeartbeatAt: now,
+                updatedAt: now
             )
+            schedulePublishSnapshot(readySnapshot)
+            scheduleDeliveryExpiryTimer(for: deliveryID)
         case .failed(_, let reason):
-            guard activeCaptureMode == .text else { return }
-            publishSnapshot(
+            let authorized = isCaptureAuthorizedForKeyboardDelivery
+            isCaptureAuthorizedForKeyboardDelivery = false
+            guard activeCaptureMode == .text, authorized else { return }
+            schedulePublishSnapshot(
                 KeyboardBridgeSnapshot(
                     sessionID: activeSessionID,
                     phase: .error,
@@ -435,18 +494,20 @@ public final class KeyboardBridgeHostCoordinator: ObservableObject {
                     previewText: nil,
                     finalText: nil,
                     deliveryID: nil,
+                    deliveryCreatedAt: nil,
                     errorMessage: reason.isEmpty ? "语音处理失败，请重试" : reason,
                     hostHeartbeatAt: now,
                     updatedAt: now
                 )
             )
         case .idle:
+            isCaptureAuthorizedForKeyboardDelivery = false
             // 若当前正等待键盘消费 readyToInsert，不被随后到来的 idle 覆盖掉待上屏文本。
             if pendingDeliveryID != nil, latestSnapshot.phase == .readyToInsert {
                 return
             }
             if latestSnapshot.phase == .listening || latestSnapshot.phase == .transcribing || latestSnapshot.phase == .refining {
-                publishSnapshot(
+                schedulePublishSnapshot(
                     KeyboardBridgeSnapshot.idle(
                         sessionID: activeSessionID,
                         hostHeartbeatAt: now,
@@ -469,13 +530,19 @@ public final class KeyboardBridgeHostCoordinator: ObservableObject {
         )
     }
 
-    private func publishListeningSnapshot(force: Bool) {
+    private func isKeyboardRecentlyActive() -> Bool {
+        guard let lastKeyboardActivityAt else { return false }
+        let age = nowProvider().timeIntervalSince(lastKeyboardActivityAt)
+        return age >= -5.0 && age <= keyboardPresenceWindowSeconds
+    }
+
+    private func schedulePublishListeningSnapshot(force: Bool) {
         let now = nowProvider()
         if !force, now.timeIntervalSince(lastAudioPublishAt) < audioThrottleIntervalSeconds {
             return
         }
         lastAudioPublishAt = now
-        publishSnapshot(
+        schedulePublishSnapshot(
             KeyboardBridgeSnapshot(
                 sessionID: activeSessionID,
                 phase: .listening,
@@ -483,6 +550,7 @@ public final class KeyboardBridgeHostCoordinator: ObservableObject {
                 previewText: nonEmpty(latestLivePreview),
                 finalText: nil,
                 deliveryID: nil,
+                deliveryCreatedAt: nil,
                 errorMessage: nil,
                 hostHeartbeatAt: now,
                 updatedAt: now
@@ -490,10 +558,10 @@ public final class KeyboardBridgeHostCoordinator: ObservableObject {
         )
     }
 
-    private func publishRefiningSnapshot() {
+    private func schedulePublishRefiningSnapshot() {
         let now = nowProvider()
         let preview = nonEmpty(latestStreamingRefined) ?? nonEmpty(latestLivePreview)
-        publishSnapshot(
+        schedulePublishSnapshot(
             KeyboardBridgeSnapshot(
                 sessionID: activeSessionID,
                 phase: .refining,
@@ -501,6 +569,7 @@ public final class KeyboardBridgeHostCoordinator: ObservableObject {
                 previewText: preview,
                 finalText: nil,
                 deliveryID: nil,
+                deliveryCreatedAt: nil,
                 errorMessage: nil,
                 hostHeartbeatAt: now,
                 updatedAt: now
@@ -508,16 +577,59 @@ public final class KeyboardBridgeHostCoordinator: ObservableObject {
         )
     }
 
-    private func publishHeartbeat() {
-        let now = nowProvider()
-        let updated = latestSnapshot.withHostHeartbeat(now, updatedAt: now)
-        publishSnapshot(updated)
+    private func nextHeartbeatSnapshot(now: Date) -> KeyboardBridgeSnapshot {
+        // 如果待交付文本在心跳时刻已过期，顺带将其清除，防止心跳续期或滞留敏感正文。
+        if latestSnapshot.isDeliveryExpired(now: now, maxAge: deliveryTTLSeconds) {
+            pendingDeliveryID = nil
+            deliveryExpiryTask?.cancel()
+            deliveryExpiryTask = nil
+            return latestSnapshot
+                .clearingDelivery(preservingHeartbeat: true, now: now)
+                .withHostHeartbeat(now, updatedAt: now)
+        }
+        return latestSnapshot.withHostHeartbeat(now, updatedAt: now)
     }
 
-    private func publishSnapshot(_ snapshot: KeyboardBridgeSnapshot) {
+    private func schedulePublishHeartbeat() {
+        let now = nowProvider()
+        schedulePublishSnapshot(nextHeartbeatSnapshot(now: now))
+    }
+
+    private func publishHeartbeatNow() async {
+        let now = nowProvider()
+        await publishSnapshotNow(nextHeartbeatSnapshot(now: now))
+    }
+
+    private func schedulePublishSnapshot(_ snapshot: KeyboardBridgeSnapshot) {
         latestSnapshot = snapshot
-        if store.writeSnapshot(snapshot) {
-            notifications.post(name: KeyboardBridgeConstants.stateChangedNotificationName)
+        let previous = pendingPublishTask
+        let store = self.store
+        let notifications = self.notifications
+        pendingPublishTask = Task {
+            await previous?.value
+            if await store.writeSnapshot(snapshot) {
+                notifications.post(name: KeyboardBridgeConstants.stateChangedNotificationName)
+            }
+        }
+    }
+
+    private func publishSnapshotNow(_ snapshot: KeyboardBridgeSnapshot) async {
+        schedulePublishSnapshot(snapshot)
+        await pendingPublishTask?.value
+    }
+
+    private func scheduleDeliveryExpiryTimer(for deliveryID: UUID) {
+        deliveryExpiryTask?.cancel()
+        let ttl = deliveryTTLSeconds
+        deliveryExpiryTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(ttl))
+            guard !Task.isCancelled, let self else { return }
+            guard self.pendingDeliveryID == deliveryID,
+                  self.latestSnapshot.phase == .readyToInsert,
+                  self.latestSnapshot.deliveryID == deliveryID else { return }
+            self.pendingDeliveryID = nil
+            let now = self.nowProvider()
+            await self.publishSnapshotNow(self.latestSnapshot.clearingDelivery(preservingHeartbeat: true, now: now))
         }
     }
 
@@ -528,7 +640,7 @@ public final class KeyboardBridgeHostCoordinator: ObservableObject {
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(interval))
                 guard !Task.isCancelled, let self, self.isWarmSessionActive else { break }
-                self.publishHeartbeat()
+                self.schedulePublishHeartbeat()
             }
         }
     }

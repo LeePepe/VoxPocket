@@ -836,6 +836,9 @@ public final class ServiceContainer: ObservableObject {
                 for: .iosQuickCaptureDestination,
                 default: .todo
             )
+            if preferredMode == .text {
+                keyboardBridgeHostCoordinator.authorizeExternalTextCaptureIfKeyboardPresent()
+            }
             workspaceViewModel.startCapture(mode: preferredMode)
         }
     }

@@ -17,7 +17,7 @@ final class KeyboardIPCTests: XCTestCase {
         super.tearDown()
     }
 
-    func testSnapshotRoundTripAndAudioBarNormalization() throws {
+    func testSnapshotRoundTripAndAudioBarNormalization() async throws {
         let store = KeyboardIPCStore(directoryURL: tempDirectory)
         let sessionID = UUID()
         let deliveryID = UUID()
@@ -30,24 +30,28 @@ final class KeyboardIPCTests: XCTestCase {
             previewText: "实时预览",
             finalText: "已润色文本",
             deliveryID: deliveryID,
+            deliveryCreatedAt: now,
             errorMessage: nil,
             hostHeartbeatAt: now,
             updatedAt: now
         )
 
-        XCTAssertTrue(store.writeSnapshot(snapshot))
-        let loaded = try XCTUnwrap(store.readSnapshot())
+        let wrote = await store.writeSnapshot(snapshot)
+        XCTAssertTrue(wrote)
+        let loadedOpt = await store.readSnapshot()
+        let loaded = try XCTUnwrap(loadedOpt)
         XCTAssertEqual(loaded.sessionID, sessionID)
         XCTAssertEqual(loaded.phase, .readyToInsert)
         XCTAssertEqual(loaded.audioBars, [0.0, 0.25, 1.0, 0.0, 0.0])
         XCTAssertEqual(loaded.previewText, "实时预览")
         XCTAssertEqual(loaded.finalText, "已润色文本")
         XCTAssertEqual(loaded.deliveryID, deliveryID)
+        XCTAssertEqual(loaded.deliveryCreatedAt, now)
         XCTAssertEqual(loaded.hostHeartbeatAt, now)
         XCTAssertEqual(loaded.updatedAt, now)
     }
 
-    func testCommandRoundTripAndClear() throws {
+    func testCommandRoundTripAndClear() async throws {
         let store = KeyboardIPCStore(directoryURL: tempDirectory)
         let deliveryID = UUID()
         let command = KeyboardBridgeCommand(
@@ -55,29 +59,35 @@ final class KeyboardIPCTests: XCTestCase {
             sentAt: Date(timeIntervalSince1970: 1_760_000_010)
         )
 
-        XCTAssertTrue(store.writeCommand(command))
-        let loaded = try XCTUnwrap(store.readCommand())
+        let wrote = await store.writeCommand(command)
+        XCTAssertTrue(wrote)
+        let loadedOpt = await store.readCommand()
+        let loaded = try XCTUnwrap(loadedOpt)
         XCTAssertEqual(loaded.id, command.id)
         XCTAssertEqual(loaded.kind, .ackDelivery(deliveryID: deliveryID))
 
-        store.clearCommand()
-        XCTAssertNil(store.readCommand())
+        await store.clearCommand()
+        let cleared = await store.readCommand()
+        XCTAssertNil(cleared)
     }
 
-    func testCorruptedOrUnsupportedSchemaSnapshotFailsSafeToNil() throws {
+    func testCorruptedOrUnsupportedSchemaSnapshotFailsSafeToNil() async throws {
         let store = KeyboardIPCStore(directoryURL: tempDirectory)
         let snapshotURL = try XCTUnwrap(store.snapshotURL)
         try FileManager.default.createDirectory(at: tempDirectory, withIntermediateDirectories: true)
 
         try Data("not-valid-json".utf8).write(to: snapshotURL)
-        XCTAssertNil(store.readSnapshot())
+        let corrupted = await store.readSnapshot()
+        XCTAssertNil(corrupted)
 
         let futureVersionSnapshot = KeyboardBridgeSnapshot(
             schemaVersion: KeyboardBridgeConstants.schemaVersion + 99,
             phase: .listening
         )
-        XCTAssertTrue(store.writeSnapshot(futureVersionSnapshot))
-        XCTAssertNil(store.readSnapshot())
+        let wrote = await store.writeSnapshot(futureVersionSnapshot)
+        XCTAssertTrue(wrote)
+        let unsupported = await store.readSnapshot()
+        XCTAssertNil(unsupported)
     }
 
     func testHeartbeatFreshnessWindow() {
@@ -92,6 +102,28 @@ final class KeyboardIPCTests: XCTestCase {
         XCTAssertFalse(missing.isHostHeartbeatFresh(now: base, maxAge: 8))
     }
 
+    func testHeartbeatRefreshDoesNotExtendDeliveryTTL() {
+        let createdAt = Date(timeIntervalSince1970: 1_760_000_200)
+        let deliveryID = UUID()
+        let snapshot = KeyboardBridgeSnapshot(
+            phase: .readyToInsert,
+            finalText: "待上屏文本",
+            deliveryID: deliveryID,
+            deliveryCreatedAt: createdAt,
+            hostHeartbeatAt: createdAt,
+            updatedAt: createdAt
+        )
+
+        let afterHeartbeat = snapshot.withHostHeartbeat(createdAt.addingTimeInterval(115))
+        XCTAssertEqual(afterHeartbeat.deliveryCreatedAt, createdAt)
+        XCTAssertFalse(afterHeartbeat.isDeliveryExpired(now: createdAt.addingTimeInterval(115), maxAge: 120))
+
+        let afterExpiry = afterHeartbeat.withHostHeartbeat(createdAt.addingTimeInterval(125))
+        XCTAssertEqual(afterExpiry.deliveryCreatedAt, createdAt)
+        XCTAssertTrue(afterExpiry.isDeliveryExpired(now: createdAt.addingTimeInterval(125), maxAge: 120))
+        XCTAssertNil(afterExpiry.pendingDelivery(lastConsumedDeliveryID: nil, now: createdAt.addingTimeInterval(125), maxAge: 120))
+    }
+
     func testDeliveryConsumerIsIdempotentAndRejectsDuplicateOrExpiredDeliveries() {
         let now = Date(timeIntervalSince1970: 1_760_000_200)
         let deliveryID = UUID()
@@ -99,6 +131,7 @@ final class KeyboardIPCTests: XCTestCase {
             phase: .readyToInsert,
             finalText: "直接上屏内容",
             deliveryID: deliveryID,
+            deliveryCreatedAt: now,
             updatedAt: now
         )
 
@@ -124,6 +157,7 @@ final class KeyboardIPCTests: XCTestCase {
             phase: .readyToInsert,
             finalText: "下一条内容",
             deliveryID: nextDeliveryID,
+            deliveryCreatedAt: now.addingTimeInterval(5),
             updatedAt: now.addingTimeInterval(5)
         )
         let second = first.consumer.evaluate(snapshot: nextSnapshot, now: now.addingTimeInterval(6))
@@ -132,7 +166,7 @@ final class KeyboardIPCTests: XCTestCase {
         XCTAssertEqual(second.textToInsert, "下一条内容")
     }
 
-    func testPurgeExpiredDeliveryClearsFinalTextAndPreservesHeartbeat() throws {
+    func testPurgeExpiredDeliveryClearsFinalTextEvenAfterHeartbeats() async throws {
         let store = KeyboardIPCStore(directoryURL: tempDirectory)
         let createdAt = Date(timeIntervalSince1970: 1_760_000_300)
         let snapshot = KeyboardBridgeSnapshot(
@@ -140,20 +174,31 @@ final class KeyboardIPCTests: XCTestCase {
             previewText: "预览",
             finalText: "敏感正文",
             deliveryID: UUID(),
+            deliveryCreatedAt: createdAt,
             hostHeartbeatAt: createdAt,
             updatedAt: createdAt
         )
-        XCTAssertTrue(store.writeSnapshot(snapshot))
+        let wroteInitial = await store.writeSnapshot(snapshot)
+        XCTAssertTrue(wroteInitial)
 
-        XCTAssertFalse(store.purgeExpiredDeliveryIfNeeded(now: createdAt.addingTimeInterval(30), maxAge: 120))
-        XCTAssertTrue(store.purgeExpiredDeliveryIfNeeded(now: createdAt.addingTimeInterval(150), maxAge: 120))
+        // Simulate heartbeat refresh at +100s (must not extend deliveryCreatedAt)
+        let heartbeatAt = createdAt.addingTimeInterval(100)
+        let wroteHeartbeat = await store.writeSnapshot(snapshot.withHostHeartbeat(heartbeatAt))
+        XCTAssertTrue(wroteHeartbeat)
 
-        let cleaned = try XCTUnwrap(store.readSnapshot())
+        let purgedBeforeExpiry = await store.purgeExpiredDeliveryIfNeeded(now: createdAt.addingTimeInterval(110), maxAge: 120)
+        XCTAssertFalse(purgedBeforeExpiry)
+        let purgedAfterExpiry = await store.purgeExpiredDeliveryIfNeeded(now: createdAt.addingTimeInterval(125), maxAge: 120)
+        XCTAssertTrue(purgedAfterExpiry)
+
+        let cleanedOpt = await store.readSnapshot()
+        let cleaned = try XCTUnwrap(cleanedOpt)
         XCTAssertEqual(cleaned.phase, .idle)
         XCTAssertNil(cleaned.finalText)
         XCTAssertNil(cleaned.previewText)
         XCTAssertNil(cleaned.deliveryID)
-        XCTAssertEqual(cleaned.hostHeartbeatAt, createdAt)
+        XCTAssertNil(cleaned.deliveryCreatedAt)
+        XCTAssertEqual(cleaned.hostHeartbeatAt, heartbeatAt)
     }
 
     func testAudioBarsFromLevelProducesSymmetricNormalizedFiveBars() {

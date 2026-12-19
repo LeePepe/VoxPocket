@@ -1,8 +1,10 @@
 import Foundation
 
-/// App Group 共享目录的原子读写存储（支持注入临时目录以实现零真实 App Group 依赖的单元测试）。
-public struct KeyboardIPCStore: Sendable {
-    public let directoryURL: URL?
+/// App Group 共享目录的异步串行存储（`actor` 隔离，彻底杜绝主线程同步磁盘 I/O，遵守宪法 III）。
+///
+/// 支持注入临时目录 URL 以实现零真实 App Group 依赖的单元测试。
+public actor KeyboardIPCStore {
+    public nonisolated let directoryURL: URL?
 
     public init(directoryURL: URL?) {
         self.directoryURL = directoryURL
@@ -19,15 +21,15 @@ public struct KeyboardIPCStore: Sendable {
         return KeyboardIPCStore(directoryURL: baseURL)
     }
 
-    public var isAvailable: Bool {
+    public nonisolated var isAvailable: Bool {
         directoryURL != nil
     }
 
-    public var snapshotURL: URL? {
+    public nonisolated var snapshotURL: URL? {
         directoryURL?.appendingPathComponent(KeyboardBridgeConstants.snapshotFileName, isDirectory: false)
     }
 
-    public var commandURL: URL? {
+    public nonisolated var commandURL: URL? {
         directoryURL?.appendingPathComponent(KeyboardBridgeConstants.commandFileName, isDirectory: false)
     }
 
@@ -53,6 +55,7 @@ public struct KeyboardIPCStore: Sendable {
             previewText: decoded.previewText,
             finalText: decoded.finalText,
             deliveryID: decoded.deliveryID,
+            deliveryCreatedAt: decoded.deliveryCreatedAt,
             errorMessage: decoded.errorMessage,
             hostHeartbeatAt: decoded.hostHeartbeatAt,
             updatedAt: decoded.updatedAt
@@ -99,8 +102,7 @@ public struct KeyboardIPCStore: Sendable {
         maxAge: TimeInterval = KeyboardBridgeConstants.defaultDeliveryTTL
     ) -> Bool {
         guard let snapshot = readSnapshot(),
-              snapshot.phase == .readyToInsert,
-              now.timeIntervalSince(snapshot.updatedAt) > maxAge else {
+              snapshot.isDeliveryExpired(now: now, maxAge: maxAge) else {
             return false
         }
         return writeSnapshot(snapshot.clearingDelivery(preservingHeartbeat: true, now: now))

@@ -6,6 +6,7 @@ import UIKit
 /// 自定义语音键盘的轻量化 `@MainActor` 状态机与 IPC 驱动层。
 ///
 /// 仅依赖 `KeyboardIPC`（无 WhisperKit/LokiKit/VoxPresentation 依赖），严控键盘扩展 ~48MB 内存上限。
+/// 所有 App Group 文件读写均经 `actor KeyboardIPCStore` 异步离主线程执行（宪法 III）。
 /// 隐私（宪法 IV）：严禁在日志或控制台输出任何转写/预览/上屏文本。
 @MainActor
 final class VoxKeyboardBridgeViewModel: ObservableObject {
@@ -29,6 +30,7 @@ final class VoxKeyboardBridgeViewModel: ObservableObject {
     private var pendingStartTask: Task<Void, Never>?
     private var feedbackClearTask: Task<Void, Never>?
     private var deleteRepeatTask: Task<Void, Never>?
+    private var refreshTask: Task<Void, Never>?
 
     init(
         store: KeyboardIPCStore = .appGroupStore(),
@@ -53,6 +55,7 @@ final class VoxKeyboardBridgeViewModel: ObservableObject {
         pendingStartTask?.cancel()
         feedbackClearTask?.cancel()
         deleteRepeatTask?.cancel()
+        refreshTask?.cancel()
     }
 
     var isHostConnected: Bool {
@@ -113,21 +116,21 @@ final class VoxKeyboardBridgeViewModel: ObservableObject {
         self.needsInputModeSwitchKey = needsInputModeSwitchKey
         self.returnKeyLabel = Self.label(for: returnKeyType)
         if hasFullAccess {
-            refreshFromStoreAndConsumeIfNeeded()
+            scheduleRefresh()
         }
     }
 
     func startObserving() {
         guard stateObserverID == nil else {
-            refreshFromStoreAndConsumeIfNeeded()
+            scheduleRefresh()
             return
         }
         stateObserverID = notifications.observe(name: KeyboardBridgeConstants.stateChangedNotificationName) { [weak self] in
             Task { @MainActor [weak self] in
-                self?.refreshFromStoreAndConsumeIfNeeded()
+                self?.scheduleRefresh()
             }
         }
-        refreshFromStoreAndConsumeIfNeeded()
+        scheduleRefresh()
         if hasFullAccess {
             sendCommand(.ping)
         }
@@ -140,13 +143,22 @@ final class VoxKeyboardBridgeViewModel: ObservableObject {
         }
         pendingStartTask?.cancel()
         pendingStartTask = nil
+        refreshTask?.cancel()
+        refreshTask = nil
         stopContinuousDelete()
     }
 
-    func refreshFromStoreAndConsumeIfNeeded() {
+    func scheduleRefresh() {
+        refreshTask?.cancel()
+        refreshTask = Task { @MainActor [weak self] in
+            await self?.refreshFromStoreAndConsumeIfNeeded()
+        }
+    }
+
+    func refreshFromStoreAndConsumeIfNeeded() async {
         guard hasFullAccess else { return }
-        store.purgeExpiredDeliveryIfNeeded()
-        guard let latest = store.readSnapshot() else { return }
+        _ = await store.purgeExpiredDeliveryIfNeeded()
+        guard !Task.isCancelled, let latest = await store.readSnapshot() else { return }
         snapshot = latest
         if latest.phase != .error {
             localErrorHint = nil
@@ -181,25 +193,27 @@ final class VoxKeyboardBridgeViewModel: ObservableObject {
             return
         }
 
-        refreshFromStoreAndConsumeIfNeeded()
-        if snapshot.isHostHeartbeatFresh() {
-            sendCommand(.startRecording)
-            return
-        }
-
         pendingStartTask?.cancel()
-        isConnectingHost = true
-        let pingStartedAt = Date()
-        sendCommand(.ping)
-
         pendingStartTask = Task { @MainActor [weak self] in
-            defer { self?.isConnectingHost = false }
+            guard let self else { return }
+            await self.refreshFromStoreAndConsumeIfNeeded()
+            guard !Task.isCancelled else { return }
+            if self.snapshot.isHostHeartbeatFresh() {
+                self.sendCommand(.startRecording)
+                return
+            }
+
+            self.isConnectingHost = true
+            defer { self.isConnectingHost = false }
+            let pingStartedAt = Date()
+            self.sendCommand(.ping)
+
             let stepNs: UInt64 = 30_000_000
             let maxIterations = max(1, Int(KeyboardBridgeConstants.defaultPingTimeoutMilliseconds / 30))
             for _ in 0..<maxIterations {
                 try? await Task.sleep(nanoseconds: stepNs)
-                guard !Task.isCancelled, let self else { return }
-                self.refreshFromStoreAndConsumeIfNeeded()
+                guard !Task.isCancelled else { return }
+                await self.refreshFromStoreAndConsumeIfNeeded()
                 if let heartbeat = self.snapshot.hostHeartbeatAt,
                    heartbeat >= pingStartedAt.addingTimeInterval(-1.0),
                    self.snapshot.isHostHeartbeatFresh() {
@@ -207,7 +221,7 @@ final class VoxKeyboardBridgeViewModel: ObservableObject {
                     return
                 }
             }
-            guard !Task.isCancelled, let self else { return }
+            guard !Task.isCancelled else { return }
             self.launchHostAppForWarmSession()
         }
     }
@@ -253,8 +267,12 @@ final class VoxKeyboardBridgeViewModel: ObservableObject {
 
     private func sendCommand(_ kind: KeyboardBridgeCommandKind) {
         let command = KeyboardBridgeCommand(kind: kind)
-        if store.writeCommand(command) {
-            notifications.post(name: KeyboardBridgeConstants.commandNotificationName)
+        let store = self.store
+        let notifications = self.notifications
+        Task {
+            if await store.writeCommand(command) {
+                notifications.post(name: KeyboardBridgeConstants.commandNotificationName)
+            }
         }
     }
 
