@@ -105,8 +105,8 @@ public final class LLMProviderSettingsViewModel: ObservableObject {
     public var speechStatus: String {
         if convergenceStrategy == .localOnly {
             return localASR == .whisperKit
-                ? "仅用本地 WhisperKit（完全离线，首次录音时后台加载模型）"
-                : "仅用本地 Apple Speech（完全离线）"
+                ? "仅用本地 WhisperKit 识别（不发起云端语音请求；首次录音时后台加载模型；大模型优化由下方开关独立控制）"
+                : "仅用本地 Apple Speech 识别（不发起云端语音请求；大模型优化由下方开关独立控制）"
         }
         let localSuffix = localASR == .whisperKit
             ? " · WhisperKit 用于离线/兜底，云端并发预览仍由 Apple Speech 承担"

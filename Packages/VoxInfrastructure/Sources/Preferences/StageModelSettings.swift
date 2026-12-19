@@ -24,7 +24,7 @@ public enum ConvergenceStrategy: String, Codable, CaseIterable, Sendable {
     public var displayName: String {
         switch self {
         case .cloudOnly: return "仅用云端（失败兜底本地）"
-        case .localOnly: return "仅用本地（完全离线）"
+        case .localOnly: return "仅用本地识别（ASR 离线，润色独立控制）"
         case .llmMerge: return "LLM 双路合并（本地 + 云端）"
         }
     }

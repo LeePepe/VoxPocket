@@ -6,11 +6,11 @@
 
 1. **本地 + 云端可配置**：
    - 本地轨支持选择 **Apple Speech**（默认）或 **本地大模型（WhisperKit）**；
-   - 云端轨支持选择 **实时流式**（默认微软 **MAI-Transcribe-2**，可选 GPT 流式）、**云端整段批量**，或通过「仅用本地」关闭云端请求；
+   - 云端轨支持选择 **实时流式**（默认微软 **MAI-Transcribe-2**，可选 GPT 流式）、**云端整段批量**，或通过「仅用本地识别」关闭云端语音识别请求；
    - 实时流式失败时自动降级到云端整段，云端不可用时自动兜底本地轨。
 2. **多路汇聚策略用户可选（默认仅用云端）**：
    - **仅用云端（`cloudOnly`，默认）**：录音时本地 Apple Speech 提供实时预览与静音检测，终稿只采用云端结果；云端失败或未配置时自动兜底本地轨；
-   - **仅用本地（`localOnly`）**：完全离线，不发起云端请求，按所选本地模型运行（`Apple Speech` 或本地 `WhisperKit`）；
+   - **仅用本地识别（`localOnly`）**：仅关闭云端语音识别请求，按所选本地 ASR 模型运行（`Apple Speech` 或本地 `WhisperKit`）；大模型文本优化由下方「启用大模型优化」开关及所选文本模型独立控制（如需完全零云端外发，可同时关闭大模型优化或将文本模型切至 Apple Intelligence）；
    - **LLM 双路合并（`llmMerge`）**：同时保留本地轨与云端轨结果，交由 `LLMTranscriptionMerger` 交叉纠错合并（文本 LLM 不可用时安全回退仅用云端）。
 3. **大模型优化用户可选**：
    - 支持独立的「启用大模型优化」开关（`refinementEnabled`，默认开启）；
@@ -26,8 +26,8 @@
 | `cloudOnly`（默认） | `appleSpeech` / `whisperKit` | 是 | `HybridWhisperTranscriber`（`merger = nil`） | Apple Speech 实时预览 + 云端 Realtime（默认 MAI-Transcribe-2）/ Batch 终稿；当用户选择 `whisperKit` 且云端可用时，设置页明确提示「WhisperKit 当前用于离线/兜底，云端并发时实时预览仍由 Apple Speech 承担」 |
 | `cloudOnly`（默认） | `appleSpeech` | 否 | `AppleSpeechTranscriber` | 云端未配置时兜底 Apple Speech |
 | `cloudOnly`（默认） | `whisperKit` | 否 | `HybridLocalWhisperTranscriber` | 云端未配置时兜底本地 WhisperKit |
-| `localOnly` | `appleSpeech` | 任意 | `AppleSpeechTranscriber` | 纯本地，不发起云端请求 |
-| `localOnly` | `whisperKit` | 任意 | `HybridLocalWhisperTranscriber` | 纯本地 WhisperKit，不发起云端请求 |
+| `localOnly` | `appleSpeech` | 任意 | `AppleSpeechTranscriber` | 仅本地语音识别（不发起云端 ASR 请求；大模型优化独立控制） |
+| `localOnly` | `whisperKit` | 任意 | `HybridLocalWhisperTranscriber` | 仅本地 WhisperKit 语音识别（不发起云端 ASR 请求；大模型优化独立控制） |
 | `llmMerge` | `appleSpeech` / `whisperKit` | 是 | `HybridWhisperTranscriber`（注入 `LLMTranscriptionMerger`） | Apple Speech 与云端双路结果交由已配置的文本 LLM 合并；文本 LLM 未配置时安全回退 `merger = nil` 并提示 |
 | `llmMerge` | 任意 | 否 | 兜底本地轨（按 `localASR`） | 云端不可用时自动兜底本地 |
 
