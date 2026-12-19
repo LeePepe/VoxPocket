@@ -42,6 +42,36 @@ final class VoxSiriBorderBeamTests: XCTestCase {
                           VoxSiriBorderBeamModifier.lapDuration(for: .listening))
     }
 
+    func testBorderBeamPaceIsCalmAndSmooth() {
+        // 放慢流光周期（原 2.3s / 1.4s / 2.5s → 5.8s / 3.6s / 6.2s），确保视觉沉稳舒缓且保持转写略快于录音与润色
+        XCTAssertGreaterThanOrEqual(VoxSiriBorderBeamModifier.lapDuration(for: .listening), 5.0)
+        XCTAssertGreaterThanOrEqual(VoxSiriBorderBeamModifier.lapDuration(for: .transcribing), 3.0)
+        XCTAssertGreaterThanOrEqual(VoxSiriBorderBeamModifier.lapDuration(for: .refining), 5.5)
+        XCTAssertLessThan(VoxSiriBorderBeamModifier.lapDuration(for: .transcribing),
+                          VoxSiriBorderBeamModifier.lapDuration(for: .listening))
+        XCTAssertLessThanOrEqual(VoxSiriBorderBeamModifier.lapDuration(for: .listening),
+                                 VoxSiriBorderBeamModifier.lapDuration(for: .refining))
+    }
+
+    func testRecognitionAndRefiningSpectraHaveClearCoolVsWarmSeparation() {
+        let listeningMean = VoxSiriBorderBeamModifier.meanSpectrumColor(for: .listening)
+        let transcribingMean = VoxSiriBorderBeamModifier.meanSpectrumColor(for: .transcribing)
+        let refiningMean = VoxSiriBorderBeamModifier.meanSpectrumColor(for: .refining)
+
+        // 识别/录音（listening / transcribing）必须为冷青蓝主导（蓝绿通道远高于红通道）
+        XCTAssertGreaterThan(listeningMean.b, listeningMean.r + 0.5,
+                             "listening 流光应为冷青蓝系，避免与润色暖紫/金混淆")
+        XCTAssertGreaterThan(listeningMean.g, listeningMean.r + 0.45)
+        XCTAssertGreaterThan(transcribingMean.b, transcribingMean.r + 0.5,
+                             "transcribing 流光应保持冷蓝识别家族")
+
+        // 修改/润色（refining）必须为高红分量的紫罗兰/洋红/琥珀金系，与冷色识别阶段一眼可辨
+        XCTAssertGreaterThan(refiningMean.r, listeningMean.r + 0.55,
+                             "refining 流光红通道应显著高于 listening，形成明显冷暖区分")
+        XCTAssertGreaterThan(refiningMean.r, transcribingMean.r + 0.55)
+        XCTAssertGreaterThan(refiningMean.r, refiningMean.g + 0.35)
+    }
+
     func testNotchedBoundaryIncludesWingsWallsBottomAndExteriorContour() {
         let size = CGSize(width: 336, height: 148)
         let camera = CGSize(width: 192, height: 36)

@@ -77,13 +77,13 @@ public struct VoxWaveform: View {
         case .rest:
             return maxHeight * Self.restRatio
         case .shimmer:
-            // 一道行波（0…1），相邻柱相位差营造扫过感。
-            let wave = (sin(t * 3.4 - Double(index) * 0.9) + 1) / 2
+            // 一道舒缓行波（0…1），相邻柱相位差营造扫过感。
+            let wave = (sin(t * 2.0 - Double(index) * 0.9) + 1) / 2
             return minHeight + span * CGFloat(0.32 + 0.68 * wave)
         case .live:
             // 中间柱权重高、两侧低，形成对称波形；叠加轻微相位摆动。
             let center = 1 - abs(Double(index) - 2) / 2.6
-            let wobble = (sin(t * 6 + Double(index) * 1.25) + 1) / 2
+            let wobble = (sin(t * 3.6 + Double(index) * 1.25) + 1) / 2
             let amplitude = smoothedLevel * (0.55 + 0.45 * center)
             let dynamic = amplitude * (0.6 + 0.4 * wobble)
             return minHeight + span * CGFloat(max(0.1, min(1, dynamic)))

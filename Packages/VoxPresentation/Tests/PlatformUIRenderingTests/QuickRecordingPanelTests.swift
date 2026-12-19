@@ -26,6 +26,9 @@ final class QuickRecordingPanelTests: XCTestCase {
         panel.hasShadow = false
         XCTAssertEqual(panel.constrainFrameRect(placement.panelFrame, to: screen), placement.panelFrame,
                        "系统窗口约束回调不得把贴顶岛体推到菜单栏下方")
+        XCTAssertEqual(panel.constrainFrameRect(placement.panelFrame, to: nil), placement.panelFrame,
+                       "AppKit 传入 nil screen 时同样不得把贴顶岛体推到菜单栏下方")
+        XCTAssertGreaterThanOrEqual(panel.level.rawValue, NSWindow.Level.statusBar.rawValue)
         let host = NSHostingView(rootView: QuickRecordingIslandView(status: .idle, transcript: ""))
         host.wantsLayer = true
         host.layer?.backgroundColor = .clear
