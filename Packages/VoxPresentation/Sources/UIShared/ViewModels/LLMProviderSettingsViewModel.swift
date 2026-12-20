@@ -83,6 +83,7 @@ public final class LLMProviderSettingsViewModel: ObservableObject {
     @Published public var volcengineEndpointDraft = ""
     @Published public private(set) var volcengineStatusMessage: String?
     @Published public private(set) var volcengineStatusIsError: Bool = false
+    @Published public private(set) var isMutatingVolcengineCredentials: Bool = false
     @Published public private(set) var availability: ModelSettingsAvailability
     private var savedRealtimeDeployment = ""
     private var savedGPTRealtimeDeployment = ""
@@ -329,6 +330,7 @@ public final class LLMProviderSettingsViewModel: ObservableObject {
     }
 
     public func saveVolcengineCredentials() async {
+        guard !isMutatingVolcengineCredentials else { return }
         guard let volcengineActions else {
             volcengineStatusIsError = true
             volcengineStatusMessage = "当前视图未接入 Keychain 存储。"
@@ -340,6 +342,8 @@ public final class LLMProviderSettingsViewModel: ObservableObject {
             resourceID: volcengineResourceIDDraft,
             endpoint: volcengineEndpointDraft
         )
+        isMutatingVolcengineCredentials = true
+        defer { isMutatingVolcengineCredentials = false }
         do {
             availability = try await volcengineActions.save(credentials)
             // 保存成功后立即清空内存中的 Access Token 草稿，避免明文长期滞留或回显。
@@ -362,11 +366,14 @@ public final class LLMProviderSettingsViewModel: ObservableObject {
     }
 
     public func clearVolcengineCredentials() async {
+        guard !isMutatingVolcengineCredentials else { return }
         guard let volcengineActions else {
             volcengineStatusIsError = true
             volcengineStatusMessage = "当前视图未接入 Keychain 存储。"
             return
         }
+        isMutatingVolcengineCredentials = true
+        defer { isMutatingVolcengineCredentials = false }
         do {
             availability = try await volcengineActions.clear()
             volcengineAppIDDraft = ""

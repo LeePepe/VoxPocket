@@ -259,18 +259,37 @@ struct SystemKeychainItemBackend: KeychainItemBackend {
     }
 }
 
-/// 后台串行执行器，保证所有真实 Keychain 系统调用在非主线程顺序完成。
-private actor KeychainOperationSerializer {
+/// 严格 FIFO 串行后台调度器（基于串行 `DispatchQueue`，杜绝 actor reentrancy 导致的
+/// save/clear/load 乱序执行或旧快照回写缓存）。
+private final class KeychainOperationSerializer: Sendable {
+    private let queue: DispatchQueue
+
+    init(label: String) {
+        self.queue = DispatchQueue(label: label, qos: .userInitiated)
+    }
+
     func perform<T: Sendable>(_ work: @escaping @Sendable () throws -> T) async throws -> T {
-        try await Task.detached(priority: .userInitiated) {
-            try work()
-        }.value
+        try await withCheckedThrowingContinuation { continuation in
+            queue.async {
+                do {
+                    continuation.resume(returning: try work())
+                } catch {
+                    continuation.resume(throwing: error)
+                }
+            }
+        }
     }
 
     func performNonThrowing<T: Sendable>(_ work: @escaping @Sendable () -> T) async -> T {
-        await Task.detached(priority: .userInitiated) {
-            work()
-        }.value
+        await withCheckedContinuation { continuation in
+            queue.async {
+                continuation.resume(returning: work())
+            }
+        }
+    }
+
+    func performSync<T>(_ work: () throws -> T) rethrows -> T {
+        try queue.sync(execute: work)
     }
 }
 
@@ -302,7 +321,7 @@ public final class KeychainVolcengineCredentialStore: VolcengineCredentialStore,
     private let fallbackStore: InMemoryVolcengineCredentialStore?
     private let backend: any KeychainItemBackend
     private let cache = Mutex(CacheState())
-    private let serializer = KeychainOperationSerializer()
+    private let serializer: KeychainOperationSerializer
 
     public static var isRunningUnderTests: Bool {
         if NSClassFromString("XCTestCase") != nil {
@@ -341,6 +360,7 @@ public final class KeychainVolcengineCredentialStore: VolcengineCredentialStore,
     ) {
         self.service = service
         self.backend = SystemKeychainItemBackend()
+        self.serializer = KeychainOperationSerializer(label: "com.leepepe.voxpocket.keychain.\(service)")
         if useInMemoryForTests && Self.isRunningUnderTests {
             self.fallbackStore = InMemoryVolcengineCredentialStore()
         } else {
@@ -354,10 +374,11 @@ public final class KeychainVolcengineCredentialStore: VolcengineCredentialStore,
     ) {
         self.service = service
         self.backend = backend
+        self.serializer = KeychainOperationSerializer(label: "com.leepepe.voxpocket.keychain.\(service)")
         self.fallbackStore = nil
     }
 
-    /// 返回当前已缓存的凭据快照（主线程零阻塞）；非主线程首次调用时按需读取 Keychain 并写入缓存。
+    /// 返回当前已缓存的凭据快照（主线程零阻塞）；非主线程首次调用时按需在串行队列读取 Keychain 并写入缓存。
     public func load() -> VolcengineCredentials? {
         if let fallbackStore {
             return fallbackStore.load()
@@ -369,7 +390,9 @@ public final class KeychainVolcengineCredentialStore: VolcengineCredentialStore,
         if Thread.isMainThread {
             return nil
         }
-        return readFromBackendAndCache()
+        return serializer.performSync {
+            self.readFromBackendAndCache()
+        }
     }
 
     public func loadAsync() async -> VolcengineCredentials? {
@@ -387,7 +410,9 @@ public final class KeychainVolcengineCredentialStore: VolcengineCredentialStore,
             try fallbackStore.save(credentials)
             return
         }
-        try writeToBackendAndCache(credentials)
+        try serializer.performSync {
+            try self.writeToBackendAndCache(credentials)
+        }
     }
 
     public func saveAsync(_ credentials: VolcengineCredentials) async throws {
@@ -406,7 +431,9 @@ public final class KeychainVolcengineCredentialStore: VolcengineCredentialStore,
             try fallbackStore.clear()
             return
         }
-        try deleteFromBackendAndCache()
+        try serializer.performSync {
+            try self.deleteFromBackendAndCache()
+        }
     }
 
     public func clearAsync() async throws {

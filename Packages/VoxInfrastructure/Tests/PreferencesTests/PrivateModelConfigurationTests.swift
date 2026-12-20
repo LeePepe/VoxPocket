@@ -316,6 +316,80 @@ final class PrivateModelConfigurationTests: XCTestCase {
         XCTAssertEqual(backend.copyMatchingCount, 0)
     }
 
+    func testOverlappingSaveClearAndRefreshAreStrictlySerializedWithoutStaleRestore() async throws {
+        let backend = FakeKeychainItemBackend()
+        let store = KeychainVolcengineCredentialStore(
+            service: "com.leepepe.voxpocket.fake-serial",
+            backend: backend
+        )
+
+        // 在首次 save 进入 backend.add 时阻塞，随后并发提交 clear 与 load，验证三者严格按 FIFO 串行执行：
+        // save 完整结束后 clear 才开始，clear 完成后 load 读到 nil，且绝不会被旧 save 回写恢复。
+        let allowAddFinish = DispatchSemaphore(value: 0)
+        var saveTask: Task<Void, any Error>?
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            backend.configureAddGate(
+                onEnter: { continuation.resume() },
+                release: allowAddFinish
+            )
+            let first = VolcengineCredentials(appID: "1234500001", accessToken: "token-serial-1")
+            saveTask = Task {
+                try await store.saveAsync(first)
+            }
+        }
+
+        let clearTask = Task {
+            try await store.clearAsync()
+        }
+        let refreshTask = Task {
+            await store.loadAsync()
+        }
+
+        // 在 save 尚未释放前，clear 与 load 不得抢跑执行
+        try await Task.sleep(for: .milliseconds(30))
+        XCTAssertEqual(backend.deleteCount, 0)
+        XCTAssertEqual(backend.copyMatchingCount, 0)
+
+        allowAddFinish.signal()
+        try await saveTask?.value
+        try await clearTask.value
+        let refreshed = await refreshTask.value
+
+        XCTAssertNil(refreshed)
+        XCTAssertNil(store.load())
+        XCTAssertEqual(backend.operationLog, ["update", "add", "delete", "copyMatching"])
+        XCTAssertTrue(backend.allCallsOffMainThread)
+
+        // 反向验证：先阻塞 load（读旧值），并发发起 save（新值），确保旧 load 不会把新 save 的缓存覆盖回旧值。
+        let second = VolcengineCredentials(appID: "1234500002", accessToken: "token-serial-2")
+        try await store.saveAsync(second)
+        let allowReadFinish = DispatchSemaphore(value: 0)
+        var staleReadTask: Task<VolcengineCredentials?, Never>?
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            backend.configureReadGate(
+                onEnter: { continuation.resume() },
+                release: allowReadFinish
+            )
+            staleReadTask = Task {
+                await store.loadAsync()
+            }
+        }
+
+        let third = VolcengineCredentials(appID: "1234500003", accessToken: "token-serial-3")
+        let newerSaveTask = Task {
+            try await store.saveAsync(third)
+        }
+        try await Task.sleep(for: .milliseconds(30))
+        allowReadFinish.signal()
+
+        let readResult = await staleReadTask?.value
+        try await newerSaveTask.value
+        XCTAssertEqual(readResult, second)
+        XCTAssertEqual(store.load(), third)
+        let finalLoaded = await store.loadAsync()
+        XCTAssertEqual(finalLoaded, third)
+    }
+
     private func expectFailure(_ url: URL, _ expected: PrivateModelConfigurationError) async {
         do {
             _ = try await DefaultPrivateModelConfigurationLoader(fileURL: url).load(environment: [:])
@@ -341,6 +415,12 @@ final class PrivateModelConfigurationTests: XCTestCase {
 }
 
 private final class FakeKeychainItemBackend: KeychainItemBackend, Sendable {
+    // Sendable: DispatchSemaphore is thread-safe for signaling/waiting across the test and background serial queue.
+    private struct Gate: @unchecked Sendable {
+        let onEnter: @Sendable () -> Void
+        let release: DispatchSemaphore
+    }
+
     private struct State: Sendable {
         var stored: Data?
         var failNextUpdate: Bool = false
@@ -349,6 +429,9 @@ private final class FakeKeychainItemBackend: KeychainItemBackend, Sendable {
         var updateCount: Int = 0
         var deleteCount: Int = 0
         var allCallsOffMainThread: Bool = true
+        var operationLog: [String] = []
+        var addGate: Gate?
+        var readGate: Gate?
     }
 
     private let state = Mutex(State())
@@ -357,16 +440,35 @@ private final class FakeKeychainItemBackend: KeychainItemBackend, Sendable {
     var addCount: Int { state.withLock { $0.addCount } }
     var deleteCount: Int { state.withLock { $0.deleteCount } }
     var allCallsOffMainThread: Bool { state.withLock { $0.allCallsOffMainThread } }
+    var operationLog: [String] { state.withLock { $0.operationLog } }
 
     func setFailNextUpdate(_ value: Bool) {
         state.withLock { $0.failNextUpdate = value }
     }
 
+    func configureAddGate(onEnter: @escaping @Sendable () -> Void, release: DispatchSemaphore) {
+        state.withLock { $0.addGate = Gate(onEnter: onEnter, release: release) }
+    }
+
+    func configureReadGate(onEnter: @escaping @Sendable () -> Void, release: DispatchSemaphore) {
+        state.withLock { $0.readGate = Gate(onEnter: onEnter, release: release) }
+    }
+
     func copyMatching(service: String, account: String) -> (status: OSStatus, data: Data?) {
         let onMain = Thread.isMainThread
-        return state.withLock { state in
+        let gate = state.withLock { state -> Gate? in
             state.copyMatchingCount += 1
+            state.operationLog.append("copyMatching")
             if onMain { state.allCallsOffMainThread = false }
+            let next = state.readGate
+            state.readGate = nil
+            return next
+        }
+        if let gate {
+            gate.onEnter()
+            gate.release.wait()
+        }
+        return state.withLock { state in
             guard let data = state.stored else { return (errSecItemNotFound, nil) }
             return (errSecSuccess, data)
         }
@@ -376,6 +478,7 @@ private final class FakeKeychainItemBackend: KeychainItemBackend, Sendable {
         let onMain = Thread.isMainThread
         return state.withLock { state in
             state.updateCount += 1
+            state.operationLog.append("update")
             if onMain { state.allCallsOffMainThread = false }
             guard state.stored != nil else { return errSecItemNotFound }
             if state.failNextUpdate { return errSecInteractionNotAllowed }
@@ -386,9 +489,19 @@ private final class FakeKeychainItemBackend: KeychainItemBackend, Sendable {
 
     func add(service: String, account: String, data: Data) -> OSStatus {
         let onMain = Thread.isMainThread
-        return state.withLock { state in
+        let gate = state.withLock { state -> Gate? in
             state.addCount += 1
+            state.operationLog.append("add")
             if onMain { state.allCallsOffMainThread = false }
+            let next = state.addGate
+            state.addGate = nil
+            return next
+        }
+        if let gate {
+            gate.onEnter()
+            gate.release.wait()
+        }
+        return state.withLock { state in
             if state.stored != nil { return errSecDuplicateItem }
             state.stored = data
             return errSecSuccess
@@ -399,6 +512,7 @@ private final class FakeKeychainItemBackend: KeychainItemBackend, Sendable {
         let onMain = Thread.isMainThread
         return state.withLock { state in
             state.deleteCount += 1
+            state.operationLog.append("delete")
             if onMain { state.allCallsOffMainThread = false }
             guard state.stored != nil else { return errSecItemNotFound }
             state.stored = nil

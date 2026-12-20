@@ -95,14 +95,14 @@ public struct VolcengineCredentialsSettingsSection: View {
                     Task { await viewModel.saveVolcengineCredentials() }
                 }
                 .buttonStyle(.borderedProminent)
-                .disabled(!viewModel.canEditVolcengineKeychain)
+                .disabled(!viewModel.canEditVolcengineKeychain || viewModel.isMutatingVolcengineCredentials)
                 .accessibilityIdentifier("\(identifierPrefix).volcengineSave")
 
                 Button("清除凭据", role: .destructive) {
                     Task { await viewModel.clearVolcengineCredentials() }
                 }
                 .buttonStyle(.bordered)
-                .disabled(!viewModel.canEditVolcengineKeychain)
+                .disabled(!viewModel.canEditVolcengineKeychain || viewModel.isMutatingVolcengineCredentials)
                 .accessibilityIdentifier("\(identifierPrefix).volcengineClear")
             }
 
