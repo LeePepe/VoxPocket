@@ -79,20 +79,33 @@ Recorded audio, live/final transcripts, and refined user text are sensitive user
 
 ### V. Secrets & External-Vendor Hygiene (NON-NEGOTIABLE)
 - No hardcoded secrets, API keys, or tokens in source. Only the App shell (`VoxPocketApp`)
-  reads environment variables and the sandbox `config.private.json`; `VoxKit` never reads
-  environment variables, `UserDefaults`, `Bundle`, `Keychain`, or uninjected file paths.
-  Keys normally come from environment variables (`whisperkey`, `kimikey`/`AZURE_API_KEY`,
+  reads environment variables, device-local Apple Keychain items, and the sandbox
+  `config.private.json`; `VoxKit` never reads environment variables, `UserDefaults`, `Bundle`,
+  `Keychain`, or uninjected file paths. Keys normally come from environment variables
+  (`whisperkey`, `kimikey`/`AZURE_API_KEY`, `VOLCENGINE_APP_ID`/`VOLCENGINE_ACCESS_TOKEN`,
   `LOKI_TOKEN`, `CLAUDE_API_KEY`/`ANTHROPIC_API_KEY`) and are injected into the SDK.
   Validate required keys are present at startup; fail fast with a clear message.
 - VoxKit receives credentials exclusively through `CredentialProvider` and its `Credential`
   value type, whose `description`, `debugDescription`, and `customMirror` are redacted; it
   receives storage paths only through `VoxStorageLocations`.
-- Azure model credentials may alternatively come from the user-approved runtime file
-  `Application Support/VoxPocket/config.private.json` inside the app sandbox (approved 2026-09-09).
-  Require an owner-only regular file (0600), exclude it from backups, Git and application bundles,
-  and never log its contents or decoder errors. Commit only a credential-free template.
-  This enables ordinary app launches without a credential-injecting launcher; existing environment
-  variables remain supported. Other credentials retain their existing environment-only contract.
+- Configured cloud model credentials (including Azure and Volcengine/Doubao Seed-ASR) may
+  alternatively come from:
+  1. The user-approved runtime file `Application Support/VoxPocket/config.private.json` inside
+     the app sandbox (approved 2026-09-09; expanded to configured cloud model credentials on
+     2026-12-20). Require an owner-only regular file (0600), exclude it from backups, Git and
+     application bundles, and never log its contents or decoder errors. Commit only a
+     credential-free template.
+  2. For user-entered third-party cloud model credentials in Settings (such as Volcengine/Doubao
+     Seed-ASR `AppID` and `Access Token`), the App shell (`VoxPocketApp`) may store and read
+     them via system **Apple Keychain** using device-local protection
+     (`kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`, never `kSecAttrSynchronizable` /
+     iCloud Keychain sync). Keychain credentials never enter `UserDefaults`, the App Group,
+     logs, telemetry, or application bundles, and automated tests must use in-memory mocks
+     rather than touching the real system Keychain.
+  This enables ordinary macOS and iOS launches without a credential-injecting launcher while
+  preserving `VoxKit`'s R1 zero-ambient-credential boundary; existing environment variables
+  remain highest-priority and supported. Other credentials retain their existing
+  environment-only contract.
 - No Microsoft-specific identifiers in committed code: no Azure resource IDs, tenant IDs,
   Microsoft account references, Windows registry paths, OneDrive/SharePoint/Teams fields,
   or Microsoft copyright notices. Endpoints must come from config/env, not literals. Non-public
@@ -172,4 +185,6 @@ adoption, credentials, CI-gate changes, delivery changes, or shared-telemetry ed
 
 **Amendment (2026-12-20)**: Amend Principle IV for cross-device Shared Custom Vocabulary (macOS & iOS): (1) user-managed custom vocabulary entries and optional auto-learned corrections may sync exclusively via the user's personal Apple ID CloudKit Private Database (`iCloud.com.leepepe.voxpocket`), with user-controlled sync toggle and one-tap clear; (2) sending active vocabulary entries as recognition hints or refinement context to user-configured cloud ASR/LLM providers is authorized under an explicit user-controlled opt-in setting (on-device hints and local matching stay local); (3) vocabulary contents remain strictly prohibited from logs and telemetry (metrics/counts/status codes only).
 
-**Version**: 1.7.0 | **Ratified**: 2026-07-15 | **Last Amended**: 2026-12-20
+**Amendment (2026-12-20, Principle V)**: Amend Principle V for App-shell device-local Apple Keychain cloud credentials and expanded private config scope: (1) authorize the App shell (`VoxPocketApp`) to store user-entered third-party cloud model credentials (such as Volcengine/Doubao Seed-ASR `AppID`/`Access Token`) in device-local Apple Keychain (`kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`, never iCloud Keychain synced, never in `UserDefaults`, App Group, logs, telemetry, or app bundles, and never accessed directly in automated tests); (2) expand `Application Support/VoxPocket/config.private.json` (`0600`, backup-excluded) scope from Azure-only to configured cloud model credentials (including Azure and Volcengine); (3) preserve `VoxKit`'s R1 zero-ambient-credential boundary (all credentials injected by the App shell).
+
+**Version**: 1.8.0 | **Ratified**: 2026-07-15 | **Last Amended**: 2026-12-20

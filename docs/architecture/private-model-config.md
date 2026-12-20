@@ -1,10 +1,10 @@
 # 本机模型配置
 
-用户于 2026-09-09 批准 Azure 凭据从本机私密配置读取。代码和空模板可以提交；私密文件不提交、不嵌入安装包。0600 是访问权限控制，不是加密。
+用户于 2026-09-09 批准 Azure 凭据从本机私密配置读取；2026-12-20 宪法 V 修订将其范围扩展为已配置的云端模型凭据（含 Azure、Volcengine/豆包 Seed-ASR 等），并授权 App 壳使用设备本地 Apple Keychain（`kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`，不同步 iCloud Keychain）存储用户在设置页录入的第三方云端模型凭据。代码和空模板可以提交；私密文件不提交、不嵌入安装包。0600 是访问权限控制，不是加密。`VoxKit` 本身继续遵守 R1 边界，绝不读取环境变量、Keychain 或未注入文件。
 
 ## 配置位置与使用
 
-复制仓库根目录 `config.example.json` 的结构到 App 沙箱的 `Library/Application Support/VoxPocket/config.private.json`，填写资源 HTTPS 根地址、API key、语音和精炼 deployment 名，然后设置 `chmod 600`。部署名可能不同于模型名。
+复制仓库根目录 `config.example.json` 的结构到 App 沙箱的 `Library/Application Support/VoxPocket/config.private.json`，填写已配置云端模型的凭据字段（如 Azure 的资源 HTTPS 根地址、API key 与部署名，或 Volcengine 的 `appID` / `accessToken` 与可选 `resourceID` / `endpoint`），然后设置 `chmod 600`。部署名可能不同于模型名。
 
 macOS 当前 bundle 的实际位置：
 
@@ -12,7 +12,7 @@ macOS 当前 bundle 的实际位置：
 ~/Library/Containers/com.leepepe.voxpocket/Data/Library/Application Support/VoxPocket/config.private.json
 ```
 
-iOS 使用其应用沙箱内同一相对路径。本轮不提供 iOS 文件导入器或设置编辑器。文件修改后重启生效；普通 Finder 启动不再依赖终端环境。已有精炼服务商偏好仍保留；macOS 在“设置 → 语音与文本”选择精炼服务商，iOS 保留原“我的 → 模型服务”入口。
+iOS 使用其应用沙箱内同一相对路径。对于支持在设置页录入的第三方云端凭据（如豆包 / 火山引擎 Seed-ASR 的 `AppID` 与 `Access Token`），macOS 与 iOS 均可通过设置页保存至设备本地 Apple Keychain（优先级：环境变量 > Keychain > `config.private.json`），保存后在下一次录音立即生效且绝不进入 `UserDefaults`、App Group、iCloud Keychain、日志或遥测。`config.private.json` 修改后仍需重启生效；普通 Finder 启动不再依赖终端环境。已有精炼服务商偏好仍保留；macOS 在“设置 → 语音与文本”选择精炼服务商，iOS 保留原“我的 → 模型服务”入口。
 
 ### macOS 分阶段模型设置
 
@@ -45,7 +45,7 @@ MAI-Transcribe-2 流式转写并填写对应部署名。也可在设置的「实
 - 只读取固定沙箱路径，不搜索仓库、不搜索 bundle、不接受配置中的任意文件路径。
 - 文件必须为当前用户所有的普通文件，权限 0600、大小不超过 64 KiB；拒绝符号链接和非普通文件。加载时排除系统备份。
 - endpoint 必须为无用户名/密码、query、fragment 的 HTTPS 根地址；部署名只接受安全的短标识。JSON/权限/字段错误只返回固定诊断，不回显输入、密钥或解码器正文。
-- 环境变量字段覆盖文件默认值，兼容旧密钥别名；不将配置写入全局环境或 UserDefaults。
+- 环境变量字段覆盖 Keychain 与文件默认值，兼容旧密钥别名；不将凭据或私密配置写入全局环境、UserDefaults、App Group 或 iCloud Keychain。自动化测试一律使用内存 mock，绝不访问真实系统 Keychain。
 - 不存在文件时保留原环境变量流程；存在但无效时展示固定错误提示并保持服务未启动，`AppStartup` 系统日志只记录固定失败状态。修正文件后重新启动，不静默使用损坏配置。
 - `.gitignore` 与 XcodeGen 排除私密文件及编辑器备份；`scripts/gates/check_private_config.py` 阻止私密文件被跟踪，支持检查归档的 `.app`。秘密扫描保持启用，绝不为真实配置加 allowlist。
 

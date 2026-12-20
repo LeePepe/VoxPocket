@@ -14,7 +14,7 @@ gate:
     mode: ci
 red_lines:
   - 只做组装与平台接线;业务逻辑放进对应 Packages layer(宪法 II)
-  - 私密模型配置只在沙箱运行时读取,不进 Git、日志或安装包;只提交凭据为空的模板(宪法 V)
+  - 私密模型配置只在沙箱运行时读取,用户录入的第三方云端凭据仅存设备本地 Keychain(AfterFirstUnlockThisDeviceOnly,不同步 iCloud),均不进 Git/UserDefaults/App Group/日志/安装包;只提交凭据为空的模板(宪法 V)
   - 转写/精炼文本与音频不进日志或遥测负载(宪法 IV)
   - project.yml 是 Xcode 工程的唯一事实源;改 target 配置必须同步 project.yml
   - 交付只经 TestFlight(testflight.yml);本地不自动生成、安装或替换交付 build
