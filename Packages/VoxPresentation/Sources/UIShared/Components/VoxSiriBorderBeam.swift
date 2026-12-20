@@ -90,47 +90,57 @@ public struct VoxSiriBorderBeamModifier: ViewModifier {
 
     public static func lapDuration(for status: RecorderStatus) -> TimeInterval {
         switch status {
-        case .listening: return 2.3
-        case .transcribing: return 1.4
-        case .refining: return 2.5
-        case .error, .idle, .done: return 2.8
+        case .listening: return 5.8
+        case .transcribing: return 3.6
+        case .refining: return 6.2
+        case .error, .idle, .done: return 6.8
         }
     }
 
+    public static func meanSpectrumColor(for status: RecorderStatus) -> (r: Double, g: Double, b: Double) {
+        let stops = Array(siriSpectrum(for: status).dropLast())
+        guard !stops.isEmpty else { return (0, 0, 0) }
+        let count = Double(stops.count)
+        let sum = stops.reduce((r: 0.0, g: 0.0, b: 0.0)) { ($0.r + $1.r, $0.g + $1.g, $0.b + $1.b) }
+        return (sum.r / count, sum.g / count, sum.b / count)
+    }
+
     /// 100% 满明度零黑灰（+White Tint）多彩闭合环路色板
+    ///
+    /// - 识别/录音（`.listening` / `.transcribing`）：冷色青蓝系，清透冷静，一眼可辨正在收音/识别；
+    /// - 修改/润色（`.refining`）：暖金/紫罗兰/山茶粉红系，与冷色识别阶段形成鲜明冷暖区分。
     public static func siriSpectrum(for status: RecorderStatus) -> [(r: Double, g: Double, b: Double)] {
         switch status {
         case .listening:
-            // Siri 暖彩五色闭合光谱（水晶青 -> 鸢尾紫 -> 冰透山茶粉红 #F45B69 -> 晨曦珊瑚 #FF6B57 -> 暖香槟金）
+            // 识别/录音：清透青蓝五色闭合光谱（水晶青 -> 天空蓝 -> 冰湖青 -> 薄荷碧 -> 钴蓝）
             return [
-                (0.00, 0.83, 1.00),
-                (0.56, 0.41, 1.00),
-                (0.957, 0.357, 0.412),
-                (1.00, 0.42, 0.34),
-                (1.00, 0.82, 0.25),
-                (0.00, 0.83, 1.00)
+                (0.00, 0.84, 0.92),
+                (0.14, 0.68, 1.00),
+                (0.06, 0.80, 0.84),
+                (0.16, 0.88, 0.74),
+                (0.24, 0.62, 0.98),
+                (0.00, 0.84, 0.92)
             ]
         case .transcribing:
-            // 七彩高速收束闭合光谱
+            // 识别收尾：深邃靛蓝/冰青闭合光谱（与录音同属冷色识别系，略提明度与速率表示收束）
             return [
-                (0.22, 0.60, 1.00),
-                (0.00, 0.88, 0.94),
-                (0.19, 0.89, 0.56),
-                (1.00, 0.83, 0.25),
-                (1.00, 0.52, 0.28),
-                (0.957, 0.357, 0.412),
-                (0.22, 0.60, 1.00)
+                (0.18, 0.56, 1.00),
+                (0.00, 0.86, 0.96),
+                (0.32, 0.52, 1.00),
+                (0.10, 0.76, 0.98),
+                (0.24, 0.48, 0.98),
+                (0.18, 0.56, 1.00)
             ]
         case .refining:
-            // Apple Intelligence 冷极光六色闭合光谱（薄荷青 -> 天空青 -> 电光蓝 -> 紫罗兰 -> 霓虹洋红 -> 樱花粉）
+            // 修改/润色：紫罗兰 → 霓虹洋红 → 珊瑚琥珀金六色闭合光谱（与冷青蓝识别阶段一眼区分）
             return [
-                (0.19, 0.91, 0.72),
-                (0.00, 0.83, 1.00),
-                (0.28, 0.58, 1.00),
-                (0.64, 0.40, 1.00),
-                (0.96, 0.36, 1.00),
-                (0.96, 0.41, 0.61),
-                (0.19, 0.91, 0.72)
+                (0.76, 0.36, 1.00),
+                (0.96, 0.36, 0.84),
+                (0.98, 0.42, 0.48),
+                (1.00, 0.66, 0.24),
+                (0.96, 0.46, 0.64),
+                (0.64, 0.38, 1.00),
+                (0.76, 0.36, 1.00)
             ]
         case .error:
             // 清透暖珀山茶警示闭合光谱
@@ -446,12 +456,14 @@ public struct VoxSiriBorderBeamModifier: ViewModifier {
                         }
                     }
                 }
+                .id(status)
                 .allowsHitTesting(false)
                 .accessibilityHidden(true)
                 .transition(.opacity)
             }
         }
-        .animation(reduceMotion ? nil : .easeInOut(duration: 0.35), value: active)
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.55), value: active)
+        .animation(reduceMotion ? nil : .easeInOut(duration: AtmosphereGlass.transitionDuration), value: status)
     }
 }
 

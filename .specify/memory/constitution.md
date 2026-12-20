@@ -19,7 +19,7 @@ Dependencies flow one way only, and never reverse:
 ```
 VoxPocketApp → VoxPresentation → VoxApplication → VoxInfrastructure (VoxKitBridge)
                                       └──────────→ VoxKit SDK
-VoxKit (remote `LeePepe/VoxKit` exact `0.1.1`: VoxCore, VoxSpeech, VoxSpeechWhisperKit, VoxRefine, VoxLLM, VoxWorkflow,
+VoxKit (remote `LeePepe/VoxKit` exact `0.2.0`: VoxCore, VoxSpeech, VoxSpeechWhisperKit, VoxRefine, VoxLLM, VoxWorkflow,
        VoxWorkflowWhisperKit) → no local or external runtime layer
 VoxInfrastructure → VoxDomain; VoxDomain → no dependencies
 ```
@@ -61,6 +61,21 @@ Recorded audio, live/final transcripts, and refined user text are sensitive user
   `VoxPocketWatch` and `VoxPocket` companion sandboxes is an authorized intra-app companion
   channel provided the received file is immediately claimed into the iPhone app's
   `Application Support/VoxPocket/WatchInbox` sandbox and never logged or sent to telemetry.
+  On iOS, the app-owned App Group container (`group.com.leepepe.voxpocket`) shared exclusively
+  between the `VoxPocket` main app and its bundled `VoxPocketKeyboardExtension` is likewise
+  an authorized intra-app extension sandbox boundary for transient voice-keyboard status and
+  explicitly requested text delivery, provided that delivered text is purged upon consumption
+  ack or TTL expiry, secrets (`config.private.json`) never enter the App Group, and no
+  transcript or refined text ever enters logs or telemetry.
+  User-managed custom vocabulary entries (hotwords/proper nouns and correction mappings,
+  plus auto-learned corrections when enabled) may be persisted and synced exclusively within
+  the user's own Apple ID CloudKit Private Database (`iCloud.com.leepepe.voxpocket`) across
+  their own macOS and iOS devices, with an explicit sync toggle and one-tap clear; vocabulary
+  contents never enter logs or telemetry (only counts and sync status codes). When the user
+  explicitly enables cloud vocabulary hints (opt-in toggle, configurable in Settings), active
+  vocabulary entries may be sent as recognition hints or refinement context alongside audio/
+  transcripts to the user's configured ASR/LLM providers; on-device Apple Speech hints and
+  local matching remain available without cloud transmission.
 
 ### V. Secrets & External-Vendor Hygiene (NON-NEGOTIABLE)
 - No hardcoded secrets, API keys, or tokens in source. Only the App shell (`VoxPocketApp`)
@@ -97,7 +112,7 @@ system boundary before use. Fail fast with a clear message. Never trust external
   test doubles are `Fake*` / `Mock*`. Depend on protocols, not concrete types.
 - **File organization**: many small focused files over few large ones. Functions < 50 lines,
   files < 800 lines, nesting ≤ 4 levels.
-- **VoxKit SDK boundary**: is consumed from `LeePepe/VoxKit` as a remote exact `0.1.1` dependency from phase 4 onward.
+- **VoxKit SDK boundary**: is consumed from `LeePepe/VoxKit` as a remote exact `0.2.0` dependency from phase 4 onward.
   Its SDK redlines are governed by the VoxKit repository.
 - **Non-public project configuration**: Azure hostnames, internal endpoints, and internal issue
   numbers never enter Git; use gitignored local files and commit only synthetic `.example` templates
@@ -122,7 +137,7 @@ system boundary before use. Fail fast with a clear message. Never trust external
   cannot skip; heavy verification (`xcodebuild`, simulator) lives here, not in local hooks.
 - Repository-owned `.githooks/` run the deterministic checks directly, including docs-map and
   freshness on commit. Internal AI Reviewer and PR Actions review responsibilities are unchanged.
-- VoxKit `0.1.1` is verified through the pinned remote package and App iOS Simulator unit tests remain a governance gate.
+- VoxKit `0.2.0` is verified through the pinned remote package and App iOS Simulator unit tests remain a governance gate.
 
 ## Governance
 
@@ -153,4 +168,8 @@ adoption, credentials, CI-gate changes, delivery changes, or shared-telemetry ed
 
 **Amendment (2026-11-15)**: Clarify Principle IV for Apple Watch companion integration (`VoxPocketKit` / `VoxPocketWatch`): encrypted paired-device `WCSession` transfers from the Watch app sandbox into the paired iPhone app's `Application Support/VoxPocket/WatchInbox` sandbox are part of the app's companion sandbox boundary; audio, transcripts, and Todo titles remain strictly prohibited from logs and telemetry.
 
-**Version**: 1.5.0 | **Ratified**: 2026-07-15 | **Last Amended**: 2026-11-15
+**Amendment (2026-12-19)**: Clarify Principle IV for the iOS Custom Keyboard Extension (`VoxPocketKeyboardExtension`): the app-owned App Group (`group.com.leepepe.voxpocket`) shared exclusively between `VoxPocket` and `VoxPocketKeyboardExtension` is part of the app's extension sandbox boundary for transient live preview and explicitly keyboard-requested text delivery (purged on ack or TTL expiry); secrets (`config.private.json`) stay strictly in the main app sandbox, and audio/transcripts/refined text remain prohibited from logs and telemetry. Stage `VoxPocketKeyboard/**` ownership in `VoxPocket/tech-context.md`.
+
+**Amendment (2026-12-20)**: Amend Principle IV for cross-device Shared Custom Vocabulary (macOS & iOS): (1) user-managed custom vocabulary entries and optional auto-learned corrections may sync exclusively via the user's personal Apple ID CloudKit Private Database (`iCloud.com.leepepe.voxpocket`), with user-controlled sync toggle and one-tap clear; (2) sending active vocabulary entries as recognition hints or refinement context to user-configured cloud ASR/LLM providers is authorized under an explicit user-controlled opt-in setting (on-device hints and local matching stay local); (3) vocabulary contents remain strictly prohibited from logs and telemetry (metrics/counts/status codes only).
+
+**Version**: 1.7.0 | **Ratified**: 2026-07-15 | **Last Amended**: 2026-12-20

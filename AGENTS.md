@@ -1,6 +1,6 @@
 # AGENTS.md — VoxPocket
 
-Last-Reviewed: 2026-12-18
+Last-Reviewed: 2026-12-20
 
 VoxPocket is a SwiftUI voice recording and transcription app for macOS and iOS
 (default speech locale `zh-Hans`, text refinement with Apple Intelligence or a
@@ -59,14 +59,15 @@ scripts/verify --policy   # policy only; scripts/verify --layer VoxDomain = one 
 ```
 - LokiKit is the SwiftPM remote dependency https://github.com/LeePepe/shared-telemetry exact `0.2.0`; tag
   `8d85333eb3c039378f116f082d0f59b0b08207a5` → `903f4b9bc01cfcfeba3ce96e13519d841781b40a` is integrity evidence.
-  VoxKit is `https://github.com/LeePepe/VoxKit` exact `0.1.1`; tag `fb3a9e4f289ce6f201a3b625ae21821f8bc39020` →
-  `49ac814412c47ab2c7f46cd736e8fa4640369a0d`. Local overrides via `swift package edit VoxKit --path ../VoxKit`
+  VoxKit is `https://github.com/LeePepe/VoxKit` exact `0.2.0`; tag `3397bf15f4ac72c9587a02b4a8b3d061f587fa69` →
+  `d8f22338a6a8bc6e3b6a872f929f3d2f81251adc`. Local overrides via `swift package edit VoxKit --path ../VoxKit`
   or Xcode local package override must never be committed. Only `../AppleUITesting` lives next to the repository.
   `scripts/verify` runs `scripts/ci/fetch-external-deps.sh`, which checks out AppleUITesting at its pinned SHA when
   missing. `scripts/verify` needs Python 3.11+ first on `PATH`.
 - `pre-commit` keeps the fast staged-layer build/test plus docs map/freshness checks.
-- Local verification is SPM build/test plus deterministic scripts. The app-target
-  `xcodebuild` runs in CI only (`RUN_HEAVY=1 scripts/verify` opts in locally).
+- 6DQ local verification (`scripts/verify`, `pre-commit`, `pre-push`) runs only fast, zero-popup
+  logic tests (`mode: both`); GUI/OCR rendering targets, app-shell GUI/remote probes (`mode: ci`),
+  and `xcodebuild` run in required PR CI (`VERIFY_MODE=ci`) or locally with `RUN_HEAVY=1`.
 - Never `--no-verify`, never weaken or skip tests, never edit policy/gates to pass.
 
 ## Required checks
@@ -94,9 +95,9 @@ emits but does not require. `iOS simulator` and `kimi-review` run on every PR an
 
 ## Red lines
 
-- Privacy (constitution IV): recorded audio, transcripts and refined text never go into
-  logs or telemetry payloads (metrics only: durations, counts, source labels, session IDs),
-  and never leave the app/paired-Watch companion sandbox (`Application Support/VoxPocket/`).
+- Privacy (constitution IV): audio, transcripts, refined text & vocabulary never go into logs or
+  telemetry (metrics only); content stays in app/Watch/Keyboard sandboxes, except user vocabulary
+  synced via personal CloudKit Private DB (`iCloud.com.leepepe.voxpocket`) and opt-in ASR/LLM hints.
 - Secrets (constitution V): no keys or tokens in source. Keys come from environment
   variables. Azure model credentials may come from the runtime-only sandbox file
   `config.private.json` (owner-only 0600, excluded from backups, Git and app bundles,
@@ -122,7 +123,7 @@ repository-contract deviation; it creates no broader exception.
 
 - `shared-ci` `838e10a059979e6732446cb26edc95d173cc7e3a` — https://github.com/LeePepe/shared-ci/blob/838e10a059979e6732446cb26edc95d173cc7e3a/ai/
 - `shared-telemetry` `0.2.0` (`LokiKit`, tag `v0.2.0` `8d85333eb3c039378f116f082d0f59b0b08207a5` → `903f4b9bc01cfcfeba3ce96e13519d841781b40a`, guarded in `scripts/ci/fetch-external-deps.sh`) — https://github.com/LeePepe/shared-telemetry/tree/0.2.0/ai/ (https://github.com/LeePepe/shared-telemetry/blob/v0.2.0/ai/)
-- `VoxKit` `0.1.1` (tag `0.1.1` `fb3a9e4f289ce6f201a3b625ae21821f8bc39020` → `49ac814412c47ab2c7f46cd736e8fa4640369a0d`, guarded in `scripts/ci/fetch-external-deps.sh`) — https://github.com/LeePepe/VoxKit/blob/0.1.1/ai/
+- `VoxKit` `0.2.0` (tag `0.2.0` `3397bf15f4ac72c9587a02b4a8b3d061f587fa69` → `d8f22338a6a8bc6e3b6a872f929f3d2f81251adc`, guarded in `scripts/ci/fetch-external-deps.sh`) — https://github.com/LeePepe/VoxKit/blob/0.2.0/ai/
 - AppleUITesting at `e6be2fcdf83341a9f3000a4cc489237655461a07` (`scripts/ci/fetch-external-deps.sh`).
 
 ## Delivery

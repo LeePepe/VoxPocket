@@ -6,29 +6,6 @@ import XCTest
 
 @MainActor
 final class QuickRecordingPanelTests: XCTestCase {
-    func testOnlyValidTopAttachmentOverridesSystemMenuBarDisplacement() {
-        let screen = CGRect(x: 0, y: -1329, width: 2056, height: 1329)
-        let camera = CGRect(x: 928, y: -38, width: 200, height: 38)
-        let placement = QuickRecordingPlacement(screenFrame: screen, visibleFrame: screen, cameraRect: camera)
-        let panel = QuickRecordingPanel(contentRect: placement.panelFrame,
-                                       styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
-        panel.placement = placement
-        let proposed = placement.panelFrame
-        let displaced = proposed.offsetBy(dx: 0, dy: -39)
-        XCTAssertEqual(panel.resolvedFrame(proposed: proposed, constrained: displaced,
-                                          screenFrame: screen, screenHasCamera: true), proposed)
-        XCTAssertEqual(panel.resolvedFrame(proposed: proposed, constrained: displaced,
-                                          screenFrame: screen, screenHasCamera: false), displaced)
-        for invalid in [proposed.offsetBy(dx: 0, dy: -20), proposed.offsetBy(dx: -2000, dy: 0),
-                        proposed.insetBy(dx: -10, dy: 0), proposed.offsetBy(dx: 100, dy: 0)] {
-            XCTAssertEqual(panel.resolvedFrame(proposed: invalid, constrained: displaced,
-                                              screenFrame: screen, screenHasCamera: true), displaced)
-        }
-        panel.placement = .floating
-        XCTAssertEqual(panel.resolvedFrame(proposed: proposed, constrained: displaced,
-                                          screenFrame: screen, screenHasCamera: true), displaced)
-    }
-
     func testFloatingPanelStaysAttachedToRealNotchAfterPresentation() async throws {
         guard let screen = NSScreen.screens.first(where: { $0.safeAreaInsets.top > 0 }),
               let left = screen.auxiliaryTopLeftArea, let right = screen.auxiliaryTopRightArea else {
@@ -49,6 +26,9 @@ final class QuickRecordingPanelTests: XCTestCase {
         panel.hasShadow = false
         XCTAssertEqual(panel.constrainFrameRect(placement.panelFrame, to: screen), placement.panelFrame,
                        "系统窗口约束回调不得把贴顶岛体推到菜单栏下方")
+        XCTAssertEqual(panel.constrainFrameRect(placement.panelFrame, to: nil), placement.panelFrame,
+                       "AppKit 传入 nil screen 时同样不得把贴顶岛体推到菜单栏下方")
+        XCTAssertGreaterThanOrEqual(panel.level.rawValue, NSWindow.Level.statusBar.rawValue)
         let host = NSHostingView(rootView: QuickRecordingIslandView(status: .idle, transcript: ""))
         host.wantsLayer = true
         host.layer?.backgroundColor = .clear

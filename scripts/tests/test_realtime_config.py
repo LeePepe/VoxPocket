@@ -8,7 +8,7 @@ import tempfile
 
 def main(scratch_path: Path | None = None):
     root = Path(__file__).resolve().parents[2]
-    scratch_path = scratch_path or Path(tempfile.gettempdir()) / "voxpocket-routing-harness-build"
+    scratch_path = scratch_path or Path(tempfile.gettempdir()) / "voxpocket-realtime-config-harness-build"
     with tempfile.TemporaryDirectory(prefix="vox-realtime-config-") as temporary:
         package = Path(temporary)
         sources = package / "Sources/VoxPocket"
@@ -19,7 +19,7 @@ def main(scratch_path: Path | None = None):
         (package / "Package.swift").write_text(f'''// swift-tools-version: 6.2
 import PackageDescription
 let package = Package(name: "RealtimeConfigRegression", platforms: [.macOS(.v26)],
-    dependencies: [.package(path: {json.dumps(str(infrastructure))}), .package(url: "https://github.com/LeePepe/VoxKit.git", exact: "0.1.1")],
+    dependencies: [.package(path: {json.dumps(str(infrastructure))}), .package(url: "https://github.com/LeePepe/VoxKit.git", exact: "0.2.0")],
     targets: [
         .target(name: "VoxPocket", dependencies: [
             .product(name: "VoxSpeech", package: "VoxKit"),

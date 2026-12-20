@@ -21,8 +21,7 @@ public struct MacOSSettingsView: View {
     @State private var selection: Section = .shortcuts
     @State private var aiRunnerConfig: UserAIRunnerConfig = UserAIRunnerConfig()
     @State private var aiRunnerConfigSavedMessage: String?
-    @State private var dictionaryLearningEnabled = true
-    @State private var dictionaryStore: VoiceDictionaryUseCase
+    @StateObject private var dictionarySettingsViewModel: VoiceDictionarySettingsViewModel
     let localModelLoadingStatus: LocalModelLoadingStatus?
     enum Section: Hashable { case shortcuts, text, aiRunner, dictionary, privacy }
 
@@ -40,11 +39,14 @@ public struct MacOSSettingsView: View {
         loadProviderSettings = nil
         loadShortcuts = nil
         self.localModelLoadingStatus = localModelLoadingStatus
-        _dictionaryStore = State(initialValue: dictionaryUseCase ?? DefaultVoiceDictionaryUseCase(
+        let resolvedDictionary = dictionaryUseCase ?? DefaultVoiceDictionaryUseCase(
             store: VoiceDictionaryStore.shared,
             preferences: UserDefaultsPreferencesStore.shared,
             matchingPolicy: VoiceDictionaryStore.defaultMatchingPolicy
-        ))
+        )
+        _dictionarySettingsViewModel = StateObject(
+            wrappedValue: VoiceDictionarySettingsViewModel(useCase: resolvedDictionary)
+        )
     }
 
     init(providerSettings: LLMProviderSettingsViewModel, shortcuts: ShortcutsViewModel,
@@ -60,11 +62,14 @@ public struct MacOSSettingsView: View {
         self.observeProductTelemetryControl = observeProductTelemetryControl
         self.loadProviderSettings = loadProviderSettings
         self.loadShortcuts = loadShortcuts
-        _dictionaryStore = State(initialValue: DefaultVoiceDictionaryUseCase(
+        let resolvedDictionary = DefaultVoiceDictionaryUseCase(
             store: VoiceDictionaryStore.shared,
             preferences: UserDefaultsPreferencesStore.shared,
             matchingPolicy: VoiceDictionaryStore.defaultMatchingPolicy
-        ))
+        )
+        _dictionarySettingsViewModel = StateObject(
+            wrappedValue: VoiceDictionarySettingsViewModel(useCase: resolvedDictionary)
+        )
         _selection = State(initialValue: initialSection)
     }
 
@@ -179,26 +184,7 @@ public struct MacOSSettingsView: View {
     }
 
     private var dictionarySettings: some View {
-        Form {
-            SwiftUI.Section("个人词典") {
-                Toggle("学习语音纠正", isOn: $dictionaryLearningEnabled)
-                    .accessibilityIdentifier("vox.settings.dictionary.learning")
-                    .onChange(of: dictionaryLearningEnabled) { _, value in
-                        Task { await dictionaryStore.setLearningEnabled(value) }
-                    }
-                Button("清除全部词典") {
-                    Task { await dictionaryStore.clearAll() }
-                }
-                .accessibilityIdentifier("vox.settings.dictionary.clear")
-                Text("仅在启用学习且满足重复纠正条件时记录；词典内容只保存在本机。")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-        }
-        .formStyle(.grouped)
-        .task {
-            dictionaryLearningEnabled = await dictionaryStore.isLearningEnabled()
-        }
+        SharedVoiceDictionaryView(viewModel: dictionarySettingsViewModel)
     }
 
     @ViewBuilder

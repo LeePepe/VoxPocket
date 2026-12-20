@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify app golden traces against the pinned VoxKit 0.1.1 trace contract."""
+"""Verify app golden traces against the pinned VoxKit 0.2.0 trace contract."""
 from __future__ import annotations
 
 import copy
@@ -13,8 +13,8 @@ from pathlib import Path
 import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
-VOXKIT_VERSION = "0.1.1"
-VOXKIT_SHA = "49ac814412c47ab2c7f46cd736e8fa4640369a0d"
+VOXKIT_VERSION = "0.2.0"
+VOXKIT_SHA = "d8f22338a6a8bc6e3b6a872f929f3d2f81251adc"
 FIXTURES = (
     "Tests/GoldenTraceTests/Fixtures/golden_a_llm.json",
     "Tests/GoldenTraceTests/Fixtures/golden_c_speech.json",
@@ -32,7 +32,7 @@ APP_GOLDENS = (
      "5c9e99ff2563dfcef98b048b86f115bbb4159f3762196764d9c94d38edcea2c4"),
 )
 FIXTURE_DIGESTS = {
-    "golden_a_llm.json": (35, "aac4d42dd13d2f4b85c6419b970d2f2fd2cec07feb09c2ca2b7917c18f89006c"),
+    "golden_a_llm.json": (35, "8b5d0cefb6b951e27e67d6d30e0627bf0d643252d99b50c86d1f2d465c4626c9"),
     "golden_c_speech.json": (12, "f0ee0813382dd2fdc3036207a1535cb466104ad24ee1996b88c66f7d6b65f62a"),
 }
 
@@ -173,7 +173,7 @@ def main() -> int:
     except (OSError, ValueError, AssertionError, KeyError, TypeError, urllib.error.URLError) as error:
         print(f"❌ golden drift: {error}")
         return 1
-    print("✅ golden traces match pinned VoxKit 0.1.1 payloads, hashes, rows, and pipeline graphs")
+    print("✅ golden traces match pinned VoxKit 0.2.0 payloads, hashes, rows, and pipeline graphs")
     return 0
 
 

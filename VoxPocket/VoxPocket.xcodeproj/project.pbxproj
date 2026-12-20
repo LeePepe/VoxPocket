@@ -7,90 +7,101 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		03E03D4BA2D4C01841FB3531 /* VoxKeyboardBridgeViewModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = E234EE8807E5B5350662D3DE /* VoxKeyboardBridgeViewModel.swift */; };
+		0709A79659531B6FEC3CF122 /* KeyboardBridgeHostCoordinator.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9C87E96223FCB5828F692BD7 /* KeyboardBridgeHostCoordinator.swift */; };
 		07155AEFFE1208E086DFC94D /* VoxPocketLogging.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5408939FCB2A3EA54DA45BB5 /* VoxPocketLogging.swift */; };
 		08DB2234C39F8AF9CDFFC333 /* StartRecordingIntent.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1B712E72C2083CF6273C87C /* StartRecordingIntent.swift */; };
 		0BBD9AA8B029D150B42ADAAB /* BlobTelemetryConfigurationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 76A5EE8AAF401C6343BAC20B /* BlobTelemetryConfigurationTests.swift */; };
+		0CEA237A7A0784C1C03F2835 /* StartWatchRecordingIntent.swift in Sources */ = {isa = PBXBuildFile; fileRef = A7B70236BDEFA6A2BDEF779A /* StartWatchRecordingIntent.swift */; };
 		1285FDB931EC20192428DF88 /* AppStartup.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1C5B24029B5D02AE13B76160 /* AppStartup.swift */; };
 		1654BDD81FD04754E3323A35 /* VoxPocketKit in Frameworks */ = {isa = PBXBuildFile; productRef = 7A14B266CB9741DEEA385A66 /* VoxPocketKit */; };
 		18657897F04FA1954B094E29 /* WidgetKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = A33B759B18AF93DC1CEAD42D /* WidgetKit.framework */; };
 		1A76D389C98E4BDD802CD409 /* ServiceContainer.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1ECDBBC78A8F624C19D4B1F /* ServiceContainer.swift */; };
 		1A78662E898F0874742BEAFD /* StageModelRouting.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4DD039F530CCACAA63257C89 /* StageModelRouting.swift */; };
 		1B1FD34F3925E6ABF044515D /* WatchCaptureAppAssembly.swift in Sources */ = {isa = PBXBuildFile; fileRef = B17C7A56DDA5E46CB7DFF69A /* WatchCaptureAppAssembly.swift */; };
+		1E2FB93CA802C57424BA14BD /* WatchRecorderViewModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = E69BD6501B715EA8C136DA2D /* WatchRecorderViewModel.swift */; };
 		26A05838DDD35D092777A634 /* QuickRecordingImmediateDismissTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = CD20BC2930C8A34330766B72 /* QuickRecordingImmediateDismissTests.swift */; };
+		295F3D0E6A50000F7B34EC28 /* WatchRecordingRuntime.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0F1AF78B32B76F62F5F68034 /* WatchRecordingRuntime.swift */; };
 		298F17841831F2FF453A8B83 /* VoxPocketLoggingTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C5849A59932F468AA0132586 /* VoxPocketLoggingTests.swift */; };
+		2C6A09D3DD401CC6DC505212 /* WatchSnapshotHarness.swift in Sources */ = {isa = PBXBuildFile; fileRef = F69EB7DDFE16ADAFB3BCBB48 /* WatchSnapshotHarness.swift */; };
 		30DD3A9EAE5E989CCD68C633 /* VoxPocketUITestsLaunchTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 35CEEFA4650BE23A84A46F56 /* VoxPocketUITestsLaunchTests.swift */; };
-		33EF5274D30AFC08FBC01FC0 /* VoxPocketWidgetBundle.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2B173A4E6130E3368D0AAB0A /* VoxPocketWidgetBundle.swift */; };
 		37064ED50A4E66491772E356 /* AppStartupView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 90DE43428CBBA64A57D2D0FA /* AppStartupView.swift */; };
-		3812736F5206899366EEB094 /* VoxPocketWatchComplication.swift in Sources */ = {isa = PBXBuildFile; fileRef = B58C2C486D513B56AA35E802 /* VoxPocketWatchComplication.swift */; };
 		3FBD1D3A73755C56A5594195 /* WatchRecognitionOnce.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0219C62856B1EE4FD2FD09CA /* WatchRecognitionOnce.swift */; };
-		44E1C0DF1A81891E2E4D94BB /* WatchRecorderView.swift in Sources */ = {isa = PBXBuildFile; fileRef = DF244E7D5FADF950D687AB76 /* WatchRecorderView.swift */; };
+		448223CB68571AAF62657098 /* VoxPocketWatchApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = AF9A219F9E4914E6A04A5CA4 /* VoxPocketWatchApp.swift */; };
 		4754CD05B924E4EDE528B6A3 /* VoxPocketWidgetExtension.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = C5555A4C6541D371123B761A /* VoxPocketWidgetExtension.appex */; platformFilter = ios; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		4A1DE0A743A092ABA12E818D /* BlobTelemetryPolicyTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6CFF112393D8CBDE0C341C68 /* BlobTelemetryPolicyTests.swift */; };
 		4A58E9A6DED57561919D5EE1 /* VoxPocketWatch.app in Embed Watch Content */ = {isa = PBXBuildFile; fileRef = 76D769DC9A0CD4660708FCB5 /* VoxPocketWatch.app */; platformFilter = ios; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		4CA3A932239127C1D4F7BBC4 /* VoxPocketUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3CBA06204946E030AFE05371 /* VoxPocketUITests.swift */; };
+		4CD20087607E7149794D5A8B /* SwiftUI.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 73E018E9065109FF12437540 /* SwiftUI.framework */; };
 		4DA3D39C1245885D6B5608AD /* TelemetryLifecycleCoordinatorTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = DD1E619B4998E9FCF2D79CDC /* TelemetryLifecycleCoordinatorTests.swift */; };
 		4F253E1CEADECB9BAB202CC0 /* GoldenRoutingTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 540FA86C12D0F35AB2225404 /* GoldenRoutingTests.swift */; };
 		5564D278F48564C5BE327390 /* SpeechURLWatchTranscriber.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5968DEBD8CB80559C7D317EA /* SpeechURLWatchTranscriber.swift */; };
+		59CF7A9AC3E4E8C47B611CE4 /* UIKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = E70C6A5D671D723BACF159C6 /* UIKit.framework */; };
 		5A12763FF94A40E50B6B4F3D /* RealtimeTranscriberConfigurationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4BB27BCA736DF9F266FD879B /* RealtimeTranscriberConfigurationTests.swift */; };
-		5A25DF08D446511774328AD6 /* VoxPocketWatchApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3F41244A7F52760CD25887C1 /* VoxPocketWatchApp.swift */; };
 		5D89F0261137B1ECA92C0AA6 /* BlobTelemetryConsentTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 39B8B4DD58755568CD305173 /* BlobTelemetryConsentTests.swift */; };
+		607CAC2B83A5E01E9867F4A2 /* WatchTheme.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5D42C485EEB8C95288FAC1EF /* WatchTheme.swift */; };
 		6455072EC0EE55E9483B231A /* QuickRecordingRecognitionBoundaryTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8EB860DAA7AEE6E482170887 /* QuickRecordingRecognitionBoundaryTests.swift */; };
 		64A7E5C6B87142335402F6F1 /* CoreModels in Frameworks */ = {isa = PBXBuildFile; productRef = CF971E5E27EDB766DFD8C1DF /* CoreModels */; };
 		66435EB7039946517EEAFEBF /* VoxPocketWatchComplication.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = 9E3305F3D21A9B5305933F6D /* VoxPocketWatchComplication.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
-		6C82DA126CC27FC43FC9F609 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 1A79E7A39616EECDD8D40148 /* Assets.xcassets */; };
 		6E644F205F37B430742C1599 /* SwiftUI.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 73E018E9065109FF12437540 /* SwiftUI.framework */; };
 		6F6475AB782E4C903B7B99F1 /* TranscriberSelectionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0DBB4D6FCD76CDC59468C5C2 /* TranscriberSelectionTests.swift */; };
-		71A047DCAA45BF5BBEC4BC8D /* WatchSnapshotHarness.swift in Sources */ = {isa = PBXBuildFile; fileRef = A968664CF295371A8996A717 /* WatchSnapshotHarness.swift */; };
+		73F624DC71B8F79AE0773C90 /* UITestingBridge in Frameworks */ = {isa = PBXBuildFile; productRef = BD8AD9C9D354B8A78973E655 /* UITestingBridge */; };
 		753150564083C6F80527BB81 /* VoxKitBridge in Frameworks */ = {isa = PBXBuildFile; productRef = 9F0570457C21B105544DB9F7 /* VoxKitBridge */; };
 		81B729AF8A5796DF4DDD8102 /* QuickRecordingImmediateDismissTestSupport.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2DC92AD43037CE50CE19951C /* QuickRecordingImmediateDismissTestSupport.swift */; };
+		81D5F1F18FF4038B34A77BC9 /* KeyboardBridgeHostCoordinatorTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D90183C125E40788A398F84D /* KeyboardBridgeHostCoordinatorTests.swift */; };
 		83C434A665D2A49402AAA93F /* BlobTelemetryInstrumentationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 89772BC7F823BAC86783E497 /* BlobTelemetryInstrumentationTests.swift */; };
-		8438465A088E2360A5C05DFA /* WatchRecorderViewModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 92AB4F2EAF00D92FA47EDDA2 /* WatchRecorderViewModel.swift */; };
+		87A6BC24A59C1D16BE528DA2 /* VoxPocketWatchComplication.swift in Sources */ = {isa = PBXBuildFile; fileRef = D0CF0B3712DB83D95DA4852A /* VoxPocketWatchComplication.swift */; };
 		89AFCB1041B43BA6DD907D3D /* VoxPocketBlobTelemetry.swift in Sources */ = {isa = PBXBuildFile; fileRef = A3FD9E601B7C25A0A7EAFA6C /* VoxPocketBlobTelemetry.swift */; };
 		8B8E418F440560813609654C /* AppStartupTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8E9F2A95618F6A1BCBDC0548 /* AppStartupTests.swift */; };
 		8BAF52832DE538C9ECFBF660 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 6E1123F8B038F5E5132BADB9 /* Assets.xcassets */; };
-		8BFDD05E845F8139445A30A1 /* VoxPocketKit in Frameworks */ = {isa = PBXBuildFile; productRef = E28C2AF99D4AD82B2A511C09 /* VoxPocketKit */; };
+		8BFDD05E845F8139445A30A1 /* VoxNotificationKit in Frameworks */ = {isa = PBXBuildFile; productRef = 9D7AF60D84B6CFEAC684B03B /* VoxNotificationKit */; };
 		8E089D9B9CE0539C13928EA8 /* VoxPocketTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1E33A98E778BE211E1AC3970 /* VoxPocketTests.swift */; };
 		9025FBC941548B37F5A70A24 /* WatchTodoIngestRecoveryTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D4B5B1A0CACE7F584ED25A78 /* WatchTodoIngestRecoveryTests.swift */; };
-		906DA861CD0FCA19F074951F /* WatchRecorderViewModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 92AB4F2EAF00D92FA47EDDA2 /* WatchRecorderViewModel.swift */; };
 		9340FF368FAC64D4889B5075 /* SingleInstanceGuard.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2751A05FA4192D63C77510F9 /* SingleInstanceGuard.swift */; };
 		940D260EDC03BABD2AD4D8FD /* WatchReceiverBox.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4F1B07607E3F9099C2781AF1 /* WatchReceiverBox.swift */; };
 		9A27AC8EFBB068B41F872C02 /* AppIcon.icon in Resources */ = {isa = PBXBuildFile; fileRef = 2124C2857625DF81C964DB17 /* AppIcon.icon */; platformFilters = (ios, macos, ); };
+		9AABAAC6F0414A9FC62BD44D /* WatchRecordingRuntime.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0F1AF78B32B76F62F5F68034 /* WatchRecordingRuntime.swift */; };
 		9AD4D6536E8A09719BA32AE5 /* AppPersistenceStartupTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5490994A8186D12391779CCD /* AppPersistenceStartupTests.swift */; };
-		9BD8A9A50157CEF58E61E8C1 /* WatchRecordingRuntime.swift in Sources */ = {isa = PBXBuildFile; fileRef = 417F5742BDDEC6039DD7999B /* WatchRecordingRuntime.swift */; };
-		9C5C0A1AE4C4FD9952E83FF1 /* UIShared in Frameworks */ = {isa = PBXBuildFile; productRef = 4DC7AD1FF6D20051BB6E0EAA /* UIShared */; };
-		9D9FDB58F5A5D19AC32B60A7 /* WatchRecordingRuntime.swift in Sources */ = {isa = PBXBuildFile; fileRef = 417F5742BDDEC6039DD7999B /* WatchRecordingRuntime.swift */; };
+		9C5C0A1AE4C4FD9952E83FF1 /* PlatformUI in Frameworks */ = {isa = PBXBuildFile; productRef = 51ABF4EE6A69D0E882B3B36D /* PlatformUI */; };
+		9F7E3B95A3233CCEF8A7A1C9 /* KeyboardSessionReadyBanner.swift in Sources */ = {isa = PBXBuildFile; fileRef = 66E6555B5EEE457D21D90CCB /* KeyboardSessionReadyBanner.swift */; };
 		A40B67C2A035461146CA7E25 /* AppPersistenceStartup.swift in Sources */ = {isa = PBXBuildFile; fileRef = 898DDDAC245F6EDC97E3270D /* AppPersistenceStartup.swift */; };
 		A51DFF5645C5D89077C70509 /* BlobTelemetryConfiguration.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7F9B119D544EB00172D6981A /* BlobTelemetryConfiguration.swift */; };
-		A5A4A80471F2C02187562E33 /* UITestingBridge in Frameworks */ = {isa = PBXBuildFile; productRef = BD8AD9C9D354B8A78973E655 /* UITestingBridge */; };
+		A5A4A80471F2C02187562E33 /* VoxPocketKit in Frameworks */ = {isa = PBXBuildFile; productRef = E28C2AF99D4AD82B2A511C09 /* VoxPocketKit */; };
 		A612F4912D10756BBB403C54 /* SettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A8D178BE85E727F731B8B667 /* SettingsView.swift */; };
-		A6DD7C73FE591307D2937EF6 /* StartWatchRecordingIntent.swift in Sources */ = {isa = PBXBuildFile; fileRef = F28F1EE6F783FDA8CB7848D8 /* StartWatchRecordingIntent.swift */; };
 		A8A08A4F4C292489D4B0719F /* AppDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = D9B4322401C88433C576C972 /* AppDelegate.swift */; };
 		A8E0D7098CE2D4706AEBA0DE /* WindowManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = 189133DA376CDFC9A1BB61F5 /* WindowManager.swift */; };
-		A99AF295270AC00A2BFF3835 /* PlatformUI in Frameworks */ = {isa = PBXBuildFile; productRef = 51ABF4EE6A69D0E882B3B36D /* PlatformUI */; };
+		A99AF295270AC00A2BFF3835 /* KeyboardIPC in Frameworks */ = {isa = PBXBuildFile; productRef = AEB03169EA4798F3F21C0574 /* KeyboardIPC */; };
 		AAFB270D9720E863F23F07BA /* WidgetKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = A33B759B18AF93DC1CEAD42D /* WidgetKit.framework */; };
 		AD4F2E900A5F3AF188BCCFA2 /* VoxPocketApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = AF62A71944E1E1B0DE53C00F /* VoxPocketApp.swift */; };
+		ADA07DDFA6B1791CFD45536C /* VoxPocketWidgetBundle.swift in Sources */ = {isa = PBXBuildFile; fileRef = D9B207F62C1F6BCFA4E7A2C8 /* VoxPocketWidgetBundle.swift */; };
 		AE6D0DE9130BACC1EA35668F /* MacOSAppScenes.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8B67B4B611B0DDD00F6DC6EA /* MacOSAppScenes.swift */; };
 		B1AF0A1BDBFB57559A60E7B1 /* BlobTelemetryHostEligibility.swift in Sources */ = {isa = PBXBuildFile; fileRef = A8F54CBA5A2F23A9EF3C9E70 /* BlobTelemetryHostEligibility.swift */; };
 		B701330EDE330D71F4D078AE /* TelemetryLifecycleCoordinator.swift in Sources */ = {isa = PBXBuildFile; fileRef = 19A123D80112790CC0F07247 /* TelemetryLifecycleCoordinator.swift */; };
-		B76F9E1CF0E7D6F98D1BC88B /* WatchTheme.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2E2FF4CC53DB035CE18A4A23 /* WatchTheme.swift */; };
 		BBF7AB6A0C235D8F564E2BB7 /* WatchTodoIngestAdapter.swift in Sources */ = {isa = PBXBuildFile; fileRef = 232F983EEFA61EAEB2B7CC39 /* WatchTodoIngestAdapter.swift */; };
 		C032C26FBF90A6EC427D95ED /* SwiftUI.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 73E018E9065109FF12437540 /* SwiftUI.framework */; };
-		C95CF85799B6C5BA6A3446D9 /* WatchRecordingRuntime.swift in Sources */ = {isa = PBXBuildFile; fileRef = 417F5742BDDEC6039DD7999B /* WatchRecordingRuntime.swift */; };
+		C2EE4364799D1F62FF7A983A /* VoxPocketKeyboardExtension.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = 2E5ADF087917FB3526C9B5DE /* VoxPocketKeyboardExtension.appex */; platformFilter = ios; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		C863B37A9B2044FE6404FB7C /* WatchRecorderViewModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = E69BD6501B715EA8C136DA2D /* WatchRecorderViewModel.swift */; };
+		C89A5A1D209CEDD1BAD3271A /* VoxKeyboardRootView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 63F47B27D2EF06B663C96E97 /* VoxKeyboardRootView.swift */; };
+		C8A4C9F6B6C5CE84C5071F9B /* WatchRecorderView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0678041F00BD4E6571EB8449 /* WatchRecorderView.swift */; };
+		CA48119313D3A8BF73676C4F /* golden_b_ios.json in Resources */ = {isa = PBXBuildFile; fileRef = 7D6082AAE325FD390B9E3943 /* golden_b_ios.json */; };
 		CCBDCE65C659F7DD0CFBAF45 /* ProductTelemetryAssembly.swift in Sources */ = {isa = PBXBuildFile; fileRef = 603CD5351F7873845C8C7881 /* ProductTelemetryAssembly.swift */; };
+		CD7F9369DE33277001BEC3C4 /* golden_b_macos.json in Resources */ = {isa = PBXBuildFile; fileRef = EFCC940388164A02903ECECF /* golden_b_macos.json */; };
 		CEAD9E0A49B0F925E332E544 /* SDKHostConfiguration.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2050A8EE2655BA57D75C328F /* SDKHostConfiguration.swift */; };
 		D106C5B2E507C744805EFD01 /* QuickRecordingWindowLifecycleTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D6025D46E5AB00762F5FB8CD /* QuickRecordingWindowLifecycleTests.swift */; };
 		D3931380CB615F0E567C48EA /* SingleInstanceGuardTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9271618B664CBCE26F3953EB /* SingleInstanceGuardTests.swift */; };
 		D58617082F0850BAA6356842 /* WatchRecorderLifecycleTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = DCD0C7EA8E10910FB21F7C79 /* WatchRecorderLifecycleTests.swift */; };
+		DAAFA9887A6F38CA4C699264 /* KeyboardViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A1260E9B8B1A55955CCEB26 /* KeyboardViewController.swift */; };
 		DE4CDB33A72CDAB46E009C9D /* WidgetUI in Frameworks */ = {isa = PBXBuildFile; productRef = 1BBF52B228A0B16EC6FA6CF1 /* WidgetUI */; };
+		DE4DA92C4C26AFCA42B2CB02 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 7C331892DC39FC5CFAEB3378 /* Assets.xcassets */; };
 		DF737E6CE4D425D7D5B26DC3 /* Localizable.xcstrings in Resources */ = {isa = PBXBuildFile; fileRef = C2B1D17030897E2FE8FFAB43 /* Localizable.xcstrings */; };
-		E3BF8137180E4BD820AF7E34 /* golden_b_ios.json in Resources */ = {isa = PBXBuildFile; fileRef = 8C9927B6217396793F1C21F8 /* golden_b_ios.json */; };
-		EA4B31F41D90D0F54E195B2A /* StartWatchRecordingIntent.swift in Sources */ = {isa = PBXBuildFile; fileRef = F28F1EE6F783FDA8CB7848D8 /* StartWatchRecordingIntent.swift */; };
-		ED3C208FA317BC26B1DE1BCF /* golden_b_macos.json in Resources */ = {isa = PBXBuildFile; fileRef = C38CC7A2D5972AD4CC7A6A9C /* golden_b_macos.json */; };
+		E2863082D9707A089358AEFC /* WatchRecordingRuntime.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0F1AF78B32B76F62F5F68034 /* WatchRecordingRuntime.swift */; };
+		EBCABDF21893AB3BBD425645 /* StartWatchRecordingIntent.swift in Sources */ = {isa = PBXBuildFile; fileRef = A7B70236BDEFA6A2BDEF779A /* StartWatchRecordingIntent.swift */; };
+		EC0220CB8333571677FBA56B /* KeyboardIPC in Frameworks */ = {isa = PBXBuildFile; productRef = B1DED2A63776550281DAA468 /* KeyboardIPC */; };
 		EE40B4FFE177EE0350CA9411 /* ContentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 007D223D190CA65066429E21 /* ContentView.swift */; };
 		EF64233609A8744936963A02 /* LLMAppConfig.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0836B7EC65A78C7E17EDB5BC /* LLMAppConfig.swift */; };
 		F2715607D12FC7E729118E78 /* BlobTelemetryInstrumentationTestSupport.swift in Sources */ = {isa = PBXBuildFile; fileRef = B6196FA98288F98EE02E7632 /* BlobTelemetryInstrumentationTestSupport.swift */; };
-		F4B83A2CF4092BB4B7B81B10 /* VoxNotificationKit in Frameworks */ = {isa = PBXBuildFile; productRef = 9D7AF60D84B6CFEAC684B03B /* VoxNotificationKit */; };
-		FD6ED8907B1377B3228F3F5F /* WidgetUI in Frameworks */ = {isa = PBXBuildFile; platformFilter = ios; productRef = F00CAE567B4433190C82EE24 /* WidgetUI */; };
+		F4B83A2CF4092BB4B7B81B10 /* WidgetUI in Frameworks */ = {isa = PBXBuildFile; platformFilter = ios; productRef = F00CAE567B4433190C82EE24 /* WidgetUI */; };
+		FD6ED8907B1377B3228F3F5F /* UIShared in Frameworks */ = {isa = PBXBuildFile; productRef = 4DC7AD1FF6D20051BB6E0EAA /* UIShared */; };
 		FED3603ADF4B4B697B1EEA9A /* BlobTelemetryConsentCompositionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0384E185F7169AEF7D021111 /* BlobTelemetryConsentCompositionTests.swift */; };
 /* End PBXBuildFile section */
 
@@ -115,6 +126,13 @@
 			proxyType = 1;
 			remoteGlobalIDString = 8B455133895C208F8F176A19;
 			remoteInfo = VoxPocketWatchComplication;
+		};
+		92DC45BAF47CA24CEF73BA67 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 320FAE1BD658482CA2F68005 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 9AE12C6B150346CABECC4991;
+			remoteInfo = VoxPocketKeyboardExtension;
 		};
 		9EBDE172D535E7CEE1D60091 /* PBXContainerItemProxy */ = {
 			isa = PBXContainerItemProxy;
@@ -151,6 +169,7 @@
 			dstSubfolderSpec = 13;
 			files = (
 				4754CD05B924E4EDE528B6A3 /* VoxPocketWidgetExtension.appex in Embed Foundation Extensions */,
+				C2EE4364799D1F62FF7A983A /* VoxPocketKeyboardExtension.appex in Embed Foundation Extensions */,
 			);
 			name = "Embed Foundation Extensions";
 			runOnlyForDeploymentPostprocessing = 0;
@@ -172,29 +191,27 @@
 		007D223D190CA65066429E21 /* ContentView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContentView.swift; sourceTree = "<group>"; };
 		0219C62856B1EE4FD2FD09CA /* WatchRecognitionOnce.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WatchRecognitionOnce.swift; sourceTree = "<group>"; };
 		0384E185F7169AEF7D021111 /* BlobTelemetryConsentCompositionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BlobTelemetryConsentCompositionTests.swift; sourceTree = "<group>"; };
+		0678041F00BD4E6571EB8449 /* WatchRecorderView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WatchRecorderView.swift; sourceTree = "<group>"; };
 		0836B7EC65A78C7E17EDB5BC /* LLMAppConfig.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LLMAppConfig.swift; sourceTree = "<group>"; };
 		0DBB4D6FCD76CDC59468C5C2 /* TranscriberSelectionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TranscriberSelectionTests.swift; sourceTree = "<group>"; };
+		0F1AF78B32B76F62F5F68034 /* WatchRecordingRuntime.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WatchRecordingRuntime.swift; sourceTree = "<group>"; };
 		189133DA376CDFC9A1BB61F5 /* WindowManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WindowManager.swift; sourceTree = "<group>"; };
 		19A123D80112790CC0F07247 /* TelemetryLifecycleCoordinator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TelemetryLifecycleCoordinator.swift; sourceTree = "<group>"; };
-		1A79E7A39616EECDD8D40148 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		1C5B24029B5D02AE13B76160 /* AppStartup.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppStartup.swift; sourceTree = "<group>"; };
 		1E33A98E778BE211E1AC3970 /* VoxPocketTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VoxPocketTests.swift; sourceTree = "<group>"; };
 		2050A8EE2655BA57D75C328F /* SDKHostConfiguration.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SDKHostConfiguration.swift; sourceTree = "<group>"; };
 		2124C2857625DF81C964DB17 /* AppIcon.icon */ = {isa = PBXFileReference; lastKnownFileType = wrapper.icon; path = AppIcon.icon; sourceTree = "<group>"; };
 		232F983EEFA61EAEB2B7CC39 /* WatchTodoIngestAdapter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WatchTodoIngestAdapter.swift; sourceTree = "<group>"; };
 		2751A05FA4192D63C77510F9 /* SingleInstanceGuard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SingleInstanceGuard.swift; sourceTree = "<group>"; };
-		2B173A4E6130E3368D0AAB0A /* VoxPocketWidgetBundle.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VoxPocketWidgetBundle.swift; sourceTree = "<group>"; };
+		276C35CAF54C3691D6B920A6 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
 		2DC92AD43037CE50CE19951C /* QuickRecordingImmediateDismissTestSupport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QuickRecordingImmediateDismissTestSupport.swift; sourceTree = "<group>"; };
-		2E2FF4CC53DB035CE18A4A23 /* WatchTheme.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WatchTheme.swift; sourceTree = "<group>"; };
+		2E5ADF087917FB3526C9B5DE /* VoxPocketKeyboardExtension.appex */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = "wrapper.app-extension"; path = VoxPocketKeyboardExtension.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		35CEEFA4650BE23A84A46F56 /* VoxPocketUITestsLaunchTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VoxPocketUITestsLaunchTests.swift; sourceTree = "<group>"; };
 		398B133B749E3BD91C744892 /* VoxNotificationKit */ = {isa = PBXFileReference; lastKnownFileType = folder; name = VoxNotificationKit; path = ../Packages/VoxNotificationKit; sourceTree = SOURCE_ROOT; };
 		39B8B4DD58755568CD305173 /* BlobTelemetryConsentTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BlobTelemetryConsentTests.swift; sourceTree = "<group>"; };
 		3CBA06204946E030AFE05371 /* VoxPocketUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VoxPocketUITests.swift; sourceTree = "<group>"; };
-		3F41244A7F52760CD25887C1 /* VoxPocketWatchApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VoxPocketWatchApp.swift; sourceTree = "<group>"; };
-		417F5742BDDEC6039DD7999B /* WatchRecordingRuntime.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WatchRecordingRuntime.swift; sourceTree = "<group>"; };
 		42FE417692BCAA5D8FFA454A /* VoxPocketUITests.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = VoxPocketUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		4656AB0C283ECCB26A1522EE /* VoxPocketKit */ = {isa = PBXFileReference; lastKnownFileType = folder; name = VoxPocketKit; path = ../Packages/VoxPocketKit; sourceTree = SOURCE_ROOT; };
-		48EDEFBCA988DF2406B45ABD /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
 		4AE728A4CB97A8BD457088F0 /* VoxPresentation */ = {isa = PBXFileReference; lastKnownFileType = folder; name = VoxPresentation; path = ../Packages/VoxPresentation; sourceTree = SOURCE_ROOT; };
 		4BB27BCA736DF9F266FD879B /* RealtimeTranscriberConfigurationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RealtimeTranscriberConfigurationTests.swift; sourceTree = "<group>"; };
 		4DD039F530CCACAA63257C89 /* StageModelRouting.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StageModelRouting.swift; sourceTree = "<group>"; };
@@ -203,54 +220,64 @@
 		540FA86C12D0F35AB2225404 /* GoldenRoutingTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GoldenRoutingTests.swift; sourceTree = "<group>"; };
 		5490994A8186D12391779CCD /* AppPersistenceStartupTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppPersistenceStartupTests.swift; sourceTree = "<group>"; };
 		5968DEBD8CB80559C7D317EA /* SpeechURLWatchTranscriber.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SpeechURLWatchTranscriber.swift; sourceTree = "<group>"; };
+		5A1260E9B8B1A55955CCEB26 /* KeyboardViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeyboardViewController.swift; sourceTree = "<group>"; };
+		5D42C485EEB8C95288FAC1EF /* WatchTheme.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WatchTheme.swift; sourceTree = "<group>"; };
 		5DCC2D494B247CD6B4E7DBE4 /* VoxInfrastructure */ = {isa = PBXFileReference; lastKnownFileType = folder; name = VoxInfrastructure; path = ../Packages/VoxInfrastructure; sourceTree = SOURCE_ROOT; };
 		603CD5351F7873845C8C7881 /* ProductTelemetryAssembly.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProductTelemetryAssembly.swift; sourceTree = "<group>"; };
+		63F47B27D2EF06B663C96E97 /* VoxKeyboardRootView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VoxKeyboardRootView.swift; sourceTree = "<group>"; };
+		66E6555B5EEE457D21D90CCB /* KeyboardSessionReadyBanner.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeyboardSessionReadyBanner.swift; sourceTree = "<group>"; };
 		6CFF112393D8CBDE0C341C68 /* BlobTelemetryPolicyTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BlobTelemetryPolicyTests.swift; sourceTree = "<group>"; };
 		6E1123F8B038F5E5132BADB9 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		73E018E9065109FF12437540 /* SwiftUI.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = SwiftUI.framework; path = System/Library/Frameworks/SwiftUI.framework; sourceTree = SDKROOT; };
 		76A5EE8AAF401C6343BAC20B /* BlobTelemetryConfigurationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BlobTelemetryConfigurationTests.swift; sourceTree = "<group>"; };
 		76D769DC9A0CD4660708FCB5 /* VoxPocketWatch.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = VoxPocketWatch.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		77AB160FC41A2F4691F66612 /* VoxPocket.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = VoxPocket.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		7C331892DC39FC5CFAEB3378 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+		7D6082AAE325FD390B9E3943 /* golden_b_ios.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; path = golden_b_ios.json; sourceTree = "<group>"; };
 		7F9B119D544EB00172D6981A /* BlobTelemetryConfiguration.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BlobTelemetryConfiguration.swift; sourceTree = "<group>"; };
 		89772BC7F823BAC86783E497 /* BlobTelemetryInstrumentationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BlobTelemetryInstrumentationTests.swift; sourceTree = "<group>"; };
 		898DDDAC245F6EDC97E3270D /* AppPersistenceStartup.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppPersistenceStartup.swift; sourceTree = "<group>"; };
 		8B67B4B611B0DDD00F6DC6EA /* MacOSAppScenes.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacOSAppScenes.swift; sourceTree = "<group>"; };
-		8C9927B6217396793F1C21F8 /* golden_b_ios.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; path = golden_b_ios.json; sourceTree = "<group>"; };
+		8C8ADFA640FC527D2F4C87AE /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
 		8E9F2A95618F6A1BCBDC0548 /* AppStartupTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppStartupTests.swift; sourceTree = "<group>"; };
 		8EB860DAA7AEE6E482170887 /* QuickRecordingRecognitionBoundaryTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QuickRecordingRecognitionBoundaryTests.swift; sourceTree = "<group>"; };
 		90DE43428CBBA64A57D2D0FA /* AppStartupView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppStartupView.swift; sourceTree = "<group>"; };
 		9271618B664CBCE26F3953EB /* SingleInstanceGuardTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SingleInstanceGuardTests.swift; sourceTree = "<group>"; };
-		92AB4F2EAF00D92FA47EDDA2 /* WatchRecorderViewModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WatchRecorderViewModel.swift; sourceTree = "<group>"; };
 		947C885FF6FDBBE1771857F5 /* VoxDomain */ = {isa = PBXFileReference; lastKnownFileType = folder; name = VoxDomain; path = ../Packages/VoxDomain; sourceTree = SOURCE_ROOT; };
+		9C87E96223FCB5828F692BD7 /* KeyboardBridgeHostCoordinator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeyboardBridgeHostCoordinator.swift; sourceTree = "<group>"; };
 		9E3305F3D21A9B5305933F6D /* VoxPocketWatchComplication.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = VoxPocketWatchComplication.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		A1ECDBBC78A8F624C19D4B1F /* ServiceContainer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ServiceContainer.swift; sourceTree = "<group>"; };
 		A33B759B18AF93DC1CEAD42D /* WidgetKit.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = WidgetKit.framework; path = System/Library/Frameworks/WidgetKit.framework; sourceTree = SDKROOT; };
 		A3FD9E601B7C25A0A7EAFA6C /* VoxPocketBlobTelemetry.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VoxPocketBlobTelemetry.swift; sourceTree = "<group>"; };
+		A7B70236BDEFA6A2BDEF779A /* StartWatchRecordingIntent.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StartWatchRecordingIntent.swift; sourceTree = "<group>"; };
 		A8D178BE85E727F731B8B667 /* SettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsView.swift; sourceTree = "<group>"; };
 		A8F54CBA5A2F23A9EF3C9E70 /* BlobTelemetryHostEligibility.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BlobTelemetryHostEligibility.swift; sourceTree = "<group>"; };
-		A968664CF295371A8996A717 /* WatchSnapshotHarness.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WatchSnapshotHarness.swift; sourceTree = "<group>"; };
 		AF62A71944E1E1B0DE53C00F /* VoxPocketApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VoxPocketApp.swift; sourceTree = "<group>"; };
+		AF9A219F9E4914E6A04A5CA4 /* VoxPocketWatchApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VoxPocketWatchApp.swift; sourceTree = "<group>"; };
 		B17C7A56DDA5E46CB7DFF69A /* WatchCaptureAppAssembly.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WatchCaptureAppAssembly.swift; sourceTree = "<group>"; };
 		B1B712E72C2083CF6273C87C /* StartRecordingIntent.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StartRecordingIntent.swift; sourceTree = "<group>"; };
-		B58C2C486D513B56AA35E802 /* VoxPocketWatchComplication.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VoxPocketWatchComplication.swift; sourceTree = "<group>"; };
 		B5F29C424186AA3BC9023F26 /* AppleUITesting */ = {isa = PBXFileReference; lastKnownFileType = folder; name = AppleUITesting; path = ../../AppleUITesting; sourceTree = SOURCE_ROOT; };
 		B6196FA98288F98EE02E7632 /* BlobTelemetryInstrumentationTestSupport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BlobTelemetryInstrumentationTestSupport.swift; sourceTree = "<group>"; };
 		BDE99DFE18C941D2ED2AE6D4 /* VoxPocketTests.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = VoxPocketTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		C2B1D17030897E2FE8FFAB43 /* Localizable.xcstrings */ = {isa = PBXFileReference; lastKnownFileType = text.json.xcstrings; path = Localizable.xcstrings; sourceTree = "<group>"; };
-		C38CC7A2D5972AD4CC7A6A9C /* golden_b_macos.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; path = golden_b_macos.json; sourceTree = "<group>"; };
 		C5555A4C6541D371123B761A /* VoxPocketWidgetExtension.appex */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = "wrapper.app-extension"; path = VoxPocketWidgetExtension.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		C5849A59932F468AA0132586 /* VoxPocketLoggingTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VoxPocketLoggingTests.swift; sourceTree = "<group>"; };
 		CD20BC2930C8A34330766B72 /* QuickRecordingImmediateDismissTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QuickRecordingImmediateDismissTests.swift; sourceTree = "<group>"; };
+		D0CF0B3712DB83D95DA4852A /* VoxPocketWatchComplication.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VoxPocketWatchComplication.swift; sourceTree = "<group>"; };
 		D4B5B1A0CACE7F584ED25A78 /* WatchTodoIngestRecoveryTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WatchTodoIngestRecoveryTests.swift; sourceTree = "<group>"; };
 		D6025D46E5AB00762F5FB8CD /* QuickRecordingWindowLifecycleTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QuickRecordingWindowLifecycleTests.swift; sourceTree = "<group>"; };
+		D90183C125E40788A398F84D /* KeyboardBridgeHostCoordinatorTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeyboardBridgeHostCoordinatorTests.swift; sourceTree = "<group>"; };
+		D9B207F62C1F6BCFA4E7A2C8 /* VoxPocketWidgetBundle.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VoxPocketWidgetBundle.swift; sourceTree = "<group>"; };
 		D9B4322401C88433C576C972 /* AppDelegate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppDelegate.swift; sourceTree = "<group>"; };
 		DCD0C7EA8E10910FB21F7C79 /* WatchRecorderLifecycleTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WatchRecorderLifecycleTests.swift; sourceTree = "<group>"; };
 		DD1E619B4998E9FCF2D79CDC /* TelemetryLifecycleCoordinatorTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TelemetryLifecycleCoordinatorTests.swift; sourceTree = "<group>"; };
-		DF244E7D5FADF950D687AB76 /* WatchRecorderView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WatchRecorderView.swift; sourceTree = "<group>"; };
-		EC7AAC98FB5EACEC342DAFF7 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
-		F28F1EE6F783FDA8CB7848D8 /* StartWatchRecordingIntent.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StartWatchRecordingIntent.swift; sourceTree = "<group>"; };
+		E234EE8807E5B5350662D3DE /* VoxKeyboardBridgeViewModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VoxKeyboardBridgeViewModel.swift; sourceTree = "<group>"; };
+		E69BD6501B715EA8C136DA2D /* WatchRecorderViewModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WatchRecorderViewModel.swift; sourceTree = "<group>"; };
+		E70C6A5D671D723BACF159C6 /* UIKit.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = UIKit.framework; path = System/Library/Frameworks/UIKit.framework; sourceTree = SDKROOT; };
+		EFCC940388164A02903ECECF /* golden_b_macos.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; path = golden_b_macos.json; sourceTree = "<group>"; };
+		F69EB7DDFE16ADAFB3BCBB48 /* WatchSnapshotHarness.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WatchSnapshotHarness.swift; sourceTree = "<group>"; };
 		FC7CDC48D28B190776C3505D /* VoxApplication */ = {isa = PBXFileReference; lastKnownFileType = folder; name = VoxApplication; path = ../Packages/VoxApplication; sourceTree = SOURCE_ROOT; };
-		"TEMP_DBEA0EFE-0C97-4A91-9E71-9508F16B2737" /* Config.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Config.xcconfig; sourceTree = "<group>"; };
+		"TEMP_B8953857-9D2B-49FF-84EE-C20BD4CD9975" /* Config.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Config.xcconfig; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -268,12 +295,23 @@
 			buildActionMask = 2147483647;
 			files = (
 				753150564083C6F80527BB81 /* VoxKitBridge in Frameworks */,
-				A99AF295270AC00A2BFF3835 /* PlatformUI in Frameworks */,
-				9C5C0A1AE4C4FD9952E83FF1 /* UIShared in Frameworks */,
-				FD6ED8907B1377B3228F3F5F /* WidgetUI in Frameworks */,
-				F4B83A2CF4092BB4B7B81B10 /* VoxNotificationKit in Frameworks */,
-				8BFDD05E845F8139445A30A1 /* VoxPocketKit in Frameworks */,
-				A5A4A80471F2C02187562E33 /* UITestingBridge in Frameworks */,
+				A99AF295270AC00A2BFF3835 /* KeyboardIPC in Frameworks */,
+				9C5C0A1AE4C4FD9952E83FF1 /* PlatformUI in Frameworks */,
+				FD6ED8907B1377B3228F3F5F /* UIShared in Frameworks */,
+				F4B83A2CF4092BB4B7B81B10 /* WidgetUI in Frameworks */,
+				8BFDD05E845F8139445A30A1 /* VoxNotificationKit in Frameworks */,
+				A5A4A80471F2C02187562E33 /* VoxPocketKit in Frameworks */,
+				73F624DC71B8F79AE0773C90 /* UITestingBridge in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		84799AB9994B653325DE8C83 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				EC0220CB8333571677FBA56B /* KeyboardIPC in Frameworks */,
+				4CD20087607E7149794D5A8B /* SwiftUI.framework in Frameworks */,
+				59CF7A9AC3E4E8C47B611CE4 /* UIKit.framework in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -302,9 +340,9 @@
 		18A027A45C4CEE5764B9246E = {
 			isa = PBXGroup;
 			children = (
+				4A193A478AF07E0DFA887227 /* ios-keyboard-extension */,
 				E880414C837FCED3D3F95A6F /* Packages */,
 				A2930B3FEE096864AC84D8E0 /* VoxPocket */,
-				61D283A93306AF9EC7140772 /* voxpocket-tia502-ai-notification-kit */,
 				F29FC60138230519690F7019 /* VoxPocketTests */,
 				B85C45BCA880F35001417245 /* VoxPocketUITests */,
 				986585298D0AEEE2E74DEC6B /* Frameworks */,
@@ -312,18 +350,19 @@
 			);
 			sourceTree = "<group>";
 		};
-		3F417D0F0EADBC3A52F5B3FE /* scripts */ = {
+		418B9BCB9C1A4FB4E0A003C0 /* tests */ = {
 			isa = PBXGroup;
 			children = (
-				B6BB9C0EA8CB524D4BC04D01 /* tests */,
+				67CC3351CA7B695A7AC63D93 /* golden */,
 			);
-			path = scripts;
+			path = tests;
 			sourceTree = "<group>";
 		};
 		48A5D3C782F6F9761D3DBADF /* Products */ = {
 			isa = PBXGroup;
 			children = (
 				77AB160FC41A2F4691F66612 /* VoxPocket.app */,
+				2E5ADF087917FB3526C9B5DE /* VoxPocketKeyboardExtension.appex */,
 				BDE99DFE18C941D2ED2AE6D4 /* VoxPocketTests.xctest */,
 				42FE417692BCAA5D8FFA454A /* VoxPocketUITests.xctest */,
 				76D769DC9A0CD4660708FCB5 /* VoxPocketWatch.app */,
@@ -333,15 +372,50 @@
 			name = Products;
 			sourceTree = "<group>";
 		};
-		61D283A93306AF9EC7140772 /* voxpocket-tia502-ai-notification-kit */ = {
+		4A193A478AF07E0DFA887227 /* ios-keyboard-extension */ = {
 			isa = PBXGroup;
 			children = (
-				3F417D0F0EADBC3A52F5B3FE /* scripts */,
-				D02BFA38741FF648D9BFFF5A /* VoxPocketWatch */,
-				D58AFC40D5E81712ECE3DD39 /* VoxPocketWidget */,
+				DD9476F9565DF4D20B67106C /* scripts */,
+				AAD2E6F261E20C08B6EA1DC5 /* VoxPocketKeyboard */,
+				626F30FEAAB1A522B685F63E /* VoxPocketWatch */,
+				520B4061AD54F97708EF2723 /* VoxPocketWidget */,
 			);
-			name = "voxpocket-tia502-ai-notification-kit";
+			name = "ios-keyboard-extension";
 			path = ..;
+			sourceTree = "<group>";
+		};
+		520B4061AD54F97708EF2723 /* VoxPocketWidget */ = {
+			isa = PBXGroup;
+			children = (
+				D9B207F62C1F6BCFA4E7A2C8 /* VoxPocketWidgetBundle.swift */,
+			);
+			path = VoxPocketWidget;
+			sourceTree = "<group>";
+		};
+		626F30FEAAB1A522B685F63E /* VoxPocketWatch */ = {
+			isa = PBXGroup;
+			children = (
+				7C331892DC39FC5CFAEB3378 /* Assets.xcassets */,
+				8C8ADFA640FC527D2F4C87AE /* Info.plist */,
+				A7B70236BDEFA6A2BDEF779A /* StartWatchRecordingIntent.swift */,
+				AF9A219F9E4914E6A04A5CA4 /* VoxPocketWatchApp.swift */,
+				0678041F00BD4E6571EB8449 /* WatchRecorderView.swift */,
+				E69BD6501B715EA8C136DA2D /* WatchRecorderViewModel.swift */,
+				0F1AF78B32B76F62F5F68034 /* WatchRecordingRuntime.swift */,
+				F69EB7DDFE16ADAFB3BCBB48 /* WatchSnapshotHarness.swift */,
+				5D42C485EEB8C95288FAC1EF /* WatchTheme.swift */,
+				D33F0697A11787CA1BACBA20 /* Complication */,
+			);
+			path = VoxPocketWatch;
+			sourceTree = "<group>";
+		};
+		67CC3351CA7B695A7AC63D93 /* golden */ = {
+			isa = PBXGroup;
+			children = (
+				7D6082AAE325FD390B9E3943 /* golden_b_ios.json */,
+				EFCC940388164A02903ECECF /* golden_b_macos.json */,
+			);
+			path = golden;
 			sourceTree = "<group>";
 		};
 		7AF9A23BA0E6741F710FFE1B /* Intents */ = {
@@ -356,18 +430,10 @@
 			isa = PBXGroup;
 			children = (
 				73E018E9065109FF12437540 /* SwiftUI.framework */,
+				E70C6A5D671D723BACF159C6 /* UIKit.framework */,
 				A33B759B18AF93DC1CEAD42D /* WidgetKit.framework */,
 			);
 			name = Frameworks;
-			sourceTree = "<group>";
-		};
-		9C759B97A38687C52FAF4AE6 /* Complication */ = {
-			isa = PBXGroup;
-			children = (
-				48EDEFBCA988DF2406B45ABD /* Info.plist */,
-				B58C2C486D513B56AA35E802 /* VoxPocketWatchComplication.swift */,
-			);
-			path = Complication;
 			sourceTree = "<group>";
 		};
 		A2930B3FEE096864AC84D8E0 /* VoxPocket */ = {
@@ -382,6 +448,8 @@
 				7F9B119D544EB00172D6981A /* BlobTelemetryConfiguration.swift */,
 				A8F54CBA5A2F23A9EF3C9E70 /* BlobTelemetryHostEligibility.swift */,
 				007D223D190CA65066429E21 /* ContentView.swift */,
+				9C87E96223FCB5828F692BD7 /* KeyboardBridgeHostCoordinator.swift */,
+				66E6555B5EEE457D21D90CCB /* KeyboardSessionReadyBanner.swift */,
 				0836B7EC65A78C7E17EDB5BC /* LLMAppConfig.swift */,
 				C2B1D17030897E2FE8FFAB43 /* Localizable.xcstrings */,
 				8B67B4B611B0DDD00F6DC6EA /* MacOSAppScenes.swift */,
@@ -406,12 +474,14 @@
 			path = VoxPocket;
 			sourceTree = "<group>";
 		};
-		B6BB9C0EA8CB524D4BC04D01 /* tests */ = {
+		AAD2E6F261E20C08B6EA1DC5 /* VoxPocketKeyboard */ = {
 			isa = PBXGroup;
 			children = (
-				FCC62BC5BCFDB66679CE4461 /* golden */,
+				5A1260E9B8B1A55955CCEB26 /* KeyboardViewController.swift */,
+				E234EE8807E5B5350662D3DE /* VoxKeyboardBridgeViewModel.swift */,
+				63F47B27D2EF06B663C96E97 /* VoxKeyboardRootView.swift */,
 			);
-			path = tests;
+			path = VoxPocketKeyboard;
 			sourceTree = "<group>";
 		};
 		B85C45BCA880F35001417245 /* VoxPocketUITests */ = {
@@ -423,29 +493,21 @@
 			path = VoxPocketUITests;
 			sourceTree = "<group>";
 		};
-		D02BFA38741FF648D9BFFF5A /* VoxPocketWatch */ = {
+		D33F0697A11787CA1BACBA20 /* Complication */ = {
 			isa = PBXGroup;
 			children = (
-				1A79E7A39616EECDD8D40148 /* Assets.xcassets */,
-				EC7AAC98FB5EACEC342DAFF7 /* Info.plist */,
-				F28F1EE6F783FDA8CB7848D8 /* StartWatchRecordingIntent.swift */,
-				3F41244A7F52760CD25887C1 /* VoxPocketWatchApp.swift */,
-				DF244E7D5FADF950D687AB76 /* WatchRecorderView.swift */,
-				92AB4F2EAF00D92FA47EDDA2 /* WatchRecorderViewModel.swift */,
-				417F5742BDDEC6039DD7999B /* WatchRecordingRuntime.swift */,
-				A968664CF295371A8996A717 /* WatchSnapshotHarness.swift */,
-				2E2FF4CC53DB035CE18A4A23 /* WatchTheme.swift */,
-				9C759B97A38687C52FAF4AE6 /* Complication */,
+				276C35CAF54C3691D6B920A6 /* Info.plist */,
+				D0CF0B3712DB83D95DA4852A /* VoxPocketWatchComplication.swift */,
 			);
-			path = VoxPocketWatch;
+			path = Complication;
 			sourceTree = "<group>";
 		};
-		D58AFC40D5E81712ECE3DD39 /* VoxPocketWidget */ = {
+		DD9476F9565DF4D20B67106C /* scripts */ = {
 			isa = PBXGroup;
 			children = (
-				2B173A4E6130E3368D0AAB0A /* VoxPocketWidgetBundle.swift */,
+				418B9BCB9C1A4FB4E0A003C0 /* tests */,
 			);
-			path = VoxPocketWidget;
+			path = scripts;
 			sourceTree = "<group>";
 		};
 		E880414C837FCED3D3F95A6F /* Packages */ = {
@@ -474,6 +536,7 @@
 				B6196FA98288F98EE02E7632 /* BlobTelemetryInstrumentationTestSupport.swift */,
 				6CFF112393D8CBDE0C341C68 /* BlobTelemetryPolicyTests.swift */,
 				540FA86C12D0F35AB2225404 /* GoldenRoutingTests.swift */,
+				D90183C125E40788A398F84D /* KeyboardBridgeHostCoordinatorTests.swift */,
 				CD20BC2930C8A34330766B72 /* QuickRecordingImmediateDismissTests.swift */,
 				2DC92AD43037CE50CE19951C /* QuickRecordingImmediateDismissTestSupport.swift */,
 				8EB860DAA7AEE6E482170887 /* QuickRecordingRecognitionBoundaryTests.swift */,
@@ -490,19 +553,10 @@
 			path = VoxPocketTests;
 			sourceTree = "<group>";
 		};
-		FCC62BC5BCFDB66679CE4461 /* golden */ = {
+		"TEMP_B93439F1-2E05-4A32-B759-355AF105CA40" /* VoxPocket */ = {
 			isa = PBXGroup;
 			children = (
-				8C9927B6217396793F1C21F8 /* golden_b_ios.json */,
-				C38CC7A2D5972AD4CC7A6A9C /* golden_b_macos.json */,
-			);
-			path = golden;
-			sourceTree = "<group>";
-		};
-		"TEMP_45A13E9A-7738-4F16-8D3B-6ECA7501FC68" /* VoxPocket */ = {
-			isa = PBXGroup;
-			children = (
-				"TEMP_DBEA0EFE-0C97-4A91-9E71-9508F16B2737" /* Config.xcconfig */,
+				"TEMP_B8953857-9D2B-49FF-84EE-C20BD4CD9975" /* Config.xcconfig */,
 			);
 			path = VoxPocket;
 			sourceTree = "<group>";
@@ -543,10 +597,12 @@
 			dependencies = (
 				18E42C07C71D4FFB355E50B2 /* PBXTargetDependency */,
 				4496533F1F64C30D4BE2FD05 /* PBXTargetDependency */,
+				FFE53ABDE7882649EDE929CC /* PBXTargetDependency */,
 			);
 			name = VoxPocket;
 			packageProductDependencies = (
 				9F0570457C21B105544DB9F7 /* VoxKitBridge */,
+				AEB03169EA4798F3F21C0574 /* KeyboardIPC */,
 				51ABF4EE6A69D0E882B3B36D /* PlatformUI */,
 				4DC7AD1FF6D20051BB6E0EAA /* UIShared */,
 				F00CAE567B4433190C82EE24 /* WidgetUI */,
@@ -593,6 +649,25 @@
 			);
 			productName = VoxPocketWatchComplication;
 			productReference = 9E3305F3D21A9B5305933F6D /* VoxPocketWatchComplication.appex */;
+			productType = "com.apple.product-type.app-extension";
+		};
+		9AE12C6B150346CABECC4991 /* VoxPocketKeyboardExtension */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 0D41B10FC9BFE62620C089E5 /* Build configuration list for PBXNativeTarget "VoxPocketKeyboardExtension" */;
+			buildPhases = (
+				FF5197EC578F73F2B2293801 /* Sources */,
+				84799AB9994B653325DE8C83 /* Frameworks */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = VoxPocketKeyboardExtension;
+			packageProductDependencies = (
+				B1DED2A63776550281DAA468 /* KeyboardIPC */,
+			);
+			productName = VoxPocketKeyboardExtension;
+			productReference = 2E5ADF087917FB3526C9B5DE /* VoxPocketKeyboardExtension.appex */;
 			productType = "com.apple.product-type.app-extension";
 		};
 		FC09B38DD1246CDE31A0347C /* VoxPocketWatch */ = {
@@ -661,6 +736,9 @@
 					8B455133895C208F8F176A19 = {
 						DevelopmentTeam = 4Z8GG667QD;
 					};
+					9AE12C6B150346CABECC4991 = {
+						DevelopmentTeam = 4Z8GG667QD;
+					};
 					FC09B38DD1246CDE31A0347C = {
 						DevelopmentTeam = 4Z8GG667QD;
 					};
@@ -697,6 +775,7 @@
 				FC09B38DD1246CDE31A0347C /* VoxPocketWatch */,
 				8B455133895C208F8F176A19 /* VoxPocketWatchComplication */,
 				FD9E1C0C9635ECE7235611E0 /* VoxPocketWidgetExtension */,
+				9AE12C6B150346CABECC4991 /* VoxPocketKeyboardExtension */,
 				6FDEA8FCEE42DCE8109F0F0A /* VoxPocketTests */,
 				3264A80B732C81FE377EB71C /* VoxPocketUITests */,
 			);
@@ -718,8 +797,8 @@
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
-				E3BF8137180E4BD820AF7E34 /* golden_b_ios.json in Resources */,
-				ED3C208FA317BC26B1DE1BCF /* golden_b_macos.json in Resources */,
+				CA48119313D3A8BF73676C4F /* golden_b_ios.json in Resources */,
+				CD7F9369DE33277001BEC3C4 /* golden_b_macos.json in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -727,7 +806,7 @@
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
-				6C82DA126CC27FC43FC9F609 /* Assets.xcassets in Resources */,
+				DE4DA92C4C26AFCA42B2CB02 /* Assets.xcassets in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -738,13 +817,13 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
-				A6DD7C73FE591307D2937EF6 /* StartWatchRecordingIntent.swift in Sources */,
-				5A25DF08D446511774328AD6 /* VoxPocketWatchApp.swift in Sources */,
-				44E1C0DF1A81891E2E4D94BB /* WatchRecorderView.swift in Sources */,
-				8438465A088E2360A5C05DFA /* WatchRecorderViewModel.swift in Sources */,
-				9BD8A9A50157CEF58E61E8C1 /* WatchRecordingRuntime.swift in Sources */,
-				71A047DCAA45BF5BBEC4BC8D /* WatchSnapshotHarness.swift in Sources */,
-				B76F9E1CF0E7D6F98D1BC88B /* WatchTheme.swift in Sources */,
+				0CEA237A7A0784C1C03F2835 /* StartWatchRecordingIntent.swift in Sources */,
+				448223CB68571AAF62657098 /* VoxPocketWatchApp.swift in Sources */,
+				C8A4C9F6B6C5CE84C5071F9B /* WatchRecorderView.swift in Sources */,
+				C863B37A9B2044FE6404FB7C /* WatchRecorderViewModel.swift in Sources */,
+				295F3D0E6A50000F7B34EC28 /* WatchRecordingRuntime.swift in Sources */,
+				2C6A09D3DD401CC6DC505212 /* WatchSnapshotHarness.swift in Sources */,
+				607CAC2B83A5E01E9867F4A2 /* WatchTheme.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -761,6 +840,7 @@
 				83C434A665D2A49402AAA93F /* BlobTelemetryInstrumentationTests.swift in Sources */,
 				4A1DE0A743A092ABA12E818D /* BlobTelemetryPolicyTests.swift in Sources */,
 				4F253E1CEADECB9BAB202CC0 /* GoldenRoutingTests.swift in Sources */,
+				81D5F1F18FF4038B34A77BC9 /* KeyboardBridgeHostCoordinatorTests.swift in Sources */,
 				81B729AF8A5796DF4DDD8102 /* QuickRecordingImmediateDismissTestSupport.swift in Sources */,
 				26A05838DDD35D092777A634 /* QuickRecordingImmediateDismissTests.swift in Sources */,
 				6455072EC0EE55E9483B231A /* QuickRecordingRecognitionBoundaryTests.swift in Sources */,
@@ -772,8 +852,8 @@
 				298F17841831F2FF453A8B83 /* VoxPocketLoggingTests.swift in Sources */,
 				8E089D9B9CE0539C13928EA8 /* VoxPocketTests.swift in Sources */,
 				D58617082F0850BAA6356842 /* WatchRecorderLifecycleTests.swift in Sources */,
-				906DA861CD0FCA19F074951F /* WatchRecorderViewModel.swift in Sources */,
-				9D9FDB58F5A5D19AC32B60A7 /* WatchRecordingRuntime.swift in Sources */,
+				1E2FB93CA802C57424BA14BD /* WatchRecorderViewModel.swift in Sources */,
+				9AABAAC6F0414A9FC62BD44D /* WatchRecordingRuntime.swift in Sources */,
 				9025FBC941548B37F5A70A24 /* WatchTodoIngestRecoveryTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -782,9 +862,9 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
-				EA4B31F41D90D0F54E195B2A /* StartWatchRecordingIntent.swift in Sources */,
-				3812736F5206899366EEB094 /* VoxPocketWatchComplication.swift in Sources */,
-				C95CF85799B6C5BA6A3446D9 /* WatchRecordingRuntime.swift in Sources */,
+				EBCABDF21893AB3BBD425645 /* StartWatchRecordingIntent.swift in Sources */,
+				87A6BC24A59C1D16BE528DA2 /* VoxPocketWatchComplication.swift in Sources */,
+				E2863082D9707A089358AEFC /* WatchRecordingRuntime.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -799,6 +879,8 @@
 				A51DFF5645C5D89077C70509 /* BlobTelemetryConfiguration.swift in Sources */,
 				B1AF0A1BDBFB57559A60E7B1 /* BlobTelemetryHostEligibility.swift in Sources */,
 				EE40B4FFE177EE0350CA9411 /* ContentView.swift in Sources */,
+				0709A79659531B6FEC3CF122 /* KeyboardBridgeHostCoordinator.swift in Sources */,
+				9F7E3B95A3233CCEF8A7A1C9 /* KeyboardSessionReadyBanner.swift in Sources */,
 				EF64233609A8744936963A02 /* LLMAppConfig.swift in Sources */,
 				AE6D0DE9130BACC1EA35668F /* MacOSAppScenes.swift in Sources */,
 				CCBDCE65C659F7DD0CFBAF45 /* ProductTelemetryAssembly.swift in Sources */,
@@ -825,7 +907,7 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
-				33EF5274D30AFC08FBC01FC0 /* VoxPocketWidgetBundle.swift in Sources */,
+				ADA07DDFA6B1791CFD45536C /* VoxPocketWidgetBundle.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -835,6 +917,16 @@
 			files = (
 				4CA3A932239127C1D4F7BBC4 /* VoxPocketUITests.swift in Sources */,
 				30DD3A9EAE5E989CCD68C633 /* VoxPocketUITestsLaunchTests.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		FF5197EC578F73F2B2293801 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				DAAFA9887A6F38CA4C699264 /* KeyboardViewController.swift in Sources */,
+				03E03D4BA2D4C01841FB3531 /* VoxKeyboardBridgeViewModel.swift in Sources */,
+				C89A5A1D209CEDD1BAD3271A /* VoxKeyboardRootView.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -867,6 +959,12 @@
 			isa = PBXTargetDependency;
 			target = 8B455133895C208F8F176A19 /* VoxPocketWatchComplication */;
 			targetProxy = 3012E4E176DA070A4ED6F8B9 /* PBXContainerItemProxy */;
+		};
+		FFE53ABDE7882649EDE929CC /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			platformFilter = ios;
+			target = 9AE12C6B150346CABECC4991 /* VoxPocketKeyboardExtension */;
+			targetProxy = 92DC45BAF47CA24CEF73BA67 /* PBXContainerItemProxy */;
 		};
 /* End PBXTargetDependency section */
 
@@ -954,12 +1052,44 @@
 			};
 			name = Release;
 		};
+		4389AA84408A932FA85CE02D /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = ../VoxPocketKeyboard/VoxPocketKeyboardExtension.entitlements;
+				CODE_SIGN_IDENTITY = "Apple Distribution";
+				CODE_SIGN_STYLE = Manual;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = ../VoxPocketKeyboard/Info.plist;
+				INFOPLIST_KEY_CFBundleDisplayName = VoxPocket;
+				INFOPLIST_KEY_NSHumanReadableCopyright = "";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.leepepe.voxpocket.keyboard;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				PROVISIONING_PROFILE_SPECIFIER = "$(VOXPOCKET_KEYBOARD_PROFILE_SPECIFIER)";
+				SDKROOT = iphoneos;
+				SKIP_INSTALL = YES;
+				SWIFT_APPROACHABLE_CONCURRENCY = YES;
+				SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_UPCOMING_FEATURE_MEMBER_IMPORT_VISIBILITY = YES;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
 		489E40965BE35970213C29E4 /* Debug */ = {
 			isa = XCBuildConfiguration;
-			baseConfigurationReference = "TEMP_DBEA0EFE-0C97-4A91-9E71-9508F16B2737" /* Config.xcconfig */;
+			baseConfigurationReference = "TEMP_B8953857-9D2B-49FF-84EE-C20BD4CD9975" /* Config.xcconfig */;
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				"CODE_SIGN_ENTITLEMENTS[sdk=iphoneos*]" = "VoxPocket/VoxPocket-iOS.entitlements";
+				"CODE_SIGN_ENTITLEMENTS[sdk=iphonesimulator*]" = "VoxPocket/VoxPocket-iOS.entitlements";
 				CODE_SIGN_IDENTITY = "iPhone Developer";
 				ENABLE_APP_SANDBOX = YES;
 				ENABLE_HARDENED_RUNTIME = YES;
@@ -1123,6 +1253,33 @@
 			};
 			name = Debug;
 		};
+		88C135DC31F3945E625D3C2B /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = ../VoxPocketKeyboard/VoxPocketKeyboardExtension.entitlements;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = ../VoxPocketKeyboard/Info.plist;
+				INFOPLIST_KEY_CFBundleDisplayName = VoxPocket;
+				INFOPLIST_KEY_NSHumanReadableCopyright = "";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.leepepe.voxpocket.keyboard;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SKIP_INSTALL = YES;
+				SWIFT_APPROACHABLE_CONCURRENCY = YES;
+				SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_UPCOMING_FEATURE_MEMBER_IMPORT_VISIBILITY = YES;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
 		8A430BFC0B783F0F09F04251 /* Release */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
@@ -1221,10 +1378,12 @@
 		};
 		C42F15964F9234EBB655F756 /* Release */ = {
 			isa = XCBuildConfiguration;
-			baseConfigurationReference = "TEMP_DBEA0EFE-0C97-4A91-9E71-9508F16B2737" /* Config.xcconfig */;
+			baseConfigurationReference = "TEMP_B8953857-9D2B-49FF-84EE-C20BD4CD9975" /* Config.xcconfig */;
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				"CODE_SIGN_ENTITLEMENTS[sdk=iphoneos*]" = "VoxPocket/VoxPocket-iOS.entitlements";
+				"CODE_SIGN_ENTITLEMENTS[sdk=iphonesimulator*]" = "VoxPocket/VoxPocket-iOS.entitlements";
 				CODE_SIGN_IDENTITY = "Apple Distribution";
 				CODE_SIGN_STYLE = Manual;
 				ENABLE_APP_SANDBOX = YES;
@@ -1392,6 +1551,15 @@
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
+		0D41B10FC9BFE62620C089E5 /* Build configuration list for PBXNativeTarget "VoxPocketKeyboardExtension" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				88C135DC31F3945E625D3C2B /* Debug */,
+				4389AA84408A932FA85CE02D /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
 		0EDEB3091B79910B4F91A7C6 /* Build configuration list for PBXProject "VoxPocket" */ = {
 			isa = XCConfigurationList;
 			buildConfigurations = (
@@ -1512,6 +1680,14 @@
 		9F0570457C21B105544DB9F7 /* VoxKitBridge */ = {
 			isa = XCSwiftPackageProductDependency;
 			productName = VoxKitBridge;
+		};
+		AEB03169EA4798F3F21C0574 /* KeyboardIPC */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = KeyboardIPC;
+		};
+		B1DED2A63776550281DAA468 /* KeyboardIPC */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = KeyboardIPC;
 		};
 		BD8AD9C9D354B8A78973E655 /* UITestingBridge */ = {
 			isa = XCSwiftPackageProductDependency;

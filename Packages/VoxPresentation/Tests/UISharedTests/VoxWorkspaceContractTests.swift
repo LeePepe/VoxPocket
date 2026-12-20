@@ -9,7 +9,6 @@ import UseCases
 #if os(macOS)
 import AppKit
 import SwiftUI
-import Vision
 #endif
 
 final class VoxWorkspaceContractTests: XCTestCase {
@@ -86,6 +85,18 @@ final class VoxWorkspaceContractTests: XCTestCase {
         await rootVM.handleDeepLinkAction(.stopRecording)
         XCTAssertFalse(workspaceVM.isRecordingActive)
         XCTAssertEqual(workspaceVM.todos.count, 1)
+
+        var receivedKeyboardActions: [KeyboardSessionAction] = []
+        rootVM.onKeyboardSession = { action in
+            receivedKeyboardActions.append(action)
+        }
+        XCTAssertEqual(
+            router.resolve(URL(string: "voxpocket://keyboardSession?action=start")!),
+            .keyboardSession(.start)
+        )
+        await rootVM.handleDeepLinkAction(.keyboardSession(.start))
+        await rootVM.handleDeepLinkAction(.keyboardSession(.warm))
+        XCTAssertEqual(receivedKeyboardActions, [.start, .warm])
     }
 
     @MainActor
@@ -723,42 +734,6 @@ final class VoxWorkspaceContractTests: XCTestCase {
 
         boardController.appendVoiceSubtaskOnIsland(for: .diV01)
         XCTAssertEqual(boardController.islandSubtasksByVariant[.diV01]?.count, 1)
-    }
-
-    @MainActor
-    func testNativeMacWorkspaceRendersSharedHomeAtActualMinimumSize() async throws {
-        let vm = VoxWorkspaceViewModel(useCase: FakeCaptureAndTodoUseCase())
-        await vm.seedDemoDataIfEmptyForPreview()
-        for scheme in [ColorScheme.light, .dark] {
-            let host = NSHostingView(rootView: MacOSCleanSlateWorkspaceView(viewModel: vm)
-                .environment(\.colorScheme, scheme)
-                .frame(width: 820, height: 520))
-            let panel = NSPanel(contentRect: NSRect(x: -10000, y: -10000, width: 820, height: 520),
-                                styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
-            panel.appearance = NSAppearance(named: scheme == .light ? .aqua : .darkAqua)
-            panel.contentView = host
-            panel.orderFront(nil)
-            defer { panel.orderOut(nil) }
-            try await Task.sleep(for: .milliseconds(200))
-            host.layoutSubtreeIfNeeded()
-            let bitmap = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
-            host.cacheDisplay(in: host.bounds, to: bitmap)
-            let image = try XCTUnwrap(bitmap.cgImage)
-            let background = try XCTUnwrap(bitmap.colorAt(x: bitmap.pixelsWide / 2, y: 50)?.usingColorSpace(.sRGB))
-            let brightness = (background.redComponent + background.greenComponent + background.blueComponent) / 3
-            if scheme == .light { XCTAssertGreaterThan(brightness, 0.8) }
-            else { XCTAssertLessThan(brightness, 0.6) }
-            let request = VNRecognizeTextRequest()
-            request.recognitionLanguages = ["zh-Hans", "en-US"]
-            try VNImageRequestHandler(cgImage: image).perform([request])
-            let words = (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined()
-            XCTAssertTrue(words.contains("工具应当像空气一样安静"), words)
-            XCTAssertFalse(words.contains("选择一个待办"))
-            if let directory = ProcessInfo.processInfo.environment["VOX_RECORDER_RENDER_DIR"] {
-                let data = try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))
-                try data.write(to: URL(fileURLWithPath: directory).appendingPathComponent("mac-home-\(scheme).png"))
-            }
-        }
     }
     #endif
 

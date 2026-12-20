@@ -24,6 +24,25 @@ struct StartRecordingIntent: AudioRecordingIntent {
         return .result()
     }
 }
+
+/// 专用于「语音输入并复制到剪贴板」的快捷指令（AudioRecordingIntent）
+///
+/// 无论用户全局默认去向是 `.todo` 还是 `.text`，触发本 Intent 均强制以 `.text`（剪贴板）模式启停：
+/// - 未录音时：立即后台启动录音并弹出灵动岛显示实时声波与流式转写；
+/// - 录音中再次触发：结束录音、转写并润色后写入系统剪贴板，并在灵动岛弹出已复制摘要提醒。
+struct DictateToClipboardIntent: AudioRecordingIntent {
+    static var title: LocalizedStringResource = "语音输入并复制到剪贴板"
+    static var description = IntentDescription("无需打开 VoxPocket，录音转写润色后自动复制到系统剪贴板并联动灵动岛")
+    static var openAppWhenRun: Bool = false
+
+    @MainActor
+    func perform() async throws -> some IntentResult {
+        _ = await StartRecordingIntent.execute(startup: AppStartup.shared) {
+            await ServiceContainer.shared.toggleQuickCaptureFromIntent(forcedMode: .text)
+        }
+        return .result()
+    }
+}
 #else
 struct StartRecordingIntent: AppIntent {
     static var title: LocalizedStringResource = "开始录音"
@@ -34,6 +53,20 @@ struct StartRecordingIntent: AppIntent {
     func perform() async throws -> some IntentResult {
         _ = await Self.execute(startup: AppStartup.shared) {
             ServiceContainer.shared.deepLinkRouter.pendingAction = .startRecording
+        }
+        return .result()
+    }
+}
+
+struct DictateToClipboardIntent: AppIntent {
+    static var title: LocalizedStringResource = "语音输入并复制到剪贴板"
+    static var description = IntentDescription("以剪贴板模式启动 VoxPocket 语音录入")
+    static var openAppWhenRun: Bool = true
+
+    @MainActor
+    func perform() async throws -> some IntentResult {
+        _ = await StartRecordingIntent.execute(startup: AppStartup.shared) {
+            await ServiceContainer.shared.toggleQuickCaptureFromIntent(forcedMode: .text)
         }
         return .result()
     }
@@ -66,6 +99,15 @@ struct VoxPocketShortcuts: AppShortcutsProvider {
             ],
             shortTitle: "开始或停止录音",
             systemImageName: "waveform.and.mic"
+        )
+        AppShortcut(
+            intent: DictateToClipboardIntent(),
+            phrases: [
+                "用 \(.applicationName) 语音复制到剪贴板",
+                "用 \(.applicationName) 听写复制",
+            ],
+            shortTitle: "语音复制到剪贴板",
+            systemImageName: "doc.on.clipboard"
         )
     }
 }

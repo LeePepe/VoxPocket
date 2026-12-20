@@ -25,10 +25,14 @@ let package = Package(
             name: "Preferences",
             targets: ["Preferences"]
         ),
+        .library(
+            name: "KeyboardIPC",
+            targets: ["KeyboardIPC"]
+        ),
     ],
     dependencies: [
         .package(path: "../VoxDomain"),
-        .package(url: "https://github.com/LeePepe/VoxKit.git", exact: "0.1.1"),
+        .package(url: "https://github.com/LeePepe/VoxKit.git", exact: "0.2.0"),
         // LokiKit from the immutable shared-telemetry v0.2.0 release; tag integrity is checked by scripts/ci/fetch-external-deps.sh.
         .package(url: "https://github.com/LeePepe/shared-telemetry.git", exact: "0.2.0"),
     ],
@@ -45,6 +49,7 @@ let package = Package(
                 .product(name: "VoxRefine", package: "VoxKit"),
                 .product(name: "LokiKit", package: "shared-telemetry"),
                 "Preferences",
+                "Persistence",
             ]
         ),
         .target(
@@ -63,6 +68,10 @@ let package = Package(
         ),
         .target(
             name: "Preferences",
+            dependencies: []
+        ),
+        .target(
+            name: "KeyboardIPC",
             dependencies: []
         ),
         .testTarget(
@@ -101,6 +110,10 @@ let package = Package(
         .testTarget(
             name: "PreferencesTests",
             dependencies: ["Preferences"]
+        ),
+        .testTarget(
+            name: "KeyboardIPCTests",
+            dependencies: ["KeyboardIPC"]
         ),
     ]
 )

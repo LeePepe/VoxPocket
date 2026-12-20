@@ -30,7 +30,8 @@ public struct VoiceDictionaryMatcher: Sendable {
 
     public func topMatches(in text: String, entries: [VoiceDictionaryEntry], limit: Int) -> [VoiceDictionaryEntry] {
         guard limit > 0 else { return [] }
-        let winners = Dictionary(grouping: entries.filter { $0.occurrences >= 2 }, by: { normalized($0.source) })
+        let expanded = expandedReplacementEntries(from: entries)
+        let winners = Dictionary(grouping: expanded, by: { normalized($0.source) })
             .compactMap { _, group in group.max(by: preferredEntry) }
         return winners.compactMap { entry in
             bestMatch(of: entry.source, in: text).map { Match(entry: entry, quality: $0.quality) }
@@ -43,8 +44,7 @@ public struct VoiceDictionaryMatcher: Sendable {
     public func applying(_ matches: [VoiceDictionaryEntry], to text: String) -> String {
         guard !text.isEmpty else { return text }
         var candidates: [Replacement] = []
-        for entry in matches {
-            guard entry.occurrences >= 2 else { continue }
+        for entry in expandedReplacementEntries(from: matches) {
             candidates.append(contentsOf: ranges(for: entry.source, in: text).map {
                 Replacement(range: $0.range, length: text.distance(from: $0.range.lowerBound, to: $0.range.upperBound), text: entry.replacement, quality: $0.quality, source: normalized(entry.source))
             })
@@ -60,6 +60,35 @@ public struct VoiceDictionaryMatcher: Sendable {
             output.replaceSubrange(replacement.range, with: replacement.text)
         }
         return output
+    }
+
+    private func expandedReplacementEntries(from entries: [VoiceDictionaryEntry]) -> [VoiceDictionaryEntry] {
+        var result: [VoiceDictionaryEntry] = []
+        for entry in entries where entry.isEffective {
+            switch entry.kind {
+            case .correction:
+                if normalized(entry.source) != normalized(entry.replacement) {
+                    result.append(entry)
+                }
+            case .hotword:
+                for alias in entry.aliases {
+                    let trimmed = alias.trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !trimmed.isEmpty, normalized(trimmed) != normalized(entry.canonicalPhrase) else { continue }
+                    result.append(VoiceDictionaryEntry(
+                        id: entry.id,
+                        kind: .correction,
+                        origin: entry.origin,
+                        source: trimmed,
+                        replacement: entry.canonicalPhrase,
+                        aliases: [],
+                        occurrences: max(2, entry.occurrences),
+                        updatedAt: entry.updatedAt,
+                        isDeleted: false
+                    ))
+                }
+            }
+        }
+        return result
     }
 
     private struct LocatedMatch {

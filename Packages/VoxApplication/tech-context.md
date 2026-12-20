@@ -6,12 +6,12 @@ depends_on: [VoxDomain, VoxInfrastructure, VoxNotificationKit]
 gate: {build: "swift build --package-path Packages/VoxApplication --explicit-target-dependency-import-check error", test: "swift test --package-path Packages/VoxApplication --explicit-target-dependency-import-check error"}
 red_lines:
   - 只能依赖 VoxDomain/VoxInfrastructure/VoxNotificationKit(+ 外部 LokiKit、VoxKit);禁止 import VoxPresentation(宪法 II)
-  - 遥测事件只带指标(duration/count/source/session_id),严禁带转写/精炼文本内容(宪法 IV)
+  - 遥测事件只带指标(duration/count/source/session_id),严禁带转写/精炼文本或词表正文;云端热词/润色词表提示须经显式开关控制(宪法 IV)
   - 共享可变状态用 Mutex<State> 守护;@MainActor 用于 UI 契约;禁止主线程阻塞(宪法 III)
   - 依赖协议而非具体类型;默认实现命名 Default*(宪法 Additional Constraints)
 roles:
-  Types:   [RecordingUseCase, TranscriptionUseCase, RefinementUseCase, SessionUseCase, EditingUseCase, HistoryUseCase, StreamingInputCoordinator, DeepLinkAction, VoiceTodoUseCase]
-  Service: [DefaultRecordingUseCase, DefaultTranscriptionUseCase, DefaultRefinementUseCase, DefaultSessionUseCase, DefaultEditingUseCase, DefaultHistoryUseCase, DefaultStreamingInputCoordinator, InMemorySessionUseCase, DeepLinkRouter, DefaultVoiceTodoUseCase]
+  Types:   [RecordingUseCase, TranscriptionUseCase, RefinementUseCase, SessionUseCase, EditingUseCase, HistoryUseCase, StreamingInputCoordinator, DeepLinkAction, VoiceTodoUseCase, KeyboardBridgeUseCase]
+  Service: [DefaultRecordingUseCase, DefaultTranscriptionUseCase, DefaultRefinementUseCase, DefaultSessionUseCase, DefaultEditingUseCase, DefaultHistoryUseCase, DefaultStreamingInputCoordinator, InMemorySessionUseCase, DeepLinkRouter, DefaultVoiceTodoUseCase, DefaultKeyboardBridgeUseCase]
 test: swift test --package-path Packages/VoxApplication --explicit-target-dependency-import-check error
 targets: [UseCases]
 ---
@@ -31,7 +31,7 @@ targets: [UseCases]
 
 ## 依赖
 - **仓库内**:`VoxDomain` + `VoxInfrastructure`(VoxKitBridge/Persistence/PlatformAdapters)。
-- **外部**:`LokiKit`(遥测) + `VoxKit`(`LeePepe/VoxKit`, exact `0.1.1`)。所有 UseCase 的 telemetry 参数默认 `NoopTelemetryService`。
+- **外部**:`LokiKit`(遥测) + `VoxKit`(`LeePepe/VoxKit`, exact `0.2.0`)。所有 UseCase 的 telemetry 参数默认 `NoopTelemetryService`。
 
 ## 约束 / 红线投影
 - 遥测:`recording.stopped`(duration_s)、`transcription.completed`(word_count/source)、

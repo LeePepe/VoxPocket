@@ -14,10 +14,11 @@ public struct QuickRecordingView: View {
 
     public var body: some View {
         QuickRecordingIslandView(
-            status: viewModel.recorderStatus,
+            status: viewModel.visualStatus,
             transcript: viewModel.displayedTranscription,
             audioLevel: viewModel.normalizedAudioLevel,
             placement: placement,
+            allowsDismiss: viewModel.recorderStatus == .listening || viewModel.recorderStatus == .error,
             onStop: { Task { await viewModel.stopRecording() } },
             onCancel: { Task { await viewModel.cancelFromPanel() } },
             onCopy: { viewModel.copyRecognizedText() }
@@ -34,6 +35,8 @@ struct QuickRecordingIslandView: View {
     var placement: QuickRecordingPlacement = .floating
     /// 原生预览可主动减少动画；不能覆盖系统的减少动态效果设置。
     var forceReducedMotion = false
+    /// 外部可覆写是否允许悬停关闭（录音中流式润色视觉显示 `.refining`，但仍允许取消录音）。
+    var allowsDismiss: Bool? = nil
     var onStop: () -> Void = {}
     var onCancel: () -> Void = {}
     var onCopy: () -> Void = {}
@@ -55,7 +58,7 @@ struct QuickRecordingIslandView: View {
     }
     private var tint: Color { QuickRecordingColors.status(status, colorScheme: colorScheme) }
     private var outline: QuickRecordingIslandOutline { QuickRecordingIslandOutline(cameraSize: placement.cameraSize) }
-    private var canDismiss: Bool { status == .listening || status == .error }
+    private var canDismiss: Bool { allowsDismiss ?? (status == .listening || status == .error) }
     private var wingWidth: CGFloat { max(0, (size.width - placement.cameraSize.width - 48) / 2) }
 
     var body: some View {
@@ -187,7 +190,7 @@ struct QuickRecordingIslandView: View {
     }
 
     @ViewBuilder private var actions: some View {
-        if status == .listening {
+        if canDismiss && status != .error {
             Button("结束录音", action: onStop)
             Button("取消录音", action: onCancel)
         }
@@ -221,7 +224,13 @@ struct QuickRecordingIslandView: View {
     private var waveformMode: VoxWaveform.Mode {
         switch status {
         case .listening: .live(level: audioLevel ?? 0)
-        case .transcribing, .refining: .shimmer
+        case .transcribing: .shimmer
+        case .refining:
+            if let audioLevel {
+                .live(level: audioLevel)
+            } else {
+                .shimmer
+            }
         default: .rest
         }
     }

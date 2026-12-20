@@ -251,6 +251,30 @@ struct RealtimeTranscriberConfigurationTests {
         #expect(seenSettings.count == 4)
         #expect(seenSettings.last?.realtimeStreamModel == .maiTranscribe2)
     }
+
+    @MainActor @Test func realtimeConfigDefaultsToAutoDetectLanguageAndRespectsUserToggle() async {
+        var values = environment
+        values["AZURE_GPT_REALTIME_TRANSCRIPTION_DEPLOYMENT"] = "fixture-gpt"
+
+        let defaultSettings = StageModelSettings()
+        #expect(defaultSettings.autoDetectLanguage == true)
+        let autoConfig = LLMAppConfig.realtimeTranscriptionConfig(environment: values, settings: defaultSettings)
+        #expect(autoConfig?.autoDetectLanguage == true)
+
+        let lockedSettings = StageModelSettings(autoDetectLanguage: false)
+        let lockedConfig = LLMAppConfig.realtimeTranscriptionConfig(environment: values, settings: lockedSettings)
+        #expect(lockedConfig?.autoDetectLanguage == false)
+
+        let suiteName = "RealtimeAutoDetectToggleTests.\(UUID())"
+        defer { UserDefaults(suiteName: suiteName)?.removePersistentDomain(forName: suiteName) }
+        let store = UserDefaultsPreferencesStore(defaults: UserDefaults(suiteName: suiteName)!)
+        let loadedDefault = await StageModelSettings.load(from: store)
+        #expect(loadedDefault.autoDetectLanguage == true)
+
+        await store.setValue(false, for: .speechAutoDetectLanguageEnabled)
+        let loadedDisabled = await StageModelSettings.load(from: store)
+        #expect(loadedDisabled.autoDetectLanguage == false)
+    }
 }
 
 private struct StubRoutingMerger: TranscriptionMerger {

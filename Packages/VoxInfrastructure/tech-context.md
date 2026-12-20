@@ -7,17 +7,17 @@ gate: {build: "swift build --package-path Packages/VoxInfrastructure --explicit-
 red_lines:
   - 只能依赖 VoxDomain(+ 外部 LokiKit、VoxKit);禁止 import VoxApplication/VoxPresentation(宪法 II)
   - API key/secret 来自环境变量;Azure 可读取受保护的沙箱私密配置,不进源码/日志/安装包,启动校验(宪法 V)
-  - 转写文本/音频/精炼内容禁止写入日志或遥测负载,遥测只带指标(宪法 IV)
+  - 转写文本/音频/精炼内容/自定义词表正文禁止写入日志或遥测负载,遥测只带指标;词表仅可同步至本人 CloudKit Private DB 及经开关发往已配置 ASR/LLM(宪法 IV)
   - 端点/资源标识来自 config/env,禁止硬编码 Microsoft/Azure 标识(宪法 V)
   - 主线程禁止阻塞调用(Thread.sleep/同步 I/O);流式用 AsyncThrowingStream(宪法 III)
 roles:
   Types:   [TranscriptionCoordinator, AudioCaptureService, SpeechRecognitionService, ModelLoadingObservable, MultiRecognizerTranscriber]
   Config:  [Preferences]
-  Repo:    [Persistence, PlatformAdapters]
+  Repo:    [Persistence, PlatformAdapters, KeyboardIPC]
   Service: [VoxKitBridge]
 test: swift test --package-path Packages/VoxInfrastructure --explicit-target-dependency-import-check error
-targets: [VoxKitBridge, Persistence, PlatformAdapters, Preferences]
-Last-Reviewed: 2026-11-06
+targets: [VoxKitBridge, Persistence, PlatformAdapters, Preferences, KeyboardIPC]
+Last-Reviewed: 2026-12-20
 ---
 
 # VoxInfrastructure Tech Context
@@ -29,10 +29,11 @@ Last-Reviewed: 2026-11-06
 - **PlatformAdapters**:macOS 系统集成(Clipboard / Accessibility / GlobalHotkey / ClaudeInbox),
   每个都有跨平台协议 + `MacOS*` 实现。
 - **Preferences**:用户偏好,无依赖。
+- **KeyboardIPC**:零重依赖的跨进程键盘扩展桥接（App Group 原子快照/指令读写、`DarwinNotificationBridge`、幂等消费状态机），供 iOS Keyboard Extension 与主 App 共同链接，不引入 `VoxKit`/`LokiKit` 以满足扩展内存上限。
 
 ## 依赖
 - **仓库内**:`VoxDomain`(CoreModels/TextHistory)。
-- **外部**:`LokiKit` 与 `VoxKit`(`LeePepe/VoxKit`, exact `0.1.1`)(`LeePepe/shared-telemetry`,SwiftPM 远程依赖 `exact: "0.2.0"`,遥测/日志)。
+- **外部**:`LokiKit` 与 `VoxKit`(`LeePepe/VoxKit`, exact `0.2.0`)(`LeePepe/shared-telemetry`,SwiftPM 远程依赖 `exact: "0.2.0"`,遥测/日志)。
   LokiKit 与 VoxKit 不进 `depends_on`(它不在本仓库,防腐脚本只校验本地 layer)。
 
 ## 约束 / 红线投影

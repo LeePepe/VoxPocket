@@ -408,7 +408,8 @@ public final class RefineWorkflowRunner: RefineWorkflowRunning, Sendable {
             text: request.text,
             customPrompt: nil,
             options: request.options,
-            transcriptionMetadata: request.transcriptionMetadata
+            transcriptionMetadata: request.transcriptionMetadata,
+            context: request.context
         )
     }
 

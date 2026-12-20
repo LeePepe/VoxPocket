@@ -27,6 +27,7 @@ import VoxPocketKit
 import Persistence
 import PlatformAdapters
 import Preferences
+import KeyboardIPC
 import UIShared
 import LokiKit
 #if os(macOS)
@@ -48,10 +49,28 @@ public final class ServiceContainer: ObservableObject {
     internal let preferencesStore: any PreferencesStore
     private let logger: Logger
     private let sdk: SDKHostConfiguration
+    private let isTestEnvironment: Bool
     private let persistenceStartup = AppPersistenceStartup()
     private var iosPresetPreferenceBinding: IOSPresetPreferenceBinding?
 #if os(iOS)
     private var watchCaptureAssembly: WatchCaptureAppAssembly?
+    #if canImport(ActivityKit)
+    private var iosLiveActivityCoordinatorStorage: AnyObject?
+    @available(iOS 16.2, *)
+    private var iosLiveActivityCoordinator: IOSCaptureLiveActivityCoordinator {
+        if let existing = iosLiveActivityCoordinatorStorage as? IOSCaptureLiveActivityCoordinator {
+            return existing
+        }
+        let logger = self.logger
+        let created = IOSCaptureLiveActivityCoordinator(onRequestError: { destinationRaw in
+            logger.log(.warning, "Failed to request capture live activity", context: [
+                "destination": destinationRaw
+            ])
+        })
+        iosLiveActivityCoordinatorStorage = created
+        return created
+    }
+    #endif
 #endif
 
     // MARK: - 单例
@@ -87,9 +106,18 @@ public final class ServiceContainer: ObservableObject {
     public let notificationScheduler: VoxNotificationScheduler
     public let voiceCaptureAndTodoUseCase: DefaultVoiceCaptureAndTodoUseCase
     public private(set) lazy var workspaceViewModel: VoxWorkspaceViewModel = makeWorkspaceViewModel()
+    public private(set) lazy var keyboardBridgeHostCoordinator: KeyboardBridgeHostCoordinator = makeKeyboardBridgeHostCoordinator()
 
     /// Deep Link 路由
     public let deepLinkRouter: DefaultDeepLinkRouter
+
+    // MARK: - 共享自定义词表（macOS & iOS 双端装配 + CloudKit Private DB 同步）
+
+    public let voiceDictionaryMatchingPolicy: DefaultVoiceDictionaryMatchingPolicy
+    public let voiceDictionaryStore: VoiceDictionaryStore
+    public let voiceDictionarySyncService: CloudKitVoiceDictionarySyncService
+    public let voiceDictionaryHintsProvider: VoiceDictionaryHintsProvider
+    public let voiceDictionaryUseCase: DefaultVoiceDictionaryUseCase
 
 #if os(macOS)
     public let clipboardService: MacOSClipboardService
@@ -107,9 +135,6 @@ public final class ServiceContainer: ObservableObject {
     public let quickRefinementUseCase: DefaultRefinementUseCase
     public let quickStreamingInputCoordinator: DefaultStreamingInputCoordinator
     public let quickRefinementRunner: RefineWorkflowRunner
-    public let voiceDictionaryMatchingPolicy: DefaultVoiceDictionaryMatchingPolicy
-    public let voiceDictionaryStore: VoiceDictionaryStore
-    public let voiceDictionaryUseCase: DefaultVoiceDictionaryUseCase
     public let postPasteObservationUseCase: DefaultPostPasteEditObservationUseCase
     public let systemAudioMuteGuard: SystemAudioMuteGuard
 #endif
@@ -156,6 +181,39 @@ public final class ServiceContainer: ObservableObject {
             notificationCenter: productTelemetryNotificationCenter, hostOverride: productTelemetryHostOverride, coordinator: telemetryCoordinator
         )
         self.productTelemetryPreferences = productTelemetry.preferences; productTelemetryInstrumentation = productTelemetry.instrumentation
+        let isUITestHost = environment[Self.uiTestHostEnvironmentKey] == "1"
+            || processArguments.contains("--vox-ui-test-host")
+            || environment["VOX_DEMO_SEED"] == "1"
+        let hostKind = Self.classifyBlobTelemetryHost(
+            environment: processEnvironment ?? ProcessInfo.processInfo.environment,
+            arguments: processArguments
+        )
+        let isTestEnv = isUITestHost || hostKind == .test
+        self.isTestEnvironment = isTestEnv
+
+        let dictionaryMatchingPolicy = VoiceDictionaryStore.defaultMatchingPolicy
+        let dictionaryStore = isTestEnv ? VoiceDictionaryStore(fileURL: nil, matchingPolicy: dictionaryMatchingPolicy) : VoiceDictionaryStore.shared
+        let dictionarySyncService: CloudKitVoiceDictionarySyncService = isTestEnv
+            ? CloudKitVoiceDictionarySyncService(store: dictionaryStore, transport: NoopVoiceDictionaryCloudSyncTransport())
+            : CloudKitVoiceDictionarySyncService.makeDefault(store: dictionaryStore)
+        let dictionaryHintsProvider = VoiceDictionaryHintsProvider(
+            initialEntries: [],
+            cloudHotwordsEnabled: false,
+            isCloudChannel: true
+        )
+        let dictionaryUseCase = DefaultVoiceDictionaryUseCase(
+            store: dictionaryStore,
+            preferences: preferencesStore,
+            matchingPolicy: dictionaryMatchingPolicy,
+            syncService: dictionarySyncService,
+            hintsProvider: dictionaryHintsProvider
+        )
+        voiceDictionaryMatchingPolicy = dictionaryMatchingPolicy
+        voiceDictionaryStore = dictionaryStore
+        voiceDictionarySyncService = dictionarySyncService
+        voiceDictionaryHintsProvider = dictionaryHintsProvider
+        voiceDictionaryUseCase = dictionaryUseCase
+
         let azureConfig = Self.makeAzureFoundryConfig(environment: environment)
         let availability = StageModelRouting.availability(environment: environment)
         let gate = AutoRefinementGate(enabled: LLMAppConfig.initialStageModelSettings.refinementEnabled)
@@ -184,7 +242,8 @@ public final class ServiceContainer: ObservableObject {
         let workflowConfiguration = Self.makeWorkflowConfiguration(
             environment: environment,
             settings: LLMAppConfig.initialStageModelSettings,
-            sdk: sdk
+            sdk: sdk,
+            hintsProvider: dictionaryHintsProvider
         )
         let primaryRefinementRunner = RefineWorkflowRunner(preset: initialPreset, configuration: workflowConfiguration,
                                                            azureTextConfigured: availability.textConfigured)
@@ -193,8 +252,15 @@ public final class ServiceContainer: ObservableObject {
         quickRefinementRunner = RefineWorkflowRunner(preset: initialPreset, configuration: workflowConfiguration,
                                                      azureTextConfigured: availability.textConfigured)
         #endif
-        (transcriber, localModelLoadingObservable) = Self.makePrimaryTranscriber(environment: environment, preferences: preferencesStore,
-            presetID: LLMAppConfig.defaultPresetID, sdk: sdk, mergerFactory: mergerFactory) { [weak refinementRunner, gate] settings in
+        (transcriber, localModelLoadingObservable) = Self.makePrimaryTranscriber(
+            environment: environment,
+            preferences: preferencesStore,
+            presetID: LLMAppConfig.defaultPresetID,
+            sdk: sdk,
+            hintsProvider: dictionaryHintsProvider,
+            onDeviceHintsProvider: dictionaryHintsProvider.onDeviceView(),
+            mergerFactory: mergerFactory
+        ) { [weak refinementRunner, gate] settings in
                 gate.update(settings.refinementEnabled)
                 let realtimeReady = LLMAppConfig.realtimeTranscriptionConfig(
                     environment: environment, settings: settings
@@ -216,7 +282,8 @@ public final class ServiceContainer: ObservableObject {
                 let sessionConfig = Self.makeWorkflowConfiguration(
                     environment: environment,
                     settings: settings,
-                    sdk: sdk
+                    sdk: sdk,
+                    hintsProvider: dictionaryHintsProvider
                 )
                 refinementRunner?.configure(preset: selected, configuration: sessionConfig,
                                             azureTextConfigured: availability.textConfigured)
@@ -227,8 +294,19 @@ public final class ServiceContainer: ObservableObject {
 #endif
         editingUseCase = DefaultEditingUseCase(); historyUseCase = DefaultHistoryUseCase(editing: editingUseCase); recordingUseCase = DefaultRecordingUseCase(coordinator: transcriber, telemetry: telemetryService)
         transcriptionUseCase = DefaultTranscriptionUseCase(coordinator: transcriber, editing: editingUseCase, telemetry: telemetryService)
-        refinementUseCase = DefaultRefinementUseCase(runner: refinementRunner, editing: editingUseCase, telemetry: telemetryService)
-        streamingInputCoordinator = DefaultStreamingInputCoordinator(editing: editingUseCase, transcription: transcriptionUseCase, refinement: refinementUseCase, autoRefinementGate: gate)
+        refinementUseCase = DefaultRefinementUseCase(
+            runner: refinementRunner,
+            editing: editingUseCase,
+            telemetry: telemetryService,
+            dictionaryUseCase: dictionaryUseCase
+        )
+        streamingInputCoordinator = DefaultStreamingInputCoordinator(
+            editing: editingUseCase,
+            transcription: transcriptionUseCase,
+            refinement: refinementUseCase,
+            dictionaryUseCase: dictionaryUseCase,
+            autoRefinementGate: gate
+        )
         let storageDirectory = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?
             .appendingPathComponent("VoxPocket", isDirectory: true)
         voiceCaptureRepository = DefaultVoiceCaptureRepository(directoryURL: storageDirectory, cloudSync: UbiquitousKeyValueCloudSyncTransport())
@@ -236,9 +314,6 @@ public final class ServiceContainer: ObservableObject {
         aiRunnerService = DefaultAIRunnerExecutionService()
         let habitFileURL = storageDirectory?.appendingPathComponent("time-anchor-habits.json", isDirectory: false)
         let habitLearner = AdaptiveTimeAnchorLearner(store: FileHabitTimeAnchorStore(fileURL: habitFileURL))
-        let isUITestHost = environment[Self.uiTestHostEnvironmentKey] == "1"
-            || processArguments.contains("--vox-ui-test-host")
-            || environment["VOX_DEMO_SEED"] == "1"
         let localNotificationScheduler = VoxNotificationScheduler(
             timeAnchorLearner: habitLearner,
             center: isUITestHost ? InMemoryVoxNotificationCenter() : nil
@@ -276,32 +351,39 @@ public final class ServiceContainer: ObservableObject {
         }
         deepLinkRouter = DefaultDeepLinkRouter()
 #if os(macOS)
-        quickTranscriber = Self.makeQuickTranscriber(environment: environment, preferences: preferencesStore,
-            presetID: LLMAppConfig.defaultPresetID, sdk: sdk, mergerFactory: mergerFactory) { [weak quickRefinementRunner, gate] settings in
+        quickTranscriber = Self.makeQuickTranscriber(
+            environment: environment,
+            preferences: preferencesStore,
+            presetID: LLMAppConfig.defaultPresetID,
+            sdk: sdk,
+            hintsProvider: dictionaryHintsProvider,
+            onDeviceHintsProvider: dictionaryHintsProvider.onDeviceView(),
+            mergerFactory: mergerFactory
+        ) { [weak quickRefinementRunner, gate] settings in
                 gate.update(settings.refinementEnabled)
                 let selected = StagePresetMapping.preset(settings: settings, batchConfigured: availability.batchConfigured,
                     realtimeConfigured: LLMAppConfig.realtimeTranscriptionConfig(environment: environment,
                         settings: settings) != nil, azureTextConfigured: availability.textConfigured)
-                let sessionConfig = Self.makeWorkflowConfiguration(
+                let quickConfig = Self.makeWorkflowConfiguration(
                     environment: environment,
                     settings: settings,
-                    sdk: sdk
+                    sdk: sdk,
+                    hintsProvider: dictionaryHintsProvider
                 )
-                quickRefinementRunner?.configure(preset: selected, configuration: sessionConfig,
+                quickRefinementRunner?.configure(preset: selected, configuration: quickConfig,
                                                  azureTextConfigured: availability.textConfigured)
             }; quickEditingUseCase = DefaultEditingUseCase()
-        quickRecordingUseCase = DefaultRecordingUseCase(coordinator: quickTranscriber, telemetry: telemetryService); quickTranscriptionUseCase = DefaultTranscriptionUseCase(coordinator: quickTranscriber, editing: quickEditingUseCase, telemetry: telemetryService); quickRefinementUseCase = DefaultRefinementUseCase(runner: quickRefinementRunner, editing: quickEditingUseCase, telemetry: telemetryService)
-        voiceDictionaryMatchingPolicy = VoiceDictionaryStore.defaultMatchingPolicy
-        voiceDictionaryStore = VoiceDictionaryStore.shared
-        voiceDictionaryUseCase = DefaultVoiceDictionaryUseCase(
-            store: voiceDictionaryStore,
-            preferences: preferencesStore,
-            matchingPolicy: voiceDictionaryMatchingPolicy
-        )
+        quickRecordingUseCase = DefaultRecordingUseCase(coordinator: quickTranscriber, telemetry: telemetryService); quickTranscriptionUseCase = DefaultTranscriptionUseCase(coordinator: quickTranscriber, editing: quickEditingUseCase, telemetry: telemetryService); quickRefinementUseCase = DefaultRefinementUseCase(runner: quickRefinementRunner, editing: quickEditingUseCase, telemetry: telemetryService, dictionaryUseCase: dictionaryUseCase)
         postPasteObservationUseCase = DefaultPostPasteEditObservationUseCase(
-            accessibility: accessibilityService, dictionary: voiceDictionaryUseCase
+            accessibility: accessibilityService, dictionary: dictionaryUseCase
         )
-        quickStreamingInputCoordinator = DefaultStreamingInputCoordinator(editing: quickEditingUseCase, transcription: quickTranscriptionUseCase, refinement: quickRefinementUseCase, dictionaryUseCase: voiceDictionaryUseCase, autoRefinementGate: gate)
+        quickStreamingInputCoordinator = DefaultStreamingInputCoordinator(
+            editing: quickEditingUseCase,
+            transcription: quickTranscriptionUseCase,
+            refinement: quickRefinementUseCase,
+            dictionaryUseCase: dictionaryUseCase,
+            autoRefinementGate: gate
+        )
         systemAudioMuteGuard = SystemAudioMuteGuard.shared
 #endif
         #if os(iOS)
@@ -343,6 +425,7 @@ public final class ServiceContainer: ObservableObject {
         let sdk = self.sdk
         let runner = refinementRunner
         var bindingRef: IOSPresetPreferenceBinding?
+        let dictionaryHintsProvider = self.voiceDictionaryHintsProvider
         let binding = IOSPresetPreferenceBinding(batchConfigured: availability.batchConfigured,
             realtimeConfigured: realtimeConfigured,
             realtimeCredentialsConfigured: availability.realtimeCredentialsConfigured,
@@ -355,7 +438,8 @@ public final class ServiceContainer: ObservableObject {
                 let config = Self.makeWorkflowConfiguration(
                     environment: environment,
                     settings: bindingRef?.currentSettings,
-                    sdk: sdk
+                    sdk: sdk,
+                    hintsProvider: dictionaryHintsProvider
                 )
                 runner.configure(preset: preset, configuration: config,
                                  azureTextConfigured: availability.textConfigured)
@@ -363,6 +447,9 @@ public final class ServiceContainer: ObservableObject {
         bindingRef = binding
         iosPresetPreferenceBinding = binding
         setupIOSLiveActivityAndIntentObservers(notificationCenter: notificationCenter)
+        if !isTestEnvironment {
+            keyboardBridgeHostCoordinator.start(observing: workspaceViewModel)
+        }
         watchCaptureAssembly?.start { [weak self] in
             guard await AppStartup.shared.prepare(), let self else { return false }
             return await self.initializePersistence()
@@ -380,6 +467,14 @@ public final class ServiceContainer: ObservableObject {
                 if mode == .todo {
                     NotificationCenter.default.post(name: Notification.Name("vox.openFullPanel"), object: nil)
                 }
+            }
+        }
+        let dictionaryUseCase = self.voiceDictionaryUseCase
+        let isTestEnv = self.isTestEnvironment
+        Task {
+            await dictionaryUseCase.refreshHintsSnapshot()
+            if !isTestEnv {
+                _ = await dictionaryUseCase.syncNow()
             }
         }
         logger.debug("Initialized")
@@ -413,11 +508,23 @@ public final class ServiceContainer: ObservableObject {
     private static func makePrimaryTranscriber(
         environment: [String: String], preferences: any PreferencesStore,
         presetID: String, sdk: SDKHostConfiguration,
+        hintsProvider: any RecognitionHintsProviding = StaticRecognitionHintsProvider(),
+        onDeviceHintsProvider: (any RecognitionHintsProviding)? = nil,
         mergerFactory: StageModelRouting.MergerFactory? = nil,
         beforeSession: (@MainActor @Sendable (StageModelSettings) -> Void)? = nil
     ) -> (any TranscriptionCoordinator, (any ModelLoadingObservable)?) {
+        let localHints = onDeviceHintsProvider ?? hintsProvider
         #if os(macOS)
-        let wrapped = makeTranscriber(environment: environment, preferences: preferences, presetID: presetID, sdk: sdk, mergerFactory: mergerFactory, beforeSession: beforeSession)
+        let wrapped = makeTranscriber(
+            environment: environment,
+            preferences: preferences,
+            presetID: presetID,
+            sdk: sdk,
+            hintsProvider: hintsProvider,
+            onDeviceHintsProvider: localHints,
+            mergerFactory: mergerFactory,
+            beforeSession: beforeSession
+        )
         #else
         let wrapped: WorkflowTranscriptionCoordinator
         if presetID == "hybrid.azure" {
@@ -427,12 +534,23 @@ public final class ServiceContainer: ObservableObject {
                 environment: environment,
                 preferences: preferences,
                 sdk: sdk,
+                hintsProvider: hintsProvider,
+                onDeviceHintsProvider: localHints,
                 beforeSession: beforeSession,
                 mergerFactory: mergerFactory
             )
             wrapped = WorkflowTranscriptionCoordinator(source: core, preset: preset)
         } else {
-            wrapped = makeTranscriber(environment: environment, preferences: preferences, presetID: presetID, sdk: sdk, mergerFactory: mergerFactory, beforeSession: beforeSession)
+            wrapped = makeTranscriber(
+                environment: environment,
+                preferences: preferences,
+                presetID: presetID,
+                sdk: sdk,
+                hintsProvider: hintsProvider,
+                onDeviceHintsProvider: localHints,
+                mergerFactory: mergerFactory,
+                beforeSession: beforeSession
+            )
         }
         #endif
         if let source = (wrapped.core as? any ModelLoadingStateProviding)
@@ -448,6 +566,8 @@ public final class ServiceContainer: ObservableObject {
         preloadOnStart: Bool = true, environment: [String: String]? = nil,
         preferences: any PreferencesStore = UserDefaultsPreferencesStore.shared,
         presetID: String = LLMAppConfig.defaultPresetID, sdk: SDKHostConfiguration? = nil,
+        hintsProvider: any RecognitionHintsProviding = StaticRecognitionHintsProvider(),
+        onDeviceHintsProvider: (any RecognitionHintsProviding)? = nil,
         mergerFactory: StageModelRouting.MergerFactory? = nil,
         beforeSession: (@MainActor @Sendable (StageModelSettings) -> Void)? = nil
     ) -> WorkflowTranscriptionCoordinator {
@@ -455,57 +575,106 @@ public final class ServiceContainer: ObservableObject {
         let sdk = sdk ?? SDKHostConfiguration(storageLocations: SDKHostConfiguration.storageLocations(),
             logger: LokiVoxLogger(logger: PrintLogger(subsystem: "ServiceContainer")),
             telemetry: NoopVoxTelemetry(), credentials: SDKHostConfiguration.credentials(environment: environment))
+        let localHints = onDeviceHintsProvider ?? hintsProvider
         let availability = StageModelRouting.availability(environment: environment)
         let preset = Self.preset(for: presetID, availability: availability, environment: environment)
+        let autoDetect = LLMAppConfig.initialStageModelSettings.autoDetectLanguage
         let core: any SpeechSessionSource
         switch presetID {
         case "local.whisperkit":
             core = LoadingFallbackTranscriptionCoordinator(
-                primary: WhisperKitTranscriber(config: LocalWhisperKitConfig(preloadOnStart: preloadOnStart),
+                primary: WhisperKitTranscriber(
+                    config: LocalWhisperKitConfig(preloadOnStart: preloadOnStart, autoDetectLanguage: autoDetect),
                     logger: sdk.logger, telemetry: sdk.telemetry, storageLocations: sdk.storageLocations),
-                fallback: AppleSpeechTranscriber(logger: sdk.logger, storageLocations: sdk.storageLocations))
+                fallback: AppleSpeechTranscriber(logger: sdk.logger, hintsProvider: localHints, storageLocations: sdk.storageLocations))
         case "hybrid.azure":
             #if os(macOS)
-            core = StageModelRouting.makeTranscriber(environment: environment, preferences: preferences, sdk: sdk,
-                                                     beforeSession: beforeSession, mergerFactory: mergerFactory)
+            core = StageModelRouting.makeTranscriber(
+                environment: environment,
+                preferences: preferences,
+                sdk: sdk,
+                hintsProvider: hintsProvider,
+                onDeviceHintsProvider: localHints,
+                beforeSession: beforeSession,
+                mergerFactory: mergerFactory
+            )
             #else
-            core = makeIOSHybridSource(environment: environment,
-                settings: LLMAppConfig.initialStageModelSettings, sdk: sdk)
+            core = makeIOSHybridSource(
+                environment: environment,
+                settings: LLMAppConfig.initialStageModelSettings,
+                sdk: sdk,
+                hintsProvider: hintsProvider,
+                onDeviceHintsProvider: localHints
+            )
             #endif
         case "azure.whisper":
             if let config = LLMAppConfig.transcriptionConfig(environment: environment) {
-                core = AzureWhisperTranscriber(config: config, logger: sdk.logger, storageLocations: sdk.storageLocations)
-            } else { core = AppleSpeechTranscriber(logger: sdk.logger, storageLocations: sdk.storageLocations) }
+                core = AzureWhisperTranscriber(
+                    config: config,
+                    logger: sdk.logger,
+                    hintsProvider: hintsProvider,
+                    storageLocations: sdk.storageLocations
+                )
+            } else {
+                core = AppleSpeechTranscriber(logger: sdk.logger, hintsProvider: localHints, storageLocations: sdk.storageLocations)
+            }
         case "hybrid.local":
             let provider = Self.makeAzureFoundryConfig(environment: environment).map {
                 AzureFoundryProvider(config: $0, logger: sdk.logger)
             }
-            core = makeHybridLocalWhisperTranscriber(preloadOnStart: preloadOnStart,
-                merger: provider.map { LLMTranscriptionMerger(provider: $0, logger: sdk.logger) }, sdk: sdk)
+            core = makeHybridLocalWhisperTranscriber(
+                preloadOnStart: preloadOnStart,
+                autoDetectLanguage: autoDetect,
+                merger: provider.map { LLMTranscriptionMerger(provider: $0, logger: sdk.logger) },
+                hintsProvider: localHints,
+                sdk: sdk
+            )
         case "apple.speech":
-            core = AppleSpeechTranscriber(logger: sdk.logger, storageLocations: sdk.storageLocations)
+            core = AppleSpeechTranscriber(logger: sdk.logger, hintsProvider: localHints, storageLocations: sdk.storageLocations)
         default:
-            core = AppleSpeechTranscriber(logger: sdk.logger, storageLocations: sdk.storageLocations)
+            core = AppleSpeechTranscriber(logger: sdk.logger, hintsProvider: localHints, storageLocations: sdk.storageLocations)
         }
         return WorkflowTranscriptionCoordinator(source: core, preset: preset)
     }
 
-    static func makeQuickTranscriber(environment: [String: String]? = nil,
-                                    preferences: any PreferencesStore = UserDefaultsPreferencesStore.shared,
-                                    presetID: String = LLMAppConfig.defaultPresetID, sdk: SDKHostConfiguration? = nil,
-                                    mergerFactory: StageModelRouting.MergerFactory? = nil,
-                                    beforeSession: (@MainActor @Sendable (StageModelSettings) -> Void)? = nil) -> WorkflowTranscriptionCoordinator {
-        makeTranscriber(environment: environment, preferences: preferences, presetID: presetID,
-                        sdk: sdk, mergerFactory: mergerFactory, beforeSession: beforeSession)
+    static func makeQuickTranscriber(
+        environment: [String: String]? = nil,
+        preferences: any PreferencesStore = UserDefaultsPreferencesStore.shared,
+        presetID: String = LLMAppConfig.defaultPresetID,
+        sdk: SDKHostConfiguration? = nil,
+        hintsProvider: any RecognitionHintsProviding = StaticRecognitionHintsProvider(),
+        onDeviceHintsProvider: (any RecognitionHintsProviding)? = nil,
+        mergerFactory: StageModelRouting.MergerFactory? = nil,
+        beforeSession: (@MainActor @Sendable (StageModelSettings) -> Void)? = nil
+    ) -> WorkflowTranscriptionCoordinator {
+        makeTranscriber(
+            environment: environment,
+            preferences: preferences,
+            presetID: presetID,
+            sdk: sdk,
+            hintsProvider: hintsProvider,
+            onDeviceHintsProvider: onDeviceHintsProvider,
+            mergerFactory: mergerFactory,
+            beforeSession: beforeSession
+        )
     }
 
-    static func makeIOSHybridTranscriber(environment: [String: String], deploymentOverride: String = "") -> WorkflowTranscriptionCoordinator {
+    static func makeIOSHybridTranscriber(
+        environment: [String: String],
+        deploymentOverride: String = "",
+        hintsProvider: any RecognitionHintsProviding = StaticRecognitionHintsProvider()
+    ) -> WorkflowTranscriptionCoordinator {
         let sdk = SDKHostConfiguration(storageLocations: SDKHostConfiguration.storageLocations(),
             logger: LokiVoxLogger(logger: PrintLogger(subsystem: "ServiceContainer")),
             telemetry: NoopVoxTelemetry(), credentials: SDKHostConfiguration.credentials(environment: environment))
         return WorkflowTranscriptionCoordinator(
-            source: makeIOSHybridSource(environment: environment,
-                settings: StageModelSettings(realtimeDeployment: deploymentOverride), sdk: sdk),
+            source: makeIOSHybridSource(
+                environment: environment,
+                settings: StageModelSettings(realtimeDeployment: deploymentOverride),
+                sdk: sdk,
+                hintsProvider: hintsProvider,
+                onDeviceHintsProvider: hintsProvider
+            ),
             preset: .hybridAzure
         )
     }
@@ -514,8 +683,11 @@ public final class ServiceContainer: ObservableObject {
         environment: [String: String],
         settings: StageModelSettings? = nil,
         deploymentOverride: String = "",
-        sdk: SDKHostConfiguration
+        sdk: SDKHostConfiguration,
+        hintsProvider: any RecognitionHintsProviding = StaticRecognitionHintsProvider(),
+        onDeviceHintsProvider: (any RecognitionHintsProviding)? = nil
     ) -> any SpeechSessionSource {
+        let localHints = onDeviceHintsProvider ?? hintsProvider
         var settings = settings ?? LLMAppConfig.initialStageModelSettings
         if !deploymentOverride.isEmpty {
             settings.realtimeDeployment = deploymentOverride
@@ -524,18 +696,32 @@ public final class ServiceContainer: ObservableObject {
             let realtimeConfig = (settings.speech == .batch)
                 ? nil
                 : LLMAppConfig.realtimeTranscriptionConfig(environment: environment, settings: settings)
-            return HybridWhisperTranscriber(whisperConfig: config,
+            return HybridWhisperTranscriber(
+                whisperConfig: config,
                 realtimeConfig: realtimeConfig,
-                logger: sdk.logger, storageLocations: sdk.storageLocations)
+                logger: sdk.logger,
+                hintsProvider: hintsProvider,
+                storageLocations: sdk.storageLocations
+            )
         }
         PrintLogger(subsystem: "ServiceContainer").warning("Azure transcription configuration missing; actual_provider=appleSpeech")
-        return AppleSpeechTranscriber(logger: sdk.logger, storageLocations: sdk.storageLocations)
+        return AppleSpeechTranscriber(logger: sdk.logger, hintsProvider: localHints, storageLocations: sdk.storageLocations)
     }
 
-    private static func makeHybridLocalWhisperTranscriber(preloadOnStart: Bool,
-        merger: (any TranscriptionMerger)?, sdk: SDKHostConfiguration) -> HybridLocalWhisperTranscriber {
-        HybridLocalWhisperTranscriber(config: LocalWhisperKitConfig(preloadOnStart: preloadOnStart),
-            logger: sdk.logger, merger: merger, storageLocations: sdk.storageLocations)
+    private static func makeHybridLocalWhisperTranscriber(
+        preloadOnStart: Bool,
+        autoDetectLanguage: Bool = true,
+        merger: (any TranscriptionMerger)?,
+        hintsProvider: any RecognitionHintsProviding = StaticRecognitionHintsProvider(),
+        sdk: SDKHostConfiguration
+    ) -> HybridLocalWhisperTranscriber {
+        HybridLocalWhisperTranscriber(
+            config: LocalWhisperKitConfig(preloadOnStart: preloadOnStart, autoDetectLanguage: autoDetectLanguage),
+            logger: sdk.logger,
+            merger: merger,
+            hintsProvider: hintsProvider,
+            storageLocations: sdk.storageLocations
+        )
     }
 
     private static func preset(for presetID: String, availability: ModelSettingsAvailability,
@@ -569,7 +755,8 @@ public final class ServiceContainer: ObservableObject {
         environment: [String: String],
         settings: StageModelSettings? = nil,
         deploymentOverride: String = "",
-        sdk: SDKHostConfiguration
+        sdk: SDKHostConfiguration,
+        hintsProvider: any RecognitionHintsProviding = StaticRecognitionHintsProvider()
     ) -> WorkflowExecutionConfiguration {
         let realtimeConfig: AzureRealtimeTranscriptionConfig?
         if let settings {
@@ -579,10 +766,15 @@ public final class ServiceContainer: ObservableObject {
                 environment: environment, deploymentOverride: deploymentOverride
             )
         }
-        return WorkflowExecutionConfiguration(azureFoundryConfig: makeAzureFoundryConfig(environment: environment),
+        return WorkflowExecutionConfiguration(
+            azureFoundryConfig: makeAzureFoundryConfig(environment: environment),
             whisperConfig: LLMAppConfig.transcriptionConfig(environment: environment),
             realtimeConfig: realtimeConfig,
-            logger: sdk.logger, telemetry: sdk.telemetry, storageLocations: sdk.storageLocations)
+            hintsProvider: hintsProvider,
+            logger: sdk.logger,
+            telemetry: sdk.telemetry,
+            storageLocations: sdk.storageLocations
+        )
     }
 
     static func makeAzureFoundryConfig(environment: [String: String]) -> LLMProviderConfig? {
@@ -826,7 +1018,54 @@ public final class ServiceContainer: ObservableObject {
                 await editor?.stopRecording()
             }
         }
+        root.onKeyboardSession = { [weak self] sessionAction in
+            await self?.handleKeyboardSessionDeepLink(action: sessionAction)
+        }
         return root
+    }
+
+    public func makeKeyboardBridgeHostCoordinator() -> KeyboardBridgeHostCoordinator {
+        #if os(iOS)
+        let warmManager: any KeyboardWarmAudioSessionManaging = IOSKeyboardWarmAudioSessionManager()
+        let deviceSource: DeviceSource = .iPhone
+        #else
+        let warmManager: any KeyboardWarmAudioSessionManaging = NoopKeyboardWarmAudioSessionManager()
+        let deviceSource: DeviceSource = .mac
+        #endif
+        let store: KeyboardIPCStore = isTestEnvironment
+            ? KeyboardIPCStore(directoryURL: nil)
+            : .appGroupStore()
+        let notifications: any KeyboardNotificationSignaling = isTestEnvironment
+            ? NoopKeyboardNotificationSignal()
+            : DarwinNotificationBridge.shared
+        let useCase = DefaultKeyboardBridgeUseCase(
+            store: store,
+            notifications: notifications,
+            warmAudioManager: warmManager,
+            captureActions: KeyboardBridgeCaptureActions(
+                startTextCapture: { [weak self] in
+                    guard let self else { return nil }
+                    await self.initializePersistence()
+                    return await self.workspaceViewModel.startCaptureAndWait(mode: .text)
+                },
+                stopCapture: { [weak self] in
+                    guard let self else { return }
+                    await self.workspaceViewModel.completeCapture(deviceSource: deviceSource)
+                },
+                cancelCapture: { [weak self] in
+                    self?.workspaceViewModel.cancelCapture()
+                },
+                isRecording: { [weak self] in
+                    self?.workspaceViewModel.isRecordingActive ?? false
+                }
+            )
+        )
+        return KeyboardBridgeHostCoordinator(useCase: useCase)
+    }
+
+    public func handleKeyboardSessionDeepLink(action: KeyboardSessionAction) async {
+        await initializePersistence()
+        await keyboardBridgeHostCoordinator.handleDeepLink(action: action)
     }
 
     public var activeSessionCaptureMode: CaptureMode = .text {
@@ -839,8 +1078,9 @@ public final class ServiceContainer: ObservableObject {
         Task { await workspaceViewModel.reload() }
     }
 
-    /// 供 Action Button (`StartRecordingIntent`)、Widget (`ToggleQuickCaptureIntent`) 与灵动岛后台一键启停录音（不跳进主 App）。
-    public func toggleQuickCaptureFromIntent() async {
+    /// 供 Action Button (`StartRecordingIntent` / `DictateToClipboardIntent`)、Widget (`ToggleQuickCaptureIntent`) 与灵动岛后台一键启停录音（不跳进主 App）。
+    /// - Parameter forcedMode: 非空时强制覆盖本次录音去向（例如 `DictateToClipboardIntent` 强制 `.text` 复制到剪贴板），且不改写用户全局默认偏好。
+    public func toggleQuickCaptureFromIntent(forcedMode: CaptureMode? = nil) async {
         await initializePersistence()
         #if os(iOS)
         let source: DeviceSource = .iPhone
@@ -850,11 +1090,18 @@ public final class ServiceContainer: ObservableObject {
         if workspaceViewModel.isRecordingActive {
             await workspaceViewModel.completeCapture(deviceSource: source)
         } else {
-            let preferredMode: CaptureMode = await preferencesStore.getValue(
-                for: .iosQuickCaptureDestination,
-                default: .todo
-            )
-            workspaceViewModel.startCapture(mode: preferredMode)
+            let targetMode: CaptureMode
+            if let forcedMode {
+                targetMode = forcedMode
+            } else {
+                targetMode = await preferencesStore.getValue(
+                    for: .iosQuickCaptureDestination,
+                    default: .todo
+                )
+            }
+            if let startedID = await workspaceViewModel.startCaptureAndWait(mode: targetMode), targetMode == .text {
+                keyboardBridgeHostCoordinator.authorizeExternalTextCaptureIfKeyboardPresent(captureID: startedID)
+            }
         }
     }
 
@@ -880,24 +1127,43 @@ public final class ServiceContainer: ObservableObject {
             }
         }
         notificationCenter.addObserver(
+            forName: CancelCaptureIntent.didRequestCancelNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in
+                self?.workspaceViewModel.cancelCapture()
+            }
+        }
+        notificationCenter.addObserver(
             forName: Notification.Name("vox.liveActivity.recordingStarted"),
             object: nil,
             queue: .main
         ) { [weak self] note in
             let modeRaw = (note.userInfo?["mode"] as? String) ?? CaptureMode.todo.rawValue
-            Task { @MainActor in
-                self?.startIOSCaptureLiveActivity(modeRaw: modeRaw)
+            let startedAt = (note.userInfo?["startedAt"] as? Date) ?? Date()
+            MainActor.assumeIsolated {
+                self?.startIOSCaptureLiveActivity(modeRaw: modeRaw, startedAt: startedAt)
             }
         }
         notificationCenter.addObserver(
-            forName: Notification.Name("vox.liveActivity.elapsedUpdated"),
+            forName: Notification.Name("vox.liveActivity.liveStreamUpdated"),
             object: nil,
             queue: .main
         ) { [weak self] note in
-            let seconds = (note.userInfo?["seconds"] as? Int) ?? 0
             let modeRaw = (note.userInfo?["mode"] as? String) ?? CaptureMode.todo.rawValue
-            Task { @MainActor in
-                self?.updateIOSCaptureLiveActivity(seconds: seconds, modeRaw: modeRaw)
+            let seconds = (note.userInfo?["seconds"] as? Int) ?? 0
+            let startedAt = note.userInfo?["startedAt"] as? Date
+            let audioBars = (note.userInfo?["audioBars"] as? [Double]) ?? VoxCaptureIslandDisplayMapper.defaultRestBars
+            let characterCount = (note.userInfo?["characterCount"] as? Int) ?? 0
+            MainActor.assumeIsolated {
+                self?.updateIOSCaptureLiveActivityStream(
+                    modeRaw: modeRaw,
+                    elapsedSeconds: seconds,
+                    startedAt: startedAt,
+                    audioBars: audioBars,
+                    characterCount: characterCount
+                )
             }
         }
         notificationCenter.addObserver(
@@ -908,13 +1174,13 @@ public final class ServiceContainer: ObservableObject {
             let phaseRaw = (note.userInfo?["phase"] as? String) ?? "transcribing"
             let modeRaw = (note.userInfo?["mode"] as? String) ?? CaptureMode.todo.rawValue
             let title = (note.userInfo?["title"] as? String) ?? "处理中…"
-            let subtitle = note.userInfo?["subtitle"] as? String
-            Task { @MainActor in
+            let characterCount = (note.userInfo?["characterCount"] as? Int) ?? 0
+            MainActor.assumeIsolated {
                 self?.transitionIOSCaptureLiveActivityPhase(
                     phaseRaw: phaseRaw,
                     modeRaw: modeRaw,
                     title: title,
-                    subtitle: subtitle
+                    characterCount: characterCount
                 )
             }
         }
@@ -925,19 +1191,30 @@ public final class ServiceContainer: ObservableObject {
         ) { [weak self] note in
             let modeRaw = (note.userInfo?["mode"] as? String) ?? CaptureMode.todo.rawValue
             let todoID = note.userInfo?["todoID"] as? String
-            let title = (note.userInfo?["title"] as? String) ?? "已存入待办"
             let priority = (note.userInfo?["priority"] as? String) ?? "P0"
             let completedSubtasks = (note.userInfo?["completedSubtasks"] as? Int) ?? 0
             let totalSubtasks = (note.userInfo?["totalSubtasks"] as? Int) ?? 0
-            Task { @MainActor in
+            let characterCount = (note.userInfo?["characterCount"] as? Int) ?? 0
+            MainActor.assumeIsolated {
                 self?.completeIOSCaptureLiveActivityWithReceipt(
                     modeRaw: modeRaw,
                     todoID: todoID,
-                    title: title,
                     priority: priority,
                     completedSubtasks: completedSubtasks,
-                    totalSubtasks: totalSubtasks
+                    totalSubtasks: totalSubtasks,
+                    characterCount: characterCount
                 )
+            }
+        }
+        notificationCenter.addObserver(
+            forName: Notification.Name("vox.liveActivity.captureFailed"),
+            object: nil,
+            queue: .main
+        ) { [weak self] note in
+            let modeRaw = (note.userInfo?["mode"] as? String) ?? CaptureMode.todo.rawValue
+            let reason = (note.userInfo?["reason"] as? String) ?? "未检测到语音"
+            MainActor.assumeIsolated {
+                self?.failIOSCaptureLiveActivity(modeRaw: modeRaw, reason: reason)
             }
         }
         notificationCenter.addObserver(
@@ -957,50 +1234,35 @@ public final class ServiceContainer: ObservableObject {
             object: nil,
             queue: .main
         ) { [weak self] _ in
-            Task { @MainActor in
+            MainActor.assumeIsolated {
                 self?.endIOSCaptureLiveActivities()
             }
         }
     }
 
-    private func startIOSCaptureLiveActivity(modeRaw: String) {
+    private func startIOSCaptureLiveActivity(modeRaw: String, startedAt: Date) {
         #if canImport(ActivityKit)
-        guard #available(iOS 16.2, *), ActivityAuthorizationInfo().areActivitiesEnabled else { return }
-        let modeTitle = modeRaw == CaptureMode.todo.rawValue ? "存入待办" : "复制文字"
-        let attributes = VoxCaptureActivityAttributes(sessionID: UUID().uuidString)
-        let content = ActivityContent(
-            state: VoxCaptureActivityAttributes.ContentState(
-                mode: modeTitle,
-                elapsedSeconds: 0,
-                isRecording: true,
-                phase: .listening,
-                title: "正在聆听…"
-            ),
-            staleDate: nil
-        )
-        _ = try? Activity.request(attributes: attributes, content: content)
+        guard #available(iOS 16.2, *) else { return }
+        iosLiveActivityCoordinator.start(modeRaw: modeRaw, startedAt: startedAt)
         #endif
     }
 
-    private func updateIOSCaptureLiveActivity(seconds: Int, modeRaw: String) {
+    private func updateIOSCaptureLiveActivityStream(
+        modeRaw: String,
+        elapsedSeconds: Int,
+        startedAt: Date?,
+        audioBars: [Double],
+        characterCount: Int
+    ) {
         #if canImport(ActivityKit)
         guard #available(iOS 16.2, *) else { return }
-        let modeTitle = modeRaw == CaptureMode.todo.rawValue ? "存入待办" : "复制文字"
-        let updated = ActivityContent(
-            state: VoxCaptureActivityAttributes.ContentState(
-                mode: modeTitle,
-                elapsedSeconds: seconds,
-                isRecording: true,
-                phase: .listening,
-                title: "正在聆听…"
-            ),
-            staleDate: nil
+        iosLiveActivityCoordinator.updateStream(
+            modeRaw: modeRaw,
+            elapsedSeconds: elapsedSeconds,
+            startedAt: startedAt,
+            audioBars: audioBars,
+            characterCount: characterCount
         )
-        Task {
-            for activity in Activity<VoxCaptureActivityAttributes>.activities {
-                await activity.update(updated)
-            }
-        }
         #endif
     }
 
@@ -1008,78 +1270,51 @@ public final class ServiceContainer: ObservableObject {
         phaseRaw: String,
         modeRaw: String,
         title: String,
-        subtitle: String?
+        characterCount: Int
     ) {
         #if canImport(ActivityKit)
         guard #available(iOS 16.2, *) else { return }
-        let modeTitle = modeRaw == CaptureMode.todo.rawValue ? "存入待办" : "复制文字"
-        let phase = VoxCaptureIslandPhase(rawValue: phaseRaw) ?? .transcribing
-        let updated = ActivityContent(
-            state: VoxCaptureActivityAttributes.ContentState(
-                mode: modeTitle,
-                elapsedSeconds: 0,
-                isRecording: false,
-                phase: phase,
-                title: title,
-                subtitle: subtitle
-            ),
-            staleDate: nil
+        iosLiveActivityCoordinator.transitionPhase(
+            phaseRaw: phaseRaw,
+            modeRaw: modeRaw,
+            title: title,
+            characterCount: characterCount
         )
-        Task {
-            for activity in Activity<VoxCaptureActivityAttributes>.activities {
-                await activity.update(updated)
-            }
-        }
         #endif
     }
 
     private func completeIOSCaptureLiveActivityWithReceipt(
         modeRaw: String,
         todoID: String?,
-        title: String,
         priority: String,
         completedSubtasks: Int,
-        totalSubtasks: Int
+        totalSubtasks: Int,
+        characterCount: Int
     ) {
         #if canImport(ActivityKit)
         guard #available(iOS 16.2, *) else { return }
-        let modeTitle = modeRaw == CaptureMode.todo.rawValue ? "存入待办" : "复制文字"
-        let hasInteractiveTodo = (todoID != nil && !(todoID?.isEmpty ?? true))
-        let finalContent = ActivityContent(
-            state: VoxCaptureActivityAttributes.ContentState(
-                mode: modeTitle,
-                elapsedSeconds: 0,
-                isRecording: false,
-                phase: hasInteractiveTodo ? .todoFocusPinned : .completedReceipt,
-                todoID: todoID,
-                title: title,
-                priorityBadge: priority,
-                completedSubtasks: completedSubtasks,
-                totalSubtasks: totalSubtasks,
-                statusReceiptText: "✓ 已入库"
-            ),
-            staleDate: Date().addingTimeInterval(hasInteractiveTodo ? 8 * 3600 : 15)
+        iosLiveActivityCoordinator.completeWithReceipt(
+            modeRaw: modeRaw,
+            todoID: todoID,
+            priority: priority,
+            completedSubtasks: completedSubtasks,
+            totalSubtasks: totalSubtasks,
+            characterCount: characterCount
         )
-        Task {
-            for activity in Activity<VoxCaptureActivityAttributes>.activities {
-                await activity.update(finalContent)
-                if !hasInteractiveTodo {
-                    try? await Task.sleep(for: .seconds(4))
-                    await activity.end(finalContent, dismissalPolicy: .default)
-                }
-            }
-        }
+        #endif
+    }
+
+    private func failIOSCaptureLiveActivity(modeRaw: String, reason: String) {
+        #if canImport(ActivityKit)
+        guard #available(iOS 16.2, *) else { return }
+        iosLiveActivityCoordinator.fail(modeRaw: modeRaw, reason: reason)
         #endif
     }
 
     private func endIOSCaptureLiveActivities() {
         #if canImport(ActivityKit)
         guard #available(iOS 16.2, *) else { return }
-        Task {
-            for activity in Activity<VoxCaptureActivityAttributes>.activities {
-                await activity.end(nil, dismissalPolicy: .immediate)
-            }
-        }
+        iosLiveActivityCoordinator.abort()
         #endif
     }
 #endif
@@ -1108,24 +1343,19 @@ public final class ServiceContainer: ObservableObject {
                 let total = max(1, todo.subtasks.count)
                 #if os(iOS) && canImport(ActivityKit)
                 if #available(iOS 16.2, *) {
-                    let updatedSubtasks = todo.subtasks.map { item in
-                        VoxIslandSubtaskPayload(
-                            id: item.id.uuidString,
-                            title: item.title,
-                            isCompleted: item.id == targetSubtask.id ? !item.isCompleted : item.isCompleted
-                        )
-                    }
+                    // 遵守宪法 IV 隐私红线：ActivityKit 仅更新非敏感完成进度，不透出语音派生的待办/子任务原文。
                     let updatedContent = ActivityContent(
                         state: VoxCaptureActivityAttributes.ContentState(
                             mode: "存入待办",
+                            destination: .todo,
                             elapsedSeconds: 0,
                             isRecording: false,
                             phase: newCompleted >= total ? .completedReceipt : .todoFocusPinned,
                             todoID: todoIDString,
-                            title: todo.title,
-                            subtitle: todo.description,
+                            title: newCompleted >= total ? "已完成待办" : "待办进行中",
+                            subtitle: nil,
                             priorityBadge: todo.priority.rawValue,
-                            subtasks: updatedSubtasks,
+                            subtasks: [],
                             completedSubtasks: newCompleted,
                             totalSubtasks: total,
                             statusReceiptText: "进度 \(newCompleted)/\(total)"
@@ -1145,11 +1375,12 @@ public final class ServiceContainer: ObservableObject {
                 let doneContent = ActivityContent(
                     state: VoxCaptureActivityAttributes.ContentState(
                         mode: "存入待办",
+                        destination: .todo,
                         elapsedSeconds: 0,
                         isRecording: false,
                         phase: .completedReceipt,
                         todoID: todoIDString,
-                        title: workspaceViewModel.todos.first(where: { $0.id == todoID })?.title ?? "已完成",
+                        title: "已完成待办",
                         statusReceiptText: "✓ 已完成"
                     ),
                     staleDate: nil
@@ -1222,7 +1453,8 @@ public final class ServiceContainer: ObservableObject {
             transcriptionUseCase: transcriptionUseCase,
             editingUseCase: editingUseCase,
             refinementUseCase: refinementUseCase,
-            autoRefinementGate: autoRefinementGate
+            autoRefinementGate: autoRefinementGate,
+            dictionaryUseCase: voiceDictionaryUseCase
         )
     }
 

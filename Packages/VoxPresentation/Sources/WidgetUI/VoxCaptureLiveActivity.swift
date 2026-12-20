@@ -1,88 +1,21 @@
 import SwiftUI
 
-/// Six semantic aura phases aligned with `AtmosphereGlass` gem-tone palette (`#52BDB8`, `#578FE6`, `#9480E6`, `#57BD99`, `#38BDF8`, `#E67580`).
-public enum VoxCaptureIslandPhase: String, Codable, Equatable, Hashable, CaseIterable, Sendable {
-    case listening
-    case transcribing
-    case refining
-    case completedReceipt
-    case todoFocusPinned
-    case errorAlert
-
-    public var primaryHex: String {
-        switch self {
-        case .listening:        "#52BDB8"
-        case .transcribing:     "#578FE6"
-        case .refining:         "#9480E6"
-        case .completedReceipt: "#57BD99"
-        case .todoFocusPinned:  "#38BDF8"
-        case .errorAlert:       "#E67580"
-        }
-    }
-
-    public var accentColor: Color {
-        switch self {
-        case .listening:
-            Color(.sRGB, red: 0.32, green: 0.74, blue: 0.72, opacity: 1.0)
-        case .transcribing:
-            Color(.sRGB, red: 0.34, green: 0.56, blue: 0.90, opacity: 1.0)
-        case .refining:
-            Color(.sRGB, red: 0.58, green: 0.50, blue: 0.90, opacity: 1.0)
-        case .completedReceipt:
-            Color(.sRGB, red: 0.34, green: 0.74, blue: 0.60, opacity: 1.0)
-        case .todoFocusPinned:
-            Color(.sRGB, red: 0.22, green: 0.74, blue: 0.97, opacity: 1.0)
-        case .errorAlert:
-            Color(.sRGB, red: 0.90, green: 0.46, blue: 0.50, opacity: 1.0)
-        }
-    }
-
-    public var symbolName: String {
-        switch self {
-        case .listening: "waveform"
-        case .transcribing: "waveform.badge.magnifyingglass"
-        case .refining: "sparkles"
-        case .completedReceipt: "checkmark.circle.fill"
-        case .todoFocusPinned: "timer"
-        case .errorAlert: "exclamationmark.triangle.fill"
-        }
-    }
-
-    public var localizedPhaseTitle: String {
-        switch self {
-        case .listening: "正在聆听"
-        case .transcribing: "转译中…"
-        case .refining: "AI 提炼中…"
-        case .completedReceipt: "已存入待办"
-        case .todoFocusPinned: "焦点盯防"
-        case .errorAlert: "需要重试"
-        }
-    }
-}
-
-public struct VoxIslandSubtaskPayload: Identifiable, Codable, Equatable, Hashable, Sendable {
-    public let id: String
-    public var title: String
-    public var isCompleted: Bool
-
-    public init(id: String = UUID().uuidString, title: String, isCompleted: Bool = false) {
-        self.id = id
-        self.title = String(title.prefix(28))
-        self.isCompleted = isCompleted
-    }
-}
-
 #if os(iOS) && canImport(ActivityKit)
 import ActivityKit
 import AppIntents
 import WidgetKit
 
 public struct VoxCaptureActivityAttributes: ActivityAttributes {
+    /// 灵动岛状态负载（遵守宪法 IV 隐私红线：绝不携带实时转写、精炼正文或剪贴板文本内容，仅携带计时、波形、阶段与字数指标）。
     public struct ContentState: Codable, Hashable, Sendable {
         public var mode: String
+        public var destination: VoxCaptureIslandDestination
         public var elapsedSeconds: Int
+        public var recordingStartedAt: Date?
         public var isRecording: Bool
         public var phase: VoxCaptureIslandPhase
+        public var audioBars: [Double]
+        public var characterCount: Int
         public var todoID: String?
         public var title: String
         public var subtitle: String?
@@ -94,9 +27,13 @@ public struct VoxCaptureActivityAttributes: ActivityAttributes {
 
         public init(
             mode: String,
+            destination: VoxCaptureIslandDestination? = nil,
             elapsedSeconds: Int = 0,
+            recordingStartedAt: Date? = nil,
             isRecording: Bool = true,
             phase: VoxCaptureIslandPhase = .listening,
+            audioBars: [Double] = VoxCaptureIslandDisplayMapper.defaultRestBars,
+            characterCount: Int = 0,
             todoID: String? = nil,
             title: String = "正在聆听…",
             subtitle: String? = nil,
@@ -106,20 +43,72 @@ public struct VoxCaptureActivityAttributes: ActivityAttributes {
             totalSubtasks: Int = 0,
             statusReceiptText: String? = nil
         ) {
+            let resolvedDestination = destination ?? VoxCaptureIslandDestination.inferred(from: mode)
             self.mode = mode
-            self.elapsedSeconds = elapsedSeconds
+            self.destination = resolvedDestination
+            self.elapsedSeconds = max(0, elapsedSeconds)
+            self.recordingStartedAt = recordingStartedAt
             self.isRecording = isRecording
             self.phase = phase
+            self.audioBars = VoxCaptureIslandDisplayMapper.normalizedBars(audioBars)
+            self.characterCount = max(0, characterCount)
             self.todoID = todoID
             self.title = String(title.prefix(24))
             self.subtitle = subtitle.map { String($0.prefix(64)) }
             self.priorityBadge = priorityBadge
             self.subtasks = Array(subtasks.prefix(3))
-            self.completedSubtasks = completedSubtasks
-            self.totalSubtasks = totalSubtasks
+            self.completedSubtasks = max(0, completedSubtasks)
+            self.totalSubtasks = max(0, totalSubtasks)
             self.statusReceiptText = statusReceiptText
         }
+
+        private enum CodingKeys: String, CodingKey {
+            case mode, destination, elapsedSeconds, recordingStartedAt, isRecording, phase
+            case audioBars, characterCount, todoID, title, subtitle, priorityBadge
+            case subtasks, completedSubtasks, totalSubtasks, statusReceiptText
+        }
+
+        public init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            let mode = try container.decode(String.self, forKey: .mode)
+            let decodedDestination = try container.decodeIfPresent(VoxCaptureIslandDestination.self, forKey: .destination)
+            let resolvedDestination = decodedDestination ?? VoxCaptureIslandDestination.inferred(from: mode)
+            let elapsedSeconds = try container.decodeIfPresent(Int.self, forKey: .elapsedSeconds) ?? 0
+            let recordingStartedAt = try container.decodeIfPresent(Date.self, forKey: .recordingStartedAt)
+            let isRecording = try container.decodeIfPresent(Bool.self, forKey: .isRecording) ?? false
+            let phase = try container.decodeIfPresent(VoxCaptureIslandPhase.self, forKey: .phase) ?? .listening
+            let audioBars = try container.decodeIfPresent([Double].self, forKey: .audioBars)
+                ?? VoxCaptureIslandDisplayMapper.defaultRestBars
+            let characterCount = try container.decodeIfPresent(Int.self, forKey: .characterCount) ?? 0
+            let todoID = try container.decodeIfPresent(String.self, forKey: .todoID)
+            let title = try container.decodeIfPresent(String.self, forKey: .title) ?? ""
+            let subtitle = try container.decodeIfPresent(String.self, forKey: .subtitle)
+            let priorityBadge = try container.decodeIfPresent(String.self, forKey: .priorityBadge) ?? "P0"
+            let subtasks = try container.decodeIfPresent([VoxIslandSubtaskPayload].self, forKey: .subtasks) ?? []
+            let completedSubtasks = try container.decodeIfPresent(Int.self, forKey: .completedSubtasks) ?? 0
+            let totalSubtasks = try container.decodeIfPresent(Int.self, forKey: .totalSubtasks) ?? 0
+            let statusReceiptText = try container.decodeIfPresent(String.self, forKey: .statusReceiptText)
+            self.init(
+                mode: mode,
+                destination: resolvedDestination,
+                elapsedSeconds: elapsedSeconds,
+                recordingStartedAt: recordingStartedAt,
+                isRecording: isRecording,
+                phase: phase,
+                audioBars: audioBars,
+                characterCount: characterCount,
+                todoID: todoID,
+                title: title,
+                subtitle: subtitle,
+                priorityBadge: priorityBadge,
+                subtasks: subtasks,
+                completedSubtasks: completedSubtasks,
+                totalSubtasks: totalSubtasks,
+                statusReceiptText: statusReceiptText
+            )
+        }
     }
+
     public var sessionID: String
     public init(sessionID: String) { self.sessionID = sessionID }
 }
@@ -130,164 +119,489 @@ public struct VoxCaptureLiveActivity: Widget {
 
     public var body: some WidgetConfiguration {
         ActivityConfiguration(for: VoxCaptureActivityAttributes.self) { context in
-            let accent = context.state.phase.accentColor
-            VStack(alignment: .leading, spacing: 10) {
-                HStack(spacing: 10) {
-                    Image(systemName: context.state.phase.symbolName)
-                        .font(.title3.weight(.bold))
-                        .foregroundStyle(accent)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(context.state.title.isEmpty ? context.state.mode : context.state.title)
-                            .font(.subheadline.weight(.bold))
-                            .foregroundStyle(.white)
-                            .lineLimit(1)
-                        Text(context.state.statusReceiptText ?? context.state.phase.localizedPhaseTitle)
-                            .font(.caption.monospacedDigit())
-                            .foregroundStyle(accent)
-                    }
-                    Spacer()
-                    if context.state.isRecording {
-                        Button(intent: FinishCaptureIntent()) {
-                            Label("完成", systemImage: "checkmark.circle.fill")
-                                .font(.caption.weight(.bold))
-                        }
-                        .buttonStyle(.borderedProminent)
-                        .tint(accent)
-                        .accessibilityLabel("完成录音")
-                    } else if let todoID = context.state.todoID, !todoID.isEmpty {
-                        HStack(spacing: 6) {
-                            Button(intent: TodoIslandActionIntent(actionKind: "done", todoID: todoID)) {
-                                Image(systemName: "circle")
-                                    .font(.caption.weight(.bold))
-                            }
-                            .buttonStyle(.borderedProminent)
-                            .tint(accent)
-
-                            Button(intent: TodoIslandActionIntent(actionKind: "snooze15m", todoID: todoID)) {
-                                Text("⏰ +15m")
-                                    .font(.caption2.weight(.semibold))
-                            }
-                            .buttonStyle(.bordered)
-                        }
-                    }
-                }
-            }
-            .padding(16)
-            .activityBackgroundTint(.black.opacity(0.88))
+            VoxCaptureLockScreenCard(state: context.state)
+                .activityBackgroundTint(.black.opacity(0.90))
+                .activitySystemActionForegroundColor(.white)
         } dynamicIsland: { context in
-            let accent = context.state.phase.accentColor
+            let state = context.state
+            let accent = state.phase.accentColor
             return DynamicIsland {
                 DynamicIslandExpandedRegion(.leading) {
-                    Label(context.state.phase.localizedPhaseTitle, systemImage: context.state.phase.symbolName)
-                        .font(.caption.weight(.bold))
-                        .foregroundStyle(accent)
+                    VoxIslandExpandedLeadingHeader(state: state)
                 }
                 DynamicIslandExpandedRegion(.trailing) {
-                    if context.state.isRecording {
-                        Text(Self.elapsed(context.state.elapsedSeconds))
-                            .font(.headline.monospacedDigit())
-                            .foregroundStyle(accent)
-                            .contentTransition(.numericText())
-                    } else {
-                        Text(context.state.statusReceiptText ?? "\(context.state.completedSubtasks)/\(max(1, context.state.totalSubtasks))")
-                            .font(.caption.weight(.bold).monospacedDigit())
-                            .foregroundStyle(accent)
-                    }
+                    VoxIslandExpandedTrailingStatus(state: state)
                 }
                 DynamicIslandExpandedRegion(.bottom) {
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text(context.state.title)
-                            .font(.subheadline.weight(.bold))
-                            .foregroundStyle(.white)
-                            .lineLimit(1)
-
-                        if context.state.isRecording {
-                            HStack {
-                                Text(context.state.mode)
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                                Spacer()
-                                Button(intent: FinishCaptureIntent()) {
-                                    Label("完成录音", systemImage: "stop.circle.fill")
-                                        .font(.caption.weight(.bold))
-                                }
-                                .buttonStyle(.borderedProminent)
-                                .tint(accent)
-                            }
-                        } else {
-                            if let desc = context.state.subtitle, !desc.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                                Text(desc)
-                                    .font(.caption2)
-                                    .foregroundStyle(.white.opacity(0.75))
-                                    .lineLimit(1)
-                            }
-
-                            if !context.state.subtasks.isEmpty {
-                                ScrollView(.horizontal, showsIndicators: false) {
-                                    HStack(spacing: 6) {
-                                        ForEach(context.state.subtasks) { sub in
-                                            Button(intent: TodoIslandActionIntent(actionKind: "subtask", todoID: context.state.todoID ?? "", subtaskID: sub.id)) {
-                                                HStack(spacing: 4) {
-                                                    Image(systemName: sub.isCompleted ? "checkmark.circle.fill" : "circle")
-                                                        .font(.caption2.weight(.bold))
-                                                    Text(sub.title)
-                                                        .font(.caption2.weight(.medium))
-                                                        .lineLimit(1)
-                                                }
-                                            }
-                                            .buttonStyle(.bordered)
-                                        }
-                                    }
-                                    .padding(.horizontal, 14)
-                                }
-                                .padding(.horizontal, -14)
-                            }
-
-                            if let todoID = context.state.todoID, !todoID.isEmpty {
-                                HStack(spacing: 8) {
-                                    Button(intent: ToggleQuickCaptureIntent()) {
-                                        Text("🎙️ 语音补录")
-                                            .font(.caption2.weight(.semibold))
-                                    }
-                                    .buttonStyle(.bordered)
-
-                                    Button(intent: TodoIslandActionIntent(actionKind: "aiDoIt", todoID: todoID)) {
-                                        Text("✨ AI 直接做")
-                                            .font(.caption2.weight(.bold))
-                                    }
-                                    .buttonStyle(.borderedProminent)
-                                    .tint(accent)
-                                }
-                            }
-                        }
-                    }
+                    VoxIslandExpandedBottomBody(state: state)
                 }
             } compactLeading: {
-                Image(systemName: context.state.phase.symbolName)
-                    .foregroundStyle(accent)
+                VoxIslandCompactLeadingView(state: state)
             } compactTrailing: {
-                if context.state.isRecording {
-                    Text(Self.elapsed(context.state.elapsedSeconds))
-                        .font(.caption2.monospacedDigit())
-                        .foregroundStyle(accent)
-                        .contentTransition(.numericText())
-                } else {
-                    Text(context.state.phase.localizedPhaseTitle)
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(accent)
-                }
+                VoxIslandCompactTrailingView(state: state)
             } minimal: {
-                Image(systemName: context.state.phase.symbolName)
-                    .foregroundStyle(accent)
+                VoxIslandMinimalView(state: state, accent: accent)
             }
+            .keylineTint(accent)
         }
     }
 
     public static let stopRecordingURL = URL(string: "voxpocket://stopRecording")!
-    private static func elapsed(_ seconds: Int) -> String {
-        String(format: "%02d:%02d", seconds / 60, seconds % 60)
+}
+
+// MARK: - Compact & Minimal Views
+
+@available(iOS 16.1, *)
+private struct VoxIslandCompactLeadingView: View {
+    let state: VoxCaptureActivityAttributes.ContentState
+
+    var body: some View {
+        let accent = state.phase.accentColor
+        if state.phase == .listening && state.isRecording {
+            HStack(spacing: 3) {
+                Circle()
+                    .fill(Color.red)
+                    .frame(width: 6, height: 6)
+                VoxIslandWaveformView(
+                    bars: Array(state.audioBars.prefix(3)),
+                    tint: accent,
+                    barWidth: 2.5,
+                    spacing: 1.5,
+                    maxHeight: 13
+                )
+            }
+            .padding(.leading, 2)
+        } else {
+            Image(systemName: state.phase.symbolName)
+                .font(.caption.weight(.bold))
+                .foregroundStyle(accent)
+        }
     }
 }
+
+@available(iOS 16.1, *)
+private struct VoxIslandCompactTrailingView: View {
+    let state: VoxCaptureActivityAttributes.ContentState
+
+    var body: some View {
+        let accent = state.phase.accentColor
+        if state.isRecording {
+            VoxIslandLiveTimerText(
+                startedAt: state.recordingStartedAt,
+                fallbackSeconds: state.elapsedSeconds,
+                font: .caption2.weight(.semibold).monospacedDigit(),
+                color: accent
+            )
+            .frame(minWidth: 38, alignment: .trailing)
+        } else {
+            Text(
+                VoxCaptureIslandDisplayMapper.compactTrailingBadge(
+                    phase: state.phase,
+                    destination: state.destination,
+                    completedSubtasks: state.completedSubtasks,
+                    totalSubtasks: state.totalSubtasks
+                )
+            )
+            .font(.caption2.weight(.semibold).monospacedDigit())
+            .foregroundStyle(accent)
+            .lineLimit(1)
+        }
+    }
+}
+
+@available(iOS 16.1, *)
+private struct VoxIslandMinimalView: View {
+    let state: VoxCaptureActivityAttributes.ContentState
+    let accent: Color
+
+    var body: some View {
+        if state.phase == .listening && state.isRecording {
+            ZStack {
+                Circle()
+                    .fill(Color.red.opacity(0.24))
+                    .frame(width: 14, height: 14)
+                Circle()
+                    .fill(Color.red)
+                    .frame(width: 7, height: 7)
+            }
+        } else {
+            Image(systemName: state.phase.symbolName)
+                .font(.caption2.weight(.bold))
+                .foregroundStyle(accent)
+        }
+    }
+}
+
+// MARK: - Expanded Regions
+
+@available(iOS 16.1, *)
+private struct VoxIslandExpandedLeadingHeader: View {
+    let state: VoxCaptureActivityAttributes.ContentState
+
+    var body: some View {
+        let accent = state.phase.accentColor
+        HStack(spacing: 6) {
+            if state.phase == .listening && state.isRecording {
+                Circle()
+                    .fill(Color.red)
+                    .frame(width: 7, height: 7)
+            } else {
+                Image(systemName: state.phase.symbolName)
+                    .font(.caption.weight(.bold))
+                    .foregroundStyle(accent)
+            }
+            Text(state.phase.localizedTitle(for: state.destination))
+                .font(.caption.weight(.bold))
+                .foregroundStyle(.white)
+                .lineLimit(1)
+            Text(state.destination.badgeTitle)
+                .font(.caption2.weight(.semibold))
+                .foregroundStyle(accent)
+                .padding(.horizontal, 6)
+                .padding(.vertical, 2)
+                .background(accent.opacity(0.18), in: Capsule())
+        }
+    }
+}
+
+@available(iOS 16.1, *)
+private struct VoxIslandExpandedTrailingStatus: View {
+    let state: VoxCaptureActivityAttributes.ContentState
+
+    var body: some View {
+        let accent = state.phase.accentColor
+        if state.isRecording {
+            VoxIslandLiveTimerText(
+                startedAt: state.recordingStartedAt,
+                fallbackSeconds: state.elapsedSeconds,
+                font: .headline.weight(.bold).monospacedDigit(),
+                color: accent
+            )
+            .frame(minWidth: 50, alignment: .trailing)
+        } else {
+            Text(
+                VoxCaptureIslandDisplayMapper.expandedTrailingStatus(
+                    phase: state.phase,
+                    destination: state.destination,
+                    statusReceiptText: state.statusReceiptText,
+                    completedSubtasks: state.completedSubtasks,
+                    totalSubtasks: state.totalSubtasks
+                )
+            )
+            .font(.caption.weight(.bold).monospacedDigit())
+            .foregroundStyle(accent)
+            .lineLimit(1)
+        }
+    }
+}
+
+@available(iOS 16.1, *)
+private struct VoxIslandExpandedBottomBody: View {
+    let state: VoxCaptureActivityAttributes.ContentState
+
+    var body: some View {
+        let accent = state.phase.accentColor
+        let statusDetail = VoxCaptureIslandDisplayMapper.statusDetailText(
+            phase: state.phase,
+            destination: state.destination,
+            characterCount: state.characterCount,
+            errorMessage: state.phase == .errorAlert ? state.title : nil
+        )
+
+        if state.isRecording {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(alignment: .center, spacing: 10) {
+                    VoxIslandWaveformView(
+                        bars: state.audioBars,
+                        tint: accent,
+                        barWidth: 4,
+                        spacing: 3,
+                        maxHeight: 24
+                    )
+                    Text(statusDetail)
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(state.characterCount > 0 ? .white : .white.opacity(0.72))
+                        .lineLimit(2)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+
+                HStack(spacing: 8) {
+                    Button(intent: CancelCaptureIntent()) {
+                        Label("取消", systemImage: "xmark")
+                            .font(.caption.weight(.semibold))
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.bordered)
+                    .tint(.white.opacity(0.75))
+                    .accessibilityLabel("取消录音")
+
+                    Button(intent: FinishCaptureIntent()) {
+                        Label("完成", systemImage: "checkmark.circle.fill")
+                            .font(.caption.weight(.bold))
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(accent)
+                    .accessibilityLabel("完成录音")
+                }
+            }
+        } else if state.phase == .transcribing || state.phase == .refining {
+            HStack(alignment: .center, spacing: 10) {
+                VoxIslandWaveformView(
+                    bars: state.phase == .transcribing ? [0.35, 0.72, 0.50, 0.80, 0.40] : [0.55, 0.42, 0.86, 0.62, 0.48],
+                    tint: accent,
+                    barWidth: 3.5,
+                    spacing: 2.5,
+                    maxHeight: 20
+                )
+                Text(statusDetail)
+                    .font(.footnote.weight(.medium))
+                    .foregroundStyle(.white.opacity(0.92))
+                    .lineLimit(2)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        } else if state.phase == .errorAlert {
+            HStack(spacing: 8) {
+                Text(statusDetail)
+                    .font(.footnote.weight(.medium))
+                    .foregroundStyle(.white.opacity(0.9))
+                    .lineLimit(2)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                Button(intent: ToggleQuickCaptureIntent()) {
+                    Label("重试", systemImage: "mic.fill")
+                        .font(.caption.weight(.bold))
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(accent)
+            }
+        } else if state.destination == .clipboard || state.todoID == nil || (state.todoID?.isEmpty ?? true) {
+            HStack(spacing: 8) {
+                Image(systemName: "doc.on.clipboard.fill")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(accent)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(statusDetail)
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(.white.opacity(0.94))
+                        .lineLimit(2)
+                    Text("正文仅保留在 App 与系统剪贴板内")
+                        .font(.caption2)
+                        .foregroundStyle(.white.opacity(0.62))
+                        .lineLimit(1)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        } else {
+            VoxIslandTodoInteractiveBody(state: state, accent: accent)
+        }
+    }
+}
+
+@available(iOS 16.1, *)
+private struct VoxIslandTodoInteractiveBody: View {
+    let state: VoxCaptureActivityAttributes.ContentState
+    let accent: Color
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(state.title)
+                .font(.subheadline.weight(.bold))
+                .foregroundStyle(.white)
+                .lineLimit(1)
+
+            if let desc = state.subtitle, !desc.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                Text(desc)
+                    .font(.caption2)
+                    .foregroundStyle(.white.opacity(0.75))
+                    .lineLimit(1)
+            }
+
+            if !state.subtasks.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        ForEach(state.subtasks) { sub in
+                            Button(intent: TodoIslandActionIntent(actionKind: "subtask", todoID: state.todoID ?? "", subtaskID: sub.id)) {
+                                HStack(spacing: 4) {
+                                    Image(systemName: sub.isCompleted ? "checkmark.circle.fill" : "circle")
+                                        .font(.caption2.weight(.bold))
+                                    Text(sub.title)
+                                        .font(.caption2.weight(.medium))
+                                        .lineLimit(1)
+                                }
+                            }
+                            .buttonStyle(.bordered)
+                        }
+                    }
+                    .padding(.horizontal, 14)
+                }
+                .padding(.horizontal, -14)
+            }
+
+            if let todoID = state.todoID, !todoID.isEmpty {
+                HStack(spacing: 8) {
+                    Button(intent: ToggleQuickCaptureIntent()) {
+                        Text("🎙️ 语音补录")
+                            .font(.caption2.weight(.semibold))
+                    }
+                    .buttonStyle(.bordered)
+
+                    Button(intent: TodoIslandActionIntent(actionKind: "aiDoIt", todoID: todoID)) {
+                        Text("✨ AI 直接做")
+                            .font(.caption2.weight(.bold))
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(accent)
+                }
+            }
+        }
+    }
+}
+
+// MARK: - Lock Screen Banner Card
+
+@available(iOS 16.1, *)
+private struct VoxCaptureLockScreenCard: View {
+    let state: VoxCaptureActivityAttributes.ContentState
+
+    var body: some View {
+        let accent = state.phase.accentColor
+        let statusDetail = VoxCaptureIslandDisplayMapper.statusDetailText(
+            phase: state.phase,
+            destination: state.destination,
+            characterCount: state.characterCount,
+            errorMessage: state.phase == .errorAlert ? state.title : nil
+        )
+
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                VoxIslandExpandedLeadingHeader(state: state)
+                Spacer(minLength: 8)
+                VoxIslandExpandedTrailingStatus(state: state)
+            }
+
+            if state.isRecording {
+                HStack(alignment: .center, spacing: 10) {
+                    VoxIslandWaveformView(
+                        bars: state.audioBars,
+                        tint: accent,
+                        barWidth: 4,
+                        spacing: 3,
+                        maxHeight: 24
+                    )
+                    Text(statusDetail)
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(state.characterCount > 0 ? .white : .white.opacity(0.72))
+                        .lineLimit(2)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+
+                HStack(spacing: 8) {
+                    Button(intent: CancelCaptureIntent()) {
+                        Label("取消", systemImage: "xmark")
+                            .font(.caption.weight(.semibold))
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.bordered)
+                    .tint(.white.opacity(0.75))
+                    .accessibilityLabel("取消录音")
+
+                    Button(intent: FinishCaptureIntent()) {
+                        Label("完成", systemImage: "checkmark.circle.fill")
+                            .font(.caption.weight(.bold))
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(accent)
+                    .accessibilityLabel("完成录音")
+                }
+            } else if let todoID = state.todoID, !todoID.isEmpty, state.destination == .todo, state.phase != .errorAlert {
+                HStack(spacing: 10) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(state.title.isEmpty ? state.mode : state.title)
+                            .font(.subheadline.weight(.bold))
+                            .foregroundStyle(.white)
+                            .lineLimit(1)
+                        Text(statusDetail)
+                            .font(.caption)
+                            .foregroundStyle(.white.opacity(0.75))
+                            .lineLimit(1)
+                    }
+                    Spacer()
+                    HStack(spacing: 6) {
+                        Button(intent: TodoIslandActionIntent(actionKind: "done", todoID: todoID)) {
+                            Image(systemName: "circle")
+                                .font(.caption.weight(.bold))
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(accent)
+
+                        Button(intent: TodoIslandActionIntent(actionKind: "snooze15m", todoID: todoID)) {
+                            Text("⏰ +15m")
+                                .font(.caption2.weight(.semibold))
+                        }
+                        .buttonStyle(.bordered)
+                    }
+                }
+            } else {
+                Text(statusDetail)
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(.white.opacity(0.92))
+                    .lineLimit(2)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+        .padding(16)
+    }
+}
+
+// MARK: - Shared Live Activity Subviews
+
+@available(iOS 16.1, *)
+private struct VoxIslandLiveTimerText: View {
+    let startedAt: Date?
+    let fallbackSeconds: Int
+    let font: Font
+    let color: Color
+
+    var body: some View {
+        if let startedAt {
+            Text(timerInterval: startedAt...Date.distantFuture, countsDown: false)
+                .font(font)
+                .foregroundStyle(color)
+                .multilineTextAlignment(.trailing)
+        } else {
+            Text(VoxCaptureIslandDisplayMapper.formattedElapsed(fallbackSeconds))
+                .font(font)
+                .foregroundStyle(color)
+                .contentTransition(.numericText())
+        }
+    }
+}
+
+@available(iOS 16.1, *)
+private struct VoxIslandWaveformView: View {
+    let bars: [Double]
+    let tint: Color
+    let barWidth: CGFloat
+    let spacing: CGFloat
+    let maxHeight: CGFloat
+
+    var body: some View {
+        let normalized = bars.isEmpty ? VoxCaptureIslandDisplayMapper.defaultRestBars : bars
+        HStack(alignment: .center, spacing: spacing) {
+            ForEach(Array(normalized.enumerated()), id: \.offset) { _, value in
+                let clamped = min(1.0, max(0.14, value))
+                Capsule(style: .continuous)
+                    .fill(tint)
+                    .frame(width: barWidth, height: max(4, maxHeight * CGFloat(clamped)))
+            }
+        }
+        .frame(height: maxHeight, alignment: .center)
+        .animation(.easeOut(duration: 0.22), value: normalized)
+    }
+}
+
+// MARK: - Live Activity & Audio Recording Intents
 
 @available(iOS 18.0, *)
 public struct TodoIslandActionIntent: LiveActivityIntent {
@@ -378,5 +692,25 @@ public struct FinishCaptureIntent: AudioRecordingIntent {
         return .result()
     }
 }
-#endif
 
+@available(iOS 18.0, *)
+public struct CancelCaptureIntent: AudioRecordingIntent {
+    public static let title: LocalizedStringResource = "取消录音"
+    public static let description = IntentDescription("取消当前后台语音录入并收起灵动岛")
+    public static let openAppWhenRun: Bool = false
+    public static let didRequestCancelNotification = Notification.Name("vox.liveActivity.cancelCapture")
+    @MainActor public static var performHandler: (() async -> Void)?
+
+    public init() {}
+
+    @MainActor
+    public func perform() async throws -> some IntentResult {
+        if let handler = Self.performHandler {
+            await handler()
+        } else {
+            NotificationCenter.default.post(name: Self.didRequestCancelNotification, object: nil)
+        }
+        return .result()
+    }
+}
+#endif

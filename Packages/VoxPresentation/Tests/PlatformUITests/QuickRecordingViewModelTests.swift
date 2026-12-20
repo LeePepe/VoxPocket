@@ -41,9 +41,69 @@ final class QuickRecordingViewModelTests: XCTestCase {
         try await Task.sleep(for: .milliseconds(20))
         coordinator.send("已润色的句子。")
         XCTAssertEqual(viewModel.recorderStatus, .listening)
+        XCTAssertEqual(viewModel.visualStatus, .refining)
+        XCTAssertEqual(viewModel.displayedTranscription, "已润色的句子。")
         XCTAssertNotNil(viewModel.normalizedAudioLevel)
         await viewModel.stopRecording()
         XCTAssertEqual(recording.stopCallCount, 1)
+    }
+
+    func testVisualStatusDistinguishesLiveRecognitionAndStreamingRefinement() async throws {
+        let recording = FakeRecordingUseCase()
+        let transcription = FakeTranscriptionUseCase()
+        let refinement = FakeRefinementUseCase()
+        let coordinator = FakeQuickStreamingCoordinator()
+        let viewModel = QuickRecordingViewModel(
+            recordingUseCase: recording,
+            transcriptionUseCase: transcription,
+            refinementUseCase: refinement,
+            clipboardService: FakeClipboardService(),
+            streamingCoordinator: coordinator
+        )
+
+        await viewModel.startRecording()
+        XCTAssertEqual(viewModel.recorderStatus, .listening)
+        XCTAssertEqual(viewModel.visualStatus, .listening)
+
+        // 阶段 1：实时语音识别到达 → 保持识别青蓝视觉阶段并展示原文
+        transcription.sendLiveText("今天下午开会讨论")
+        try await Task.sleep(for: .milliseconds(20))
+        XCTAssertEqual(viewModel.recorderStatus, .listening)
+        XCTAssertEqual(viewModel.visualStatus, .listening)
+        XCTAssertEqual(viewModel.displayedTranscription, "今天下午开会讨论")
+
+        // 阶段 1.5：后台润色启动（尚未吐出 chunk）→ 视觉即可切入 .refining，仍保留原文
+        refinement.sendState(.refining(progress: "处理中..."))
+        try await Task.sleep(for: .milliseconds(20))
+        XCTAssertEqual(viewModel.recorderStatus, .listening)
+        XCTAssertEqual(viewModel.visualStatus, .refining)
+        XCTAssertEqual(viewModel.displayedTranscription, "今天下午开会讨论")
+
+        // 阶段 2：流式润色返回改写 → 视觉保持 .refining 并展示改写后文本，recorderStatus 仍为 .listening
+        coordinator.send("今天下午开会讨论。")
+        XCTAssertEqual(viewModel.recorderStatus, .listening)
+        XCTAssertEqual(viewModel.visualStatus, .refining)
+        XCTAssertEqual(viewModel.displayedTranscription, "今天下午开会讨论。")
+
+        // 阶段 3：用户继续说新内容 → 视觉切回识别阶段，待下一次润色再切回 .refining
+        transcription.sendLiveText("今天下午开会讨论项目排期")
+        try await Task.sleep(for: .milliseconds(20))
+        XCTAssertEqual(viewModel.recorderStatus, .listening)
+        XCTAssertEqual(viewModel.visualStatus, .listening)
+        XCTAssertEqual(viewModel.displayedTranscription, "今天下午开会讨论项目排期")
+
+        // 阶段 3.5：润色出错时不卡在润色色板，回退识别态
+        refinement.sendState(.refining(progress: "处理中..."))
+        try await Task.sleep(for: .milliseconds(20))
+        XCTAssertEqual(viewModel.visualStatus, .refining)
+        refinement.sendState(.error("network"))
+        try await Task.sleep(for: .milliseconds(20))
+        XCTAssertEqual(viewModel.visualStatus, .listening)
+
+        // 取消后重置流式润色标记
+        await viewModel.cancelRecording()
+        XCTAssertFalse(viewModel.isStreamingRefining)
+        XCTAssertEqual(viewModel.visualStatus, .idle)
     }
 
     func testQuickRecordingDoesNotAutoStopAfterSilenceWhileStillHeld() async {
@@ -1724,6 +1784,10 @@ final class FakeRefinementUseCase: RefinementUseCase, @unchecked Sendable {
     var statePublisher: AnyPublisher<RefinementState, Never> { stateSubject.eraseToAnyPublisher() }
     var isConfigured: Bool { true }
     var refinementCallCount: Int { refinementCalls.withLock { $0 } }
+
+    func sendState(_ state: RefinementState) {
+        stateSubject.send(state)
+    }
 
     func refine(customPrompt: String?) async throws { recordRefinement() }
     func refineSelection(range: NSRange, customPrompt: String?) async throws { recordRefinement() }

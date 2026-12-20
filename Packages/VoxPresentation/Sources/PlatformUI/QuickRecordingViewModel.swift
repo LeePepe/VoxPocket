@@ -68,12 +68,25 @@ public final class QuickRecordingViewModel: ObservableObject {
     @Published public var liveTranscription: String = ""
     @Published public var refinedText: String = ""
     @Published public var errorMessage: String?
+    /// 录音中后台流式润色是否正在进行或已产出改写；用于浮窗视觉阶段区分「识别」与「修改/润色」，
+    /// 不改变 `recorderStatus` 的录音状态机契约（保证 Fn 松开仍正常停止录音）。
+    @Published public private(set) var isStreamingRefining: Bool = false
     /// 归一化音频电平（0…1），驱动灵动岛波形；非录音时为 nil。
     @Published public var audioLevel: Float = 0
 
     /// 供波形使用的归一化电平：仅 listening 时有值，其余状态返回 nil（波形转不定态/静止）。
     public var normalizedAudioLevel: Double? {
         recorderStatus == .listening ? Double(max(0, min(1, audioLevel))) : nil
+    }
+
+    /// 浮窗视觉呈现阶段：录音状态机保持 `recorderStatus == .listening`，
+    /// 当后台流式润色正在运行或已产出流式改写时向浮窗反馈 `.refining`，
+    /// 使「识别（青蓝）」与「修改/润色（紫罗兰·暖金）」两阶段在视觉上可明确区分。
+    public var visualStatus: RecorderStatus {
+        if recorderStatus == .listening, isStreamingRefining {
+            return .refining
+        }
+        return recorderStatus
     }
 
     /// 完成回调（参数为最终文本）
@@ -158,7 +171,7 @@ public final class QuickRecordingViewModel: ObservableObject {
         }
     }
 
-    /// 录音时展示原文；润色中展示实际返回的更新，空结果不清空原文；错误且无原文时展示错误消息。
+    /// 录音时展示原文；一旦流式润色产出改写或进入润色/完成阶段，展示已润色文本，空结果不清空原文；错误且无原文时展示错误消息。
     public var displayedTranscription: String {
         switch recorderStatus {
         case .idle: return ""
@@ -166,6 +179,11 @@ public final class QuickRecordingViewModel: ObservableObject {
             return liveTranscription.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 ? (errorMessage ?? "")
                 : liveTranscription
+        case .listening:
+            if isStreamingRefining, !refinedText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                return refinedText
+            }
+            return liveTranscription
         case .refining, .done:
             return refinedText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? liveTranscription : refinedText
         default: return liveTranscription
@@ -260,6 +278,10 @@ public final class QuickRecordingViewModel: ObservableObject {
                 guard let self, !self.isDiscardingRelease, !self.hasCompletedOutput else { return }
                 // 收尾时识别服务可能先清空临时流；已显示文字要保留到最终结果到达。
                 if self.isProcessing && text.isEmpty { return }
+                if !self.isProcessing && text != self.liveTranscription {
+                    // 新的实时语音识别文本到来，视觉切回「识别」阶段；等本轮润色触发再切入「修改/润色」色板。
+                    self.isStreamingRefining = false
+                }
                 self.liveTranscription = text
             }
             .store(in: &cancellables)
@@ -267,9 +289,15 @@ public final class QuickRecordingViewModel: ObservableObject {
         refinementUseCase.statePublisher
             .receive(on: DispatchQueue.main)
             .sink { [weak self] state in
-                guard let self else { return }
-                if state.isRefining && self.isProcessing {
-                    self.recorderStatus = .refining
+                guard let self, !self.isDiscardingRelease, !self.hasCompletedOutput else { return }
+                if state.isRefining {
+                    if self.isProcessing {
+                        self.recorderStatus = .refining
+                    } else if self.recorderStatus == .listening {
+                        self.isStreamingRefining = true
+                    }
+                } else if !self.isProcessing, case .error = state {
+                    self.isStreamingRefining = false
                 }
             }
             .store(in: &cancellables)
@@ -281,8 +309,12 @@ public final class QuickRecordingViewModel: ObservableObject {
                     guard let self, !self.isDiscardingRelease, !self.hasCompletedOutput else { return }
                     // send() 从 MainActor 发出，直接更新 refinedText
                     self.refinedText = text
-                    if !text.isEmpty && self.isProcessing {
-                        self.recorderStatus = .refining
+                    if !text.isEmpty {
+                        if self.isProcessing {
+                            self.recorderStatus = .refining
+                        } else if self.recorderStatus == .listening {
+                            self.isStreamingRefining = true
+                        }
                     }
                 }
                 .store(in: &cancellables)
@@ -402,6 +434,7 @@ public final class QuickRecordingViewModel: ObservableObject {
         rawTranscription = ""
         errorMessage = nil
         isProcessing = false
+        isStreamingRefining = false
         sessionStartTime = nil
         recordingStopTime = nil
         transcriptionUseCase.clearLiveText()
@@ -540,7 +573,10 @@ public final class QuickRecordingViewModel: ObservableObject {
                 guard generation == sessionGeneration, !hasCompletedOutput, !releaseDeadlineExpired,
                       !isGenerationRevoked(sessionGeneration) else { return }
                 if !autoRefinementGate.isEnabled {
-                    await completeWithText(ensureSentenceTerminator(rawTranscription), generation: generation)
+                    let locallyCorrected = await dictionaryUseCase?.applyLocally(to: rawTranscription) ?? rawTranscription
+                    guard !Task.isCancelled, generation == sessionGeneration, !hasCompletedOutput,
+                          !releaseDeadlineExpired, !isGenerationRevoked(sessionGeneration) else { return }
+                    await completeWithText(ensureSentenceTerminator(locallyCorrected), generation: generation)
                 } else {
                     performRefinement(generation: generation)
                 }
@@ -618,6 +654,7 @@ public final class QuickRecordingViewModel: ObservableObject {
         await streamingCoordinator?.waitForCleanup()
         recorderStatus = .idle
         isProcessing = false
+        isStreamingRefining = false
         logger.debug("Recording cancelled")
     }
 

@@ -49,6 +49,18 @@ struct VoxPocketApp: App {
             guard ServiceContainer.shared.workspaceViewModel.isRecordingActive else { return }
             await ServiceContainer.shared.workspaceViewModel.completeCapture(deviceSource: .iPhone)
         }
+        CancelCaptureIntent.performHandler = {
+            guard await AppStartup.shared.prepare() else { return }
+            ServiceContainer.shared.workspaceViewModel.cancelCapture()
+        }
+        TodoIslandActionIntent.performHandler = { actionKind, todoID, subtaskID in
+            guard await AppStartup.shared.prepare() else { return }
+            await ServiceContainer.shared.handleTodoIslandAction(
+                actionKind: actionKind,
+                todoIDString: todoID,
+                subtaskIDString: subtaskID
+            )
+        }
         #endif
     }
 

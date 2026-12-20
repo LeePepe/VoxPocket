@@ -7,7 +7,6 @@ import UseCases
 import VoxPocketKit
 import VoxKitBridge
 import VoxRefine
-import UseCases
 
 nonisolated struct SpeechURLWatchTranscriber: WatchAudioTranscribing {
     let autoRefinementGate: AutoRefinementGate
