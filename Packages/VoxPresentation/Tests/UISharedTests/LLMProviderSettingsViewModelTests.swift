@@ -287,6 +287,85 @@ final class LLMProviderSettingsViewModelTests: XCTestCase {
             XCTAssertEqual(viewModel.selectedProvider, .appleIntelligence)
         }
     }
+
+    func testLLMMergeWithAppleIntelligenceReflectsAvailabilityAndTransparentFallback() async throws {
+        try await PreferenceFixture.withFreshSuite { fixture in
+            let defaults = try fixture.defaults()
+            let store = UserDefaultsPreferencesStore(defaults: defaults)
+
+            let unavailable = LLMProviderSettingsViewModel(
+                preferences: store,
+                availability: .init(
+                    batchConfigured: true,
+                    realtimeCredentialsConfigured: true,
+                    maiRealtimeDeployment: "fixture-mai",
+                    appleIntelligenceAvailable: false
+                )
+            )
+            await unavailable.load()
+            await unavailable.updateProvider(.appleIntelligence)
+            await unavailable.updateConvergenceStrategy(.llmMerge)
+            XCTAssertFalse(unavailable.isLLMMergeReady)
+            XCTAssertTrue(unavailable.hasSpeechWarning)
+            XCTAssertTrue(unavailable.hasTextWarning)
+            XCTAssertTrue(unavailable.speechStatus.contains("Apple Intelligence 当前不可用"))
+            XCTAssertTrue(unavailable.speechStatus.contains("回退仅用云端"))
+            XCTAssertFalse(unavailable.speechStatus.contains("启用 LLM 双路合并"))
+            XCTAssertTrue(unavailable.textWarningMessage.contains("Apple Intelligence 当前不可用"))
+
+            // 即使关闭文本润色，只要选择 llmMerge 且 Apple Intelligence 不可用，仍应准确告警
+            await unavailable.updateRefinementEnabled(false)
+            XCTAssertTrue(unavailable.hasSpeechWarning)
+            XCTAssertTrue(unavailable.hasTextWarning)
+
+            // 切回仅用云端且关闭润色后，无告警
+            await unavailable.updateConvergenceStrategy(.cloudOnly)
+            XCTAssertFalse(unavailable.hasSpeechWarning)
+            XCTAssertFalse(unavailable.hasTextWarning)
+
+            let available = LLMProviderSettingsViewModel(
+                preferences: store,
+                availability: .init(
+                    batchConfigured: true,
+                    realtimeCredentialsConfigured: true,
+                    maiRealtimeDeployment: "fixture-mai",
+                    appleIntelligenceAvailable: true
+                )
+            )
+            await available.load()
+            await available.updateProvider(.appleIntelligence)
+            await available.updateConvergenceStrategy(.llmMerge)
+            XCTAssertTrue(available.isLLMMergeReady)
+            XCTAssertFalse(available.hasSpeechWarning)
+            XCTAssertFalse(available.hasTextWarning)
+            XCTAssertTrue(available.speechStatus.contains("启用 LLM 双路合并（Apple Intelligence）"))
+        }
+    }
+
+    func testLLMMergeWithUnconfiguredAzureWarnsOnSpeechAndText() async throws {
+        try await PreferenceFixture.withFreshSuite { fixture in
+            let defaults = try fixture.defaults()
+            let store = UserDefaultsPreferencesStore(defaults: defaults)
+            let model = LLMProviderSettingsViewModel(
+                preferences: store,
+                availability: .init(
+                    batchConfigured: true,
+                    realtimeCredentialsConfigured: true,
+                    textConfigured: false,
+                    maiRealtimeDeployment: "fixture-mai",
+                    appleIntelligenceAvailable: true
+                )
+            )
+            await model.load()
+            await model.updateProvider(.azureFoundry)
+            await model.updateConvergenceStrategy(.llmMerge)
+            XCTAssertFalse(model.isLLMMergeReady)
+            XCTAssertTrue(model.hasSpeechWarning)
+            XCTAssertTrue(model.hasTextWarning)
+            XCTAssertTrue(model.speechStatus.contains("文本模型未配置"))
+            XCTAssertTrue(model.speechStatus.contains("回退仅用云端"))
+        }
+    }
 }
 
 @MainActor

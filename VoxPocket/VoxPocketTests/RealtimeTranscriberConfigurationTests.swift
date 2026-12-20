@@ -172,6 +172,67 @@ struct RealtimeTranscriberConfigurationTests {
         #expect((mergedSource as? HybridWhisperTranscriber)?.merger != nil)
     }
 
+    @MainActor @Test func appleIntelligenceMergerFactoryGatesOnRuntimeAvailability() {
+        var values = environment
+        values["AZURE_MAI_REALTIME_TRANSCRIPTION_DEPLOYMENT"] = "fixture-mai"
+        let sdk = SDKHostConfiguration(
+            storageLocations: SDKHostConfiguration.storageLocations(),
+            logger: NoopVoxLogger(),
+            telemetry: NoopVoxTelemetry(),
+            credentials: SDKHostConfiguration.credentials(environment: values)
+        )
+        let appleMergeSettings = StageModelSettings(
+            speech: .realtime,
+            localASR: .appleSpeech,
+            convergence: .llmMerge,
+            refinement: .appleIntelligence
+        )
+
+        let unavailableAvailability = StageModelRouting.availability(
+            environment: values,
+            appleIntelligenceAvailable: { false }
+        )
+        #expect(!unavailableAvailability.appleIntelligenceAvailable)
+        let unavailableFactory = StageModelRouting.makeMergerFactory(
+            environment: values,
+            availability: unavailableAvailability,
+            sdk: sdk,
+            azureFoundryConfigProvider: { _ in nil },
+            appleIntelligenceAvailable: { false }
+        )
+        #expect(unavailableFactory(appleMergeSettings) == nil)
+        let fallbackSource = StageModelRouting.prepareSession(
+            settings: appleMergeSettings,
+            environment: values,
+            beforeSession: nil,
+            sdk: sdk,
+            mergerFactory: unavailableFactory
+        )
+        #expect((fallbackSource as? HybridWhisperTranscriber)?.merger == nil)
+
+        let availableAvailability = StageModelRouting.availability(
+            environment: values,
+            appleIntelligenceAvailable: { true }
+        )
+        #expect(availableAvailability.appleIntelligenceAvailable)
+        let availableFactory = StageModelRouting.makeMergerFactory(
+            environment: values,
+            availability: availableAvailability,
+            sdk: sdk,
+            azureFoundryConfigProvider: { _ in nil },
+            appleIntelligenceAvailable: { true }
+        )
+        #expect(availableFactory(appleMergeSettings) != nil)
+        let mergedSource = StageModelRouting.prepareSession(
+            settings: appleMergeSettings,
+            environment: values,
+            beforeSession: nil,
+            sdk: sdk,
+            mergerFactory: availableFactory
+        )
+        #expect((mergedSource as? HybridWhisperTranscriber)?.merger != nil)
+    }
+
     @MainActor @Test func unavailableTextConfigurationDoesNotBlockSpeechSetupOrUseWrongTextModel() async {
         let speech = StageModelRouting.prepareSession(settings: .init(), environment: [:], beforeSession: nil)
         #expect(speech is AppleSpeechTranscriber)

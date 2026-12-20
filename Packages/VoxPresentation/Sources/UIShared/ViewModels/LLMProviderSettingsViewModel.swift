@@ -102,6 +102,19 @@ public final class LLMProviderSettingsViewModel: ObservableObject {
             && StageModelSettings.validDeploymentOverride(activeRealtimeDeployment)
     }
 
+    public var isSelectedMergeTextProviderAvailable: Bool {
+        switch selectedProvider {
+        case .azureFoundry:
+            return availability.textConfigured
+        case .appleIntelligence:
+            return availability.appleIntelligenceAvailable
+        }
+    }
+
+    public var isLLMMergeReady: Bool {
+        convergenceStrategy == .llmMerge && isSelectedMergeTextProviderAvailable
+    }
+
     public var speechStatus: String {
         if convergenceStrategy == .localOnly {
             return localASR == .whisperKit
@@ -111,11 +124,21 @@ public final class LLMProviderSettingsViewModel: ObservableObject {
         let localSuffix = localASR == .whisperKit
             ? " · WhisperKit 仅在「仅用本地」或云端未配置时生效，云端已配置时的实时预览与运行时失败兜底仍由 Apple Speech 承担"
             : ""
-        let mergeSuffix = convergenceStrategy == .llmMerge
-            ? (availability.textConfigured || selectedProvider == .appleIntelligence
-                ? " · 启用 LLM 双路合并"
-                : " · 文本模型未配置，双路合并将回退仅用云端")
-            : ""
+        let mergeSuffix: String
+        if convergenceStrategy == .llmMerge {
+            switch selectedProvider {
+            case .azureFoundry:
+                mergeSuffix = availability.textConfigured
+                    ? " · 启用 LLM 双路合并"
+                    : " · 文本模型未配置，双路合并将自动回退仅用云端"
+            case .appleIntelligence:
+                mergeSuffix = availability.appleIntelligenceAvailable
+                    ? " · 启用 LLM 双路合并（Apple Intelligence）"
+                    : " · Apple Intelligence 当前不可用，双路合并将自动回退仅用云端"
+            }
+        } else {
+            mergeSuffix = ""
+        }
         switch speechModel {
         case .appleSpeech:
             return localASR == .whisperKit
@@ -138,13 +161,29 @@ public final class LLMProviderSettingsViewModel: ObservableObject {
 
     public var hasSpeechWarning: Bool {
         if convergenceStrategy == .localOnly { return false }
-        return speechModel == .realtime ? !realtimeReady : speechModel == .batch && !availability.batchConfigured
+        let speechUnavailable = speechModel == .realtime
+            ? !realtimeReady
+            : (speechModel == .batch && !availability.batchConfigured)
+        let mergeUnavailable = convergenceStrategy == .llmMerge
+            && speechModel != .appleSpeech
+            && availability.batchConfigured
+            && !isSelectedMergeTextProviderAvailable
+        return speechUnavailable || mergeUnavailable
     }
 
     public var hasTextWarning: Bool {
-        let needsCloudText = (refinementEnabled && selectedProvider == .azureFoundry)
-            || (convergenceStrategy == .llmMerge && selectedProvider == .azureFoundry)
-        return needsCloudText && !availability.textConfigured
+        let needsText = refinementEnabled || convergenceStrategy == .llmMerge
+        guard needsText else { return false }
+        return !isSelectedMergeTextProviderAvailable
+    }
+
+    public var textWarningMessage: String {
+        switch selectedProvider {
+        case .azureFoundry:
+            return "合并或精炼所选的云端模型尚未配置，请检查本机模型配置。"
+        case .appleIntelligence:
+            return "Apple Intelligence 当前不可用（设备不支持或未开启），双路合并将自动回退仅用云端，文本精炼需切换可用模型或开启 Apple Intelligence。"
+        }
     }
 
     public func updateLocalASR(_ model: LocalASRSelection) async {
