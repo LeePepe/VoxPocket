@@ -109,7 +109,7 @@ public final class LLMProviderSettingsViewModel: ObservableObject {
                 : "仅用本地 Apple Speech 识别（不发起云端语音请求；大模型优化由下方开关独立控制）"
         }
         let localSuffix = localASR == .whisperKit
-            ? " · WhisperKit 用于离线/兜底，云端并发预览仍由 Apple Speech 承担"
+            ? " · WhisperKit 仅在「仅用本地」或云端未配置时生效，云端已配置时的实时预览与运行时失败兜底仍由 Apple Speech 承担"
             : ""
         let mergeSuffix = convergenceStrategy == .llmMerge
             ? (availability.textConfigured || selectedProvider == .appleIntelligence

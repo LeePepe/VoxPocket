@@ -148,6 +148,22 @@ final class LLMProviderSettingsViewModelTests: XCTestCase {
         }
     }
 
+    func testWhisperKitWithConfiguredCloudClarifiesAppleSpeechRuntimeFallback() async throws {
+        try await PreferenceFixture.withFreshSuite { fixture in
+            let defaults = try fixture.defaults()
+            let store = UserDefaultsPreferencesStore(defaults: defaults)
+            let model = LLMProviderSettingsViewModel(preferences: store, availability: .init(
+                batchConfigured: true,
+                realtimeCredentialsConfigured: true,
+                maiRealtimeDeployment: "fixture-mai"
+            ))
+            await model.load()
+            await model.updateLocalASR(.whisperKit)
+            XCTAssertTrue(model.speechStatus.contains("仅在「仅用本地」或云端未配置时生效"))
+            XCTAssertTrue(model.speechStatus.contains("运行时失败兜底仍由 Apple Speech 承担"))
+        }
+    }
+
     func testDeploymentMustBeSavedAndValidBeforeShowingReady() async throws {
         try await PreferenceFixture.withFreshSuite { fixture in
             let defaults = try fixture.defaults()

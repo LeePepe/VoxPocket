@@ -70,6 +70,9 @@ enum StageModelRouting {
             ? LLMAppConfig.realtimeTranscriptionConfig(environment: environment, settings: settings)
             : nil
         let merger = settings.convergence == .llmMerge ? mergerFactory?(settings) : nil
+        // VoxKit 0.2.0's HybridWhisperTranscriber fixes its local preview & runtime-failure fallback
+        // track to Apple Speech; settings.localASR == .whisperKit only takes effect in .localOnly or
+        // unconfigured-cloud paths (surfaced explicitly in Settings speechStatus and spec 014).
         return HybridWhisperTranscriber(
             whisperConfig: batch,
             realtimeConfig: realtime,

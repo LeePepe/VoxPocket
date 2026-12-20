@@ -6,7 +6,7 @@
 
 `VoxInfrastructure (Preferences → VoxKitBridge)` → `VoxApplication (UseCases)` → `VoxPresentation (UIShared)` → `VoxPocketApp (App Shell)`
 
-不触碰 `VoxDomain`（纯领域模型无外部依赖）和 `VoxKit` 外部依赖锁定（`exact: "0.1.1"`）。
+不触碰 `VoxDomain`（纯领域模型无外部依赖）和 `VoxKit` 外部依赖锁定（`exact: "0.2.0"`）。
 
 ---
 
@@ -38,7 +38,7 @@
 ### Task 2: `VoxInfrastructure / VoxKitBridge` — Preset 路由映射与 iOS 偏好绑定对齐
 - **文件**：
   - `Packages/VoxInfrastructure/Sources/VoxKitBridge/WorkflowPresetMapping.swift`
-    - **只向 `VoxKit 0.1.1` 的 `Preset.overriding` 传入已支持的键**（`"speech"`、`"speech.merger"`、`"analysis.*"`、`"refine.provider"`），不传未定义键：
+    - **只向 `VoxKit 0.2.0` 的 `Preset.overriding` 传入已支持的键**（`"speech"`、`"speech.merger"`、`"analysis.*"`、`"refine.provider"`），不传未定义键：
       - `StagePresetMapping.preset(...)`：
         - 当 `settings.convergence == .localOnly` 或 `settings.speech == .appleSpeech` 或 `!batchConfigured` 时，`speech = "appleSpeech"`、`speech.merger = "false"`；
         - 当云端启用时，`speech = (settings.speech == .realtime && realtimeConfigured) ? "realtime" : "batch"`，且 `speech.merger = (settings.convergence == .llmMerge) ? "true" : "false"`。
@@ -106,7 +106,7 @@
     - `realtimeStreamModel` 默认 `.maiTranscribe2`；
     - 修正 `speechStatus` 与 `hasSpeechWarning`：
       - `convergenceStrategy == .localOnly` 时不因云端未配置报警告；
-      - `localASR == .whisperKit` 且云端活跃时清晰说明 WhisperKit 用于离线/兜底；
+      - `localASR == .whisperKit` 且云端活跃时清晰说明 WhisperKit 仅用于「仅用本地」或云端未配置场景，云端已配置时的实时预览与运行时失败兜底由 Apple Speech 承担；
       - `refinementEnabled == false` 且 `convergenceStrategy != .llmMerge` 时不展示文本云端未配置告警。
   - `Packages/VoxPresentation/Sources/UIShared/ViewModels/VoxWorkspaceViewModel.swift`、`EditorViewModel.swift`、`Packages/VoxPresentation/Sources/PlatformUI/QuickRecordingViewModel.swift`：
     - 接收可选 `autoRefinementGate: AutoRefinementGate`（默认开启），在 `completeCapture` / `autoRefine` / `finishEligibleRecording` / `performRefinement` 中尊重 `autoRefinementGate.isEnabled`。
@@ -122,7 +122,7 @@
 ---
 
 ## Follow-up (Out of Scope for This PR)
-- **Task 6（`VoxKit` SDK 独立仓库 → `0.2.0`）**：
+- **Task 6（`VoxKit` SDK 独立仓库后续版本）**：
   1. 新增 `MAIFastTranscriber`（对接 Azure Speech Fast Transcription `/speechtotext/transcriptions:transcribe?api-version=2025-10-15`，支持 `MAI-Transcribe-2.5`、`transcribeStyle`、`phraseList`）；
-  2. 新增支持本地 `WhisperKit` / `SenseVoice` 与云端同帧并行的双轨协调器；
-  3. 在 `VoxKit` 发版 `0.2.0` 后，再于 `VoxPocket` 升级依赖版本并开放批量 MAI-Transcribe-2.5 选项。
+  2. 新增支持本地 `WhisperKit` / `SenseVoice` 与云端同帧并发及运行时失败兜底的双轨协调器；
+  3. 在 `VoxKit` 发布包含上述能力的新版本后，再于 `VoxPocket` 升级依赖版本并开放批量 MAI-Transcribe-2.5 与 WhisperKit 云端并发选项。
