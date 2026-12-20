@@ -1,5 +1,5 @@
 {
-  "originHash" : "6e037f6fbc5b08bc55aa9b0f581fdeb3d90949938ab1f295fb9a230ad8c287a8",
+  "originHash" : "8479d73b49e0c4248fa80d9dcef045ba557e51f2a602c6248866eb35874b167a",
   "pins" : [
     {
       "identity" : "shared-telemetry",
@@ -87,8 +87,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/LeePepe/VoxKit.git",
       "state" : {
-        "revision" : "d8f22338a6a8bc6e3b6a872f929f3d2f81251adc",
-        "version" : "0.2.0"
+        "revision" : "6c166772d57571062236429f638c7bd9de932778",
+        "version" : "0.2.1"
       }
     },
     {

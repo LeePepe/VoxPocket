@@ -10,7 +10,8 @@ struct SettingsView: View {
 
     var body: some View {
         MacOSSettingsView(providerSettings: LLMProviderSettingsViewModel(
-            availability: StageModelRouting.availability(environment: LLMAppConfig.runtimeEnvironment)
+            availability: StageModelRouting.availability(environment: LLMAppConfig.runtimeEnvironment),
+            volcengineActions: ServiceContainer.makeVolcengineCredentialsActions()
         ), localModelLoadingStatus: localModelLoadingStatus,
         dictionaryUseCase: ServiceContainer.shared.voiceDictionaryUseCase)
             .onAppear {

@@ -21,6 +21,7 @@ enum StageModelRouting {
         environment: [String: String], preferences: any PreferencesStore, sdk: SDKHostConfiguration,
         hintsProvider: any RecognitionHintsProviding = StaticRecognitionHintsProvider(),
         onDeviceHintsProvider: (any RecognitionHintsProviding)? = nil,
+        credentialStore: (any VolcengineCredentialStore)? = nil,
         beforeSession: (@MainActor @Sendable (StageModelSettings) -> Void)? = nil,
         mergerFactory: MergerFactory? = nil
     ) -> any SpeechSessionSource {
@@ -37,6 +38,7 @@ enum StageModelRouting {
                 sdk: sdk,
                 hintsProvider: hintsProvider,
                 onDeviceHintsProvider: localHints,
+                credentialStore: credentialStore,
                 beforeSession: beforeSession,
                 mergerFactory: mergerFactory
             )
@@ -50,18 +52,48 @@ enum StageModelRouting {
         sdk: SDKHostConfiguration? = nil,
         hintsProvider: any RecognitionHintsProviding = StaticRecognitionHintsProvider(),
         onDeviceHintsProvider: (any RecognitionHintsProviding)? = nil,
+        credentialStore: (any VolcengineCredentialStore)? = nil,
         mergerFactory: MergerFactory? = nil
     ) -> any SpeechSessionSource {
         let sdk = sdk ?? defaultSDK(environment: environment)
         let localHints = onDeviceHintsProvider ?? hintsProvider
         beforeSession?(settings)
-        let availability = availability(environment: environment)
+        let availability = availability(environment: environment, credentialStore: credentialStore)
+        let effectiveStreamModel = settings.effectiveRealtimeStreamModel(
+            gptDefault: availability.gptRealtimeDeployment,
+            maiDefault: availability.maiRealtimeDeployment,
+            volcengineConfigured: availability.volcengineConfigured
+        )
+        var effectiveSettings = settings
+        effectiveSettings.realtimeStreamModel = effectiveStreamModel
+        let volcengineConfig = LLMAppConfig.volcengineRealtimeTranscriptionConfig(
+            environment: environment,
+            credentialStore: credentialStore,
+            autoDetectLanguage: settings.autoDetectLanguage
+        )
         let realtimeConfigured = LLMAppConfig.realtimeTranscriptionConfig(
-            environment: environment, settings: settings) != nil
-        let preset = StagePresetMapping.preset(settings: settings,
+            environment: environment, settings: effectiveSettings) != nil
+        let preset = StagePresetMapping.preset(
+            settings: effectiveSettings,
             batchConfigured: availability.batchConfigured,
             realtimeConfigured: realtimeConfigured,
-            azureTextConfigured: availability.textConfigured)
+            azureTextConfigured: availability.textConfigured,
+            volcengineConfigured: volcengineConfig != nil
+        )
+        // 豆包 Seed-ASR 路径完全不依赖 Azure Batch 凭据；热词受 hintsProvider（voiceDictionaryCloudHotwordsEnabled opt-in）门控。
+        if settings.convergence != .localOnly,
+           preset.speech.nodes.contains(where: { $0.kind == .speechVolcengineRealtime }),
+           let volcengineConfig {
+            let merger = settings.convergence == .llmMerge ? mergerFactory?(settings) : nil
+            return VolcengineHybridTranscriber(
+                config: volcengineConfig,
+                enableAppleSpeechFallback: true,
+                logger: sdk.logger,
+                merger: merger,
+                hintsProvider: hintsProvider,
+                storageLocations: sdk.storageLocations
+            )
+        }
         guard settings.convergence != .localOnly,
               preset.speech.nodes.contains(where: { $0.kind == .speechAzureBatch }),
               let batch = LLMAppConfig.transcriptionConfig(environment: environment) else {
@@ -73,10 +105,10 @@ enum StageModelRouting {
             )
         }
         let realtime = preset.speech.nodes.contains(where: { $0.kind == .speechAzureRealtime })
-            ? LLMAppConfig.realtimeTranscriptionConfig(environment: environment, settings: settings)
+            ? LLMAppConfig.realtimeTranscriptionConfig(environment: environment, settings: effectiveSettings)
             : nil
         let merger = settings.convergence == .llmMerge ? mergerFactory?(settings) : nil
-        // VoxKit 0.2.0's HybridWhisperTranscriber fixes its local preview & runtime-failure fallback
+        // VoxKit 0.2.1's HybridWhisperTranscriber fixes its local preview & runtime-failure fallback
         // track to Apple Speech; settings.localASR == .whisperKit only takes effect in .localOnly or
         // unconfigured-cloud paths (surfaced explicitly in Settings speechStatus and spec 014).
         return HybridWhisperTranscriber(
@@ -118,10 +150,25 @@ enum StageModelRouting {
             credentials: SDKHostConfiguration.credentials(environment: environment))
     }
 
-    static func resolvedSpeechModel(settings: StageModelSettings, environment: [String: String]) -> SpeechModelSelection {
+    static func resolvedSpeechModel(
+        settings: StageModelSettings,
+        environment: [String: String],
+        credentialStore: (any VolcengineCredentialStore)? = nil
+    ) -> SpeechModelSelection {
         guard settings.convergence != .localOnly,
-              settings.speech != .appleSpeech,
-              LLMAppConfig.transcriptionConfig(environment: environment) != nil else { return .appleSpeech }
+              settings.speech != .appleSpeech else { return .appleSpeech }
+        let availability = availability(environment: environment, credentialStore: credentialStore)
+        let effectiveStreamModel = settings.effectiveRealtimeStreamModel(
+            gptDefault: availability.gptRealtimeDeployment,
+            maiDefault: availability.maiRealtimeDeployment,
+            volcengineConfigured: availability.volcengineConfigured
+        )
+        if settings.speech == .realtime,
+           effectiveStreamModel == .volcengineSeedASR,
+           availability.volcengineConfigured {
+            return .realtime
+        }
+        guard availability.batchConfigured else { return .appleSpeech }
         if settings.speech == .realtime,
            LLMAppConfig.realtimeTranscriptionConfig(environment: environment, settings: settings) != nil {
             return .realtime
@@ -131,12 +178,23 @@ enum StageModelRouting {
 
     static func availability(
         environment: [String: String],
+        credentialStore: (any VolcengineCredentialStore)? = nil,
         appleIntelligenceAvailable: AppleIntelligenceAvailabilityCheck = defaultAppleIntelligenceAvailable
     ) -> ModelSettingsAvailability {
         let hasRealtimeCredentials = LLMAppConfig.realtimeTranscriptionConfig(environment: environment,
                                                                              deploymentOverride: "validation") != nil
         let textKey = LLMAppConfig.refinementAPIKey(environment: environment)
         let textConfigured = textKey != nil && LLMAppConfig.azureEndpoint(environment: environment) != nil
+        let resolvedVolcengine = LLMAppConfig.resolvedVolcengineCredentials(
+            environment: environment,
+            credentialStore: credentialStore
+        )
+        let volcengineConfig = LLMAppConfig.volcengineRealtimeTranscriptionConfig(
+            environment: environment,
+            credentialStore: credentialStore
+        )
+        let volcengineConfigured = volcengineConfig != nil
+        let volcengineSource: VolcengineCredentialSource = volcengineConfigured ? resolvedVolcengine.source : .none
         return ModelSettingsAvailability(
             batchConfigured: LLMAppConfig.transcriptionConfig(environment: environment) != nil,
             realtimeCredentialsConfigured: hasRealtimeCredentials,
@@ -145,7 +203,12 @@ enum StageModelRouting {
             textModelName: textConfigured ? environment["AZURE_FOUNDRY_MODEL"] ?? "默认文本模型" : "",
             gptRealtimeDeployment: environment["AZURE_GPT_REALTIME_TRANSCRIPTION_DEPLOYMENT"] ?? "",
             maiRealtimeDeployment: environment["AZURE_MAI_REALTIME_TRANSCRIPTION_DEPLOYMENT"] ?? "",
-            appleIntelligenceAvailable: appleIntelligenceAvailable()
+            appleIntelligenceAvailable: appleIntelligenceAvailable(),
+            volcengineConfigured: volcengineConfigured,
+            volcengineCredentialSource: volcengineSource,
+            volcengineMaskedAppID: volcengineConfigured ? (resolvedVolcengine.credentials?.maskedAppID ?? "") : "",
+            volcengineResourceID: resolvedVolcengine.credentials?.resourceID ?? "",
+            volcengineEndpoint: resolvedVolcengine.credentials?.endpoint ?? ""
         )
     }
 
@@ -189,9 +252,11 @@ internal final class StageSpeechSessionFactory: SpeechSessionFactory, @unchecked
     let sdk: SDKHostConfiguration
     let hintsProvider: any RecognitionHintsProviding
     let onDeviceHintsProvider: any RecognitionHintsProviding
+    let credentialStore: (any VolcengineCredentialStore)?
     let beforeSession: (@MainActor @Sendable (StageModelSettings) -> Void)?
     let mergerFactory: StageModelRouting.MergerFactory?
     @MainActor private var cachedSettings: StageModelSettings?
+    @MainActor private var cachedVolcengineConfig: VolcengineRealtimeTranscriptionConfig?
     @MainActor private var cachedSource: (any SpeechSessionSource)?
 
     @MainActor
@@ -201,6 +266,7 @@ internal final class StageSpeechSessionFactory: SpeechSessionFactory, @unchecked
         sdk: SDKHostConfiguration,
         hintsProvider: any RecognitionHintsProviding = StaticRecognitionHintsProvider(),
         onDeviceHintsProvider: (any RecognitionHintsProviding)? = nil,
+        credentialStore: (any VolcengineCredentialStore)? = nil,
         beforeSession: (@MainActor @Sendable (StageModelSettings) -> Void)?,
         mergerFactory: StageModelRouting.MergerFactory? = nil
     ) {
@@ -210,10 +276,16 @@ internal final class StageSpeechSessionFactory: SpeechSessionFactory, @unchecked
         self.hintsProvider = hintsProvider
         let resolvedOnDevice = onDeviceHintsProvider ?? hintsProvider
         self.onDeviceHintsProvider = resolvedOnDevice
+        self.credentialStore = credentialStore
         self.beforeSession = beforeSession
         self.mergerFactory = mergerFactory
         let initial = LLMAppConfig.initialStageModelSettings
         self.cachedSettings = initial
+        self.cachedVolcengineConfig = LLMAppConfig.volcengineRealtimeTranscriptionConfig(
+            environment: environment,
+            credentialStore: credentialStore,
+            autoDetectLanguage: initial.autoDetectLanguage
+        )
         self.cachedSource = StageModelRouting.prepareSession(
             settings: initial,
             environment: environment,
@@ -221,15 +293,24 @@ internal final class StageSpeechSessionFactory: SpeechSessionFactory, @unchecked
             sdk: sdk,
             hintsProvider: hintsProvider,
             onDeviceHintsProvider: resolvedOnDevice,
+            credentialStore: credentialStore,
             mergerFactory: mergerFactory
         )
     }
 
     func makeSource() async throws -> any SpeechSessionSource {
         let settings = await StageModelSettings.load(from: preferences)
+        await LLMAppConfig.refreshVolcengineCredentialsCache(credentialStore: credentialStore)
         return try await MainActor.run {
             try Task.checkCancellation()
-            if cachedSettings == settings, let cachedSource {
+            let latestVolcengine = LLMAppConfig.volcengineRealtimeTranscriptionConfig(
+                environment: environment,
+                credentialStore: credentialStore,
+                autoDetectLanguage: settings.autoDetectLanguage
+            )
+            if cachedSettings == settings,
+               cachedVolcengineConfig == latestVolcengine,
+               let cachedSource {
                 beforeSession?(settings)
                 return cachedSource
             }
@@ -240,9 +321,11 @@ internal final class StageSpeechSessionFactory: SpeechSessionFactory, @unchecked
                 sdk: sdk,
                 hintsProvider: hintsProvider,
                 onDeviceHintsProvider: onDeviceHintsProvider,
+                credentialStore: credentialStore,
                 mergerFactory: mergerFactory
             )
             cachedSettings = settings
+            cachedVolcengineConfig = latestVolcengine
             cachedSource = created
             return created
         }

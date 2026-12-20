@@ -15,8 +15,24 @@ public struct StagePresetMapping: Sendable {
         settings: StageModelSettings,
         batchConfigured: Bool,
         realtimeConfigured: Bool,
-        azureTextConfigured: Bool
+        azureTextConfigured: Bool,
+        volcengineConfigured: Bool = false
     ) -> Preset {
+        let wantsVolcengine = settings.convergence != .localOnly
+            && settings.speech == .realtime
+            && settings.realtimeStreamModel == .volcengineSeedASR
+            && volcengineConfigured
+        if wantsVolcengine {
+            return Preset.hybridVolcengine.overriding([
+                "analysis.intent": settings.intent.rawValue,
+                "analysis.entities": settings.intent.rawValue,
+                "analysis.tags": settings.intent.rawValue,
+                "analysis.params": settings.intent.rawValue,
+                "analysis.tone": settings.tone.rawValue,
+                "analysis.skip": "true",
+                "refine.provider": settings.refinement.rawValue
+            ])
+        }
         let speech: String
         if settings.convergence == .localOnly || settings.speech == .appleSpeech || !batchConfigured {
             speech = "appleSpeech"
@@ -43,20 +59,24 @@ public struct StagePresetMapping: Sendable {
         settings: StageModelSettings,
         batchConfigured: Bool,
         realtimeConfigured: Bool,
-        azureTextConfigured: Bool
+        azureTextConfigured: Bool,
+        volcengineConfigured: Bool = false
     ) -> Preset {
         preset(settings: settings, batchConfigured: batchConfigured,
-               realtimeConfigured: realtimeConfigured, azureTextConfigured: azureTextConfigured)
+               realtimeConfigured: realtimeConfigured, azureTextConfigured: azureTextConfigured,
+               volcengineConfigured: volcengineConfigured)
     }
 
     public static func exportedPipeline(
         settings: StageModelSettings,
         batchConfigured: Bool,
         realtimeConfigured: Bool,
-        azureTextConfigured: Bool
+        azureTextConfigured: Bool,
+        volcengineConfigured: Bool = false
     ) -> WorkflowPipelineSnapshot {
         preset(settings: settings, batchConfigured: batchConfigured,
-               realtimeConfigured: realtimeConfigured, azureTextConfigured: azureTextConfigured)
+               realtimeConfigured: realtimeConfigured, azureTextConfigured: azureTextConfigured,
+               volcengineConfigured: volcengineConfigured)
             .exportedPipeline(batchConfigured: batchConfigured, realtimeConfigured: realtimeConfigured,
                               azureTextConfigured: azureTextConfigured)
     }
@@ -66,8 +86,10 @@ public struct StagePresetMapping: Sendable {
 public struct IOSPresetMapping: Sendable {
     public let batchConfigured: Bool
     public let realtimeConfigured: Bool
+    public let volcengineConfigured: Bool
     public let azureTextConfigured: Bool
     public let speech: SpeechModelSelection
+    public let streamModel: RealtimeStreamModelKind
     public let convergence: ConvergenceStrategy
     public let provider: LLMProviderType
     public let skipContentAnalysis: Bool
@@ -75,16 +97,20 @@ public struct IOSPresetMapping: Sendable {
     public init(
         batchConfigured: Bool,
         realtimeConfigured: Bool = false,
+        volcengineConfigured: Bool = false,
         azureTextConfigured: Bool,
         speech: SpeechModelSelection = .batch,
+        streamModel: RealtimeStreamModelKind = .maiTranscribe2,
         convergence: ConvergenceStrategy = .cloudOnly,
         provider: LLMProviderType = .azureFoundry,
         skipContentAnalysis: Bool = true
     ) {
         self.batchConfigured = batchConfigured
         self.realtimeConfigured = realtimeConfigured
+        self.volcengineConfigured = volcengineConfigured
         self.azureTextConfigured = azureTextConfigured
         self.speech = speech
+        self.streamModel = streamModel
         self.convergence = convergence
         self.provider = provider
         self.skipContentAnalysis = true
@@ -92,19 +118,37 @@ public struct IOSPresetMapping: Sendable {
 
     public var preset: Preset {
         Self.preset(batchConfigured: batchConfigured, realtimeConfigured: realtimeConfigured,
+                    volcengineConfigured: volcengineConfigured,
                     azureTextConfigured: azureTextConfigured, speech: speech,
+                    streamModel: streamModel,
                     convergence: convergence, provider: provider, skipContentAnalysis: true)
     }
 
     public static func preset(
         batchConfigured: Bool,
         realtimeConfigured: Bool = false,
+        volcengineConfigured: Bool = false,
         azureTextConfigured: Bool,
         speech: SpeechModelSelection = .batch,
+        streamModel: RealtimeStreamModelKind = .maiTranscribe2,
         convergence: ConvergenceStrategy = .cloudOnly,
         provider: LLMProviderType = .azureFoundry,
         skipContentAnalysis: Bool = true
     ) -> Preset {
+        if convergence != .localOnly,
+           speech == .realtime,
+           streamModel == .volcengineSeedASR,
+           volcengineConfigured {
+            return Preset.hybridVolcengine.overriding([
+                "analysis.intent": LLMProviderType.appleIntelligence.rawValue,
+                "analysis.entities": provider.rawValue,
+                "analysis.tags": provider.rawValue,
+                "analysis.params": provider.rawValue,
+                "analysis.tone": LLMProviderType.appleIntelligence.rawValue,
+                "analysis.skip": "true",
+                "refine.provider": provider.rawValue
+            ])
+        }
         let resolvedSpeech: String
         if convergence == .localOnly || speech == .appleSpeech || !batchConfigured {
             resolvedSpeech = "appleSpeech"
@@ -131,14 +175,18 @@ public struct IOSPresetMapping: Sendable {
     public static func makePreset(
         batchConfigured: Bool,
         realtimeConfigured: Bool = false,
+        volcengineConfigured: Bool = false,
         azureTextConfigured: Bool,
         speech: SpeechModelSelection = .batch,
+        streamModel: RealtimeStreamModelKind = .maiTranscribe2,
         convergence: ConvergenceStrategy = .cloudOnly,
         provider: LLMProviderType = .azureFoundry,
         skipContentAnalysis: Bool = true
     ) -> Preset {
         preset(batchConfigured: batchConfigured, realtimeConfigured: realtimeConfigured,
+               volcengineConfigured: volcengineConfigured,
                azureTextConfigured: azureTextConfigured, speech: speech,
+               streamModel: streamModel,
                convergence: convergence, provider: provider, skipContentAnalysis: true)
     }
 
@@ -170,6 +218,7 @@ public final class IOSPresetPreferenceBinding {
     private let defaultRealtimeDeployment: String
     private let defaultGPTRealtimeDeployment: String
     private let defaultMAIRealtimeDeployment: String
+    private let volcengineConfiguredProvider: @MainActor @Sendable () -> Bool
     private let azureTextConfigured: Bool
     private let preferences: any PreferencesStore
     private let notificationCenter: NotificationCenter
@@ -186,6 +235,8 @@ public final class IOSPresetPreferenceBinding {
         defaultRealtimeDeployment: String = "",
         defaultGPTRealtimeDeployment: String = "",
         defaultMAIRealtimeDeployment: String = "",
+        volcengineConfigured: Bool = false,
+        volcengineConfiguredProvider: (@MainActor @Sendable () -> Bool)? = nil,
         azureTextConfigured: Bool,
         preferences: any PreferencesStore,
         notificationCenter: NotificationCenter = .default,
@@ -198,6 +249,7 @@ public final class IOSPresetPreferenceBinding {
         self.defaultRealtimeDeployment = defaultRealtimeDeployment
         self.defaultGPTRealtimeDeployment = defaultGPTRealtimeDeployment
         self.defaultMAIRealtimeDeployment = defaultMAIRealtimeDeployment
+        self.volcengineConfiguredProvider = volcengineConfiguredProvider ?? { volcengineConfigured }
         self.azureTextConfigured = azureTextConfigured
         self.preferences = preferences
         self.notificationCenter = notificationCenter
@@ -208,14 +260,17 @@ public final class IOSPresetPreferenceBinding {
         preset = IOSPresetMapping.preset(
             batchConfigured: batchConfigured,
             realtimeConfigured: realtimeConfigured || (realtimeCredentialsConfigured && !defaultRealtimeDeployment.isEmpty),
+            volcengineConfigured: self.volcengineConfiguredProvider(),
             azureTextConfigured: azureTextConfigured,
             speech: currentSpeech,
+            streamModel: currentStreamModel,
             provider: currentProvider,
             skipContentAnalysis: true
         )
         for name in [PreferencesNotification.llmProviderDidChange,
                      PreferencesNotification.llmAnalysisSettingsDidChange,
-                     PreferencesNotification.stageModelsDidChange] {
+                     PreferencesNotification.stageModelsDidChange,
+                     PreferencesNotification.volcengineCredentialsDidChange] {
             observers.append(notificationCenter.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated { self?.scheduleApplyPreferences() }
             })
@@ -250,13 +305,20 @@ public final class IOSPresetPreferenceBinding {
                 if let storedSpeech, let speech = SpeechModelSelection(rawValue: storedSpeech) {
                     self.currentSpeech = speech
                 }
+                let volcengineConfigured = self.volcengineConfiguredProvider()
                 let effectiveDeployment = stages.resolvedRealtimeDeployment(
                     gptDefault: self.defaultGPTRealtimeDeployment,
                     maiDefault: self.defaultMAIRealtimeDeployment,
                     legacyDefault: self.defaultRealtimeDeployment
                 )
+                let effectiveStreamModel = stages.effectiveRealtimeStreamModel(
+                    gptDefault: self.defaultGPTRealtimeDeployment,
+                    maiDefault: self.defaultMAIRealtimeDeployment,
+                    volcengineConfigured: volcengineConfigured
+                )
                 var updatedStages = stages
                 updatedStages.speech = self.currentSpeech
+                updatedStages.realtimeStreamModel = effectiveStreamModel
                 updatedStages.refinement = self.currentProvider == .appleIntelligence ? .appleIntelligence : .azureFoundry
                 self.currentSettings = updatedStages
                 let effectiveRealtimeConfigured = self.realtimeConfigured || (self.realtimeCredentialsConfigured && !effectiveDeployment.isEmpty)
@@ -264,23 +326,22 @@ public final class IOSPresetPreferenceBinding {
                 self.currentConvergence = stages.convergence
                 self.currentRefinementEnabled = stages.refinementEnabled
                 self.currentRealtimeDeployment = stages.realtimeDeployment
-                self.currentStreamModel = stages.effectiveRealtimeStreamModel(
-                    gptDefault: self.defaultGPTRealtimeDeployment,
-                    maiDefault: self.defaultMAIRealtimeDeployment
-                )
+                self.currentStreamModel = effectiveStreamModel
                 self.currentGPTRealtimeDeployment = stages.gptRealtimeDeployment
                 self.currentMAIRealtimeDeployment = stages.maiRealtimeDeployment
                 self.preset = IOSPresetMapping.preset(
                     batchConfigured: self.batchConfigured,
                     realtimeConfigured: effectiveRealtimeConfigured,
+                    volcengineConfigured: volcengineConfigured,
                     azureTextConfigured: self.azureTextConfigured,
                     speech: self.currentSpeech,
+                    streamModel: self.currentStreamModel,
                     convergence: self.currentConvergence,
                     provider: self.currentProvider,
                     skipContentAnalysis: true
                 )
                 self.onPresetChange?(self.preset)
-                if !self.batchConfigured {
+                if !self.batchConfigured && !(self.currentSpeech == .realtime && self.currentStreamModel == .volcengineSeedASR && volcengineConfigured) {
                     self.logger.log(.warning, "Azure transcription configuration missing; actual_provider=appleSpeech", fields: [])
                 }
             }

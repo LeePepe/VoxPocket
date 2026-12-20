@@ -17,6 +17,7 @@ public final class VoxWorkspaceViewModel: ObservableObject, VoxWorkspaceViewStat
     private let autoRefinementGate: AutoRefinementGate
     public let dictionaryUseCase: (any VoiceDictionaryUseCase)?
     public let modelSettingsAvailability: ModelSettingsAvailability
+    public let volcengineCredentialsActions: VolcengineCredentialsActions?
     private var reloadTask: Task<Void, Never>?
     private var captureStartTask: Task<Bool, Never>?
     private var captureGeneration = UUID()
@@ -63,6 +64,7 @@ public final class VoxWorkspaceViewModel: ObservableObject, VoxWorkspaceViewStat
         preferencesStore: any PreferencesStore = UserDefaultsPreferencesStore.shared,
         defaultCaptureMode: CaptureMode = .text,
         modelSettingsAvailability: ModelSettingsAvailability = .init(),
+        volcengineCredentialsActions: VolcengineCredentialsActions? = nil,
         onCopyTextToClipboard: (@MainActor @Sendable (String) -> Void)? = nil,
         captureRecorder: (@Sendable (_ mode: CaptureMode) async throws -> (rawTranscript: String, refinedText: String, localAudioFileName: String?, durationSeconds: TimeInterval))? = nil,
         recordingUseCase: (any RecordingUseCase)? = nil,
@@ -78,6 +80,7 @@ public final class VoxWorkspaceViewModel: ObservableObject, VoxWorkspaceViewStat
         self.preferencesStore = preferencesStore
         self.selectedCaptureMode = defaultCaptureMode
         self.modelSettingsAvailability = modelSettingsAvailability
+        self.volcengineCredentialsActions = volcengineCredentialsActions
         self.onCopyTextToClipboard = onCopyTextToClipboard
         self.captureRecorder = captureRecorder
         self.recordingUseCase = recordingUseCase

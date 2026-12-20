@@ -12,7 +12,12 @@ import OSLog
 @MainActor
 enum LLMAppConfig {
     private(set) static var runtimeEnvironment = ProcessInfo.processInfo.environment
+    /// 进程自身环境变量（不含 `config.private.json` 回填），用于严格区分 env > Keychain > private file 优先级。
+    private(set) static var processEnvironment = ProcessInfo.processInfo.environment
+    /// 来自 `config.private.json` 的默认值快照。
+    private(set) static var privateFileEnvironment: [String: String] = [:]
     private(set) static var initialStageModelSettings = StageModelSettings()
+    static var volcengineCredentialStore: any VolcengineCredentialStore = KeychainVolcengineCredentialStore()
     private static let configurationTask = Task {
         try await DefaultPrivateModelConfigurationLoader().load(environment: ProcessInfo.processInfo.environment)
     }
@@ -20,13 +25,149 @@ enum LLMAppConfig {
     /// SwiftUI 及各入口创建服务之前等待同一次后台加载；不修改进程全局环境。
     static func loadRuntimeConfiguration() async throws {
         let configuration = try await configurationTask.value
+        _ = await volcengineCredentialStore.loadAsync()
+        processEnvironment = ProcessInfo.processInfo.environment
+        privateFileEnvironment = configuration.privateFileEnvironmentValues
         runtimeEnvironment = configuration.environmentValues
         initialStageModelSettings = await StageModelSettings.load(from: UserDefaultsPreferencesStore.shared)
         let source = configuration.loadedPrivateFile ? "private_file" : "environment"
         let speechReady = transcriptionConfig(environment: runtimeEnvironment) != nil
+        let volcengineReady = volcengineRealtimeTranscriptionConfig(environment: runtimeEnvironment) != nil
         let textReady = refinementAPIKey(environment: runtimeEnvironment) != nil && azureEndpoint != nil
         Logger(subsystem: "com.leepepe.voxpocket", category: "ModelConfiguration")
-            .info("source=\(source, privacy: .public) transcription_ready=\(speechReady) refinement_ready=\(textReady)")
+            .info("source=\(source, privacy: .public) transcription_ready=\(speechReady) volcengine_ready=\(volcengineReady) refinement_ready=\(textReady)")
+    }
+
+    // MARK: - Volcengine Seed-ASR 凭据优先级（env > Keychain > config.private.json）
+
+    struct ResolvedVolcengineCredentials: Equatable, Sendable {
+        let credentials: VolcengineCredentials?
+        let source: VolcengineCredentialSource
+    }
+
+    /// 解析豆包 / 火山引擎凭据：
+    /// 1. 进程环境变量（`VOLCENGINE_APP_ID` / `VOLCENGINE_ACCESS_TOKEN`，可选 `VOLCENGINE_RESOURCE_ID` / `VOLCENGINE_SAUC_ENDPOINT`）
+    /// 2. 设备本地 Apple Keychain（设置页保存，实时生效无需重启）
+    /// 3. 沙箱 `config.private.json`（`volcengine` 段）
+    ///
+    /// 当传入自定义 `environment`（例如单测或显式注入）且未单独传入 `privateFileEnvironment` 时，
+    /// 直接以 `environment` 视作环境变量源。
+    static func resolvedVolcengineCredentials(
+        environment: [String: String]? = nil,
+        privateFileEnvironment explicitPrivateFileEnv: [String: String]? = nil,
+        credentialStore: (any VolcengineCredentialStore)? = nil
+    ) -> ResolvedVolcengineCredentials {
+        let store = credentialStore ?? volcengineCredentialStore
+        let envSource: [String: String]
+        let fileSource: [String: String]
+        if let environment {
+            if let explicitPrivateFileEnv {
+                envSource = environment
+                fileSource = explicitPrivateFileEnv
+            } else if environment == runtimeEnvironment, !privateFileEnvironment.isEmpty {
+                envSource = processEnvironment
+                fileSource = privateFileEnvironment
+            } else {
+                envSource = environment
+                fileSource = [:]
+            }
+        } else {
+            envSource = processEnvironment
+            fileSource = privateFileEnvironment
+        }
+
+        if let envCreds = credentials(from: envSource) {
+            return ResolvedVolcengineCredentials(credentials: envCreds, source: .environment)
+        }
+        if let stored = store.load(),
+           VolcengineCredentials.isValidCredentialValue(stored.appID),
+           VolcengineCredentials.isValidCredentialValue(stored.accessToken),
+           VolcengineCredentials.isValidResourceID(stored.resourceID),
+           VolcengineCredentials.isValidEndpoint(stored.endpoint) {
+            return ResolvedVolcengineCredentials(credentials: stored, source: .keychain)
+        }
+        if let fileCreds = credentials(from: fileSource) {
+            return ResolvedVolcengineCredentials(credentials: fileCreds, source: .privateFile)
+        }
+        return ResolvedVolcengineCredentials(credentials: nil, source: .none)
+    }
+
+    static func volcengineRealtimeTranscriptionConfig(
+        environment: [String: String]? = nil,
+        privateFileEnvironment: [String: String]? = nil,
+        credentialStore: (any VolcengineCredentialStore)? = nil,
+        autoDetectLanguage: Bool = true,
+        boostingTableName: String? = nil
+    ) -> VolcengineRealtimeTranscriptionConfig? {
+        let resolved = resolvedVolcengineCredentials(
+            environment: environment,
+            privateFileEnvironment: privateFileEnvironment,
+            credentialStore: credentialStore
+        )
+        guard let creds = resolved.credentials,
+              let endpointURL = URL(string: creds.effectiveEndpoint) else {
+            return nil
+        }
+        let tableFromEnv = nonempty((environment ?? runtimeEnvironment)["VOLCENGINE_BOOSTING_TABLE_NAME"])
+        let effectiveTable = nonempty(boostingTableName) ?? tableFromEnv
+        return try? VolcengineRealtimeTranscriptionConfig(
+            endpoint: endpointURL,
+            appID: Credential(rawValue: creds.appID),
+            accessToken: Credential(rawValue: creds.accessToken),
+            resourceID: creds.effectiveResourceID,
+            boostingTableName: effectiveTable,
+            autoDetectLanguage: autoDetectLanguage
+        )
+    }
+
+    /// 将用户录入的豆包凭据在后台异步保存至设备本地 Keychain 并广播通知，下次录音立即生效。
+    static func saveVolcengineCredentials(
+        _ credentials: VolcengineCredentials,
+        credentialStore: (any VolcengineCredentialStore)? = nil,
+        notificationCenter: NotificationCenter = .default
+    ) async throws {
+        let store = credentialStore ?? volcengineCredentialStore
+        try await store.saveAsync(credentials)
+        notificationCenter.post(name: PreferencesNotification.volcengineCredentialsDidChange, object: nil)
+    }
+
+    /// 在后台异步清除设备本地 Keychain 中的豆包凭据并广播通知。
+    static func clearVolcengineCredentials(
+        credentialStore: (any VolcengineCredentialStore)? = nil,
+        notificationCenter: NotificationCenter = .default
+    ) async throws {
+        let store = credentialStore ?? volcengineCredentialStore
+        try await store.clearAsync()
+        notificationCenter.post(name: PreferencesNotification.volcengineCredentialsDidChange, object: nil)
+    }
+
+    /// 在后台刷新设备本地 Keychain 缓存快照（避免在主线程触发 `SecItemCopyMatching`）。
+    static func refreshVolcengineCredentialsCache(
+        credentialStore: (any VolcengineCredentialStore)? = nil
+    ) async {
+        let store = credentialStore ?? volcengineCredentialStore
+        _ = await store.loadAsync()
+    }
+
+    private static func credentials(from source: [String: String]) -> VolcengineCredentials? {
+        guard let appID = nonempty(source["VOLCENGINE_APP_ID"]),
+              let accessToken = nonempty(source["VOLCENGINE_ACCESS_TOKEN"]),
+              VolcengineCredentials.isValidCredentialValue(appID),
+              VolcengineCredentials.isValidCredentialValue(accessToken) else {
+            return nil
+        }
+        let resourceID = nonempty(source["VOLCENGINE_RESOURCE_ID"]) ?? ""
+        let endpoint = nonempty(source["VOLCENGINE_SAUC_ENDPOINT"]) ?? ""
+        guard VolcengineCredentials.isValidResourceID(resourceID),
+              VolcengineCredentials.isValidEndpoint(endpoint) else {
+            return nil
+        }
+        return VolcengineCredentials(
+            appID: appID,
+            accessToken: accessToken,
+            resourceID: resourceID,
+            endpoint: endpoint
+        )
     }
 
     // MARK: - Transcriber
@@ -99,6 +240,8 @@ enum LLMAppConfig {
                     ?? nonempty(environment["AZURE_MAI_REALTIME_TRANSCRIPTION_DEPLOYMENT"])
                     ?? nonempty(deploymentOverride)
                     ?? nonempty(environment["AZURE_REALTIME_TRANSCRIPTION_DEPLOYMENT"])
+            case .volcengineSeedASR:
+                deployment = nil
             }
         } else if let explicit = nonempty(deploymentOverride) {
             deployment = explicit

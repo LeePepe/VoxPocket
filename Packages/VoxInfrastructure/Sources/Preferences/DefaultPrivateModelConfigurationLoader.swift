@@ -25,7 +25,11 @@ public struct DefaultPrivateModelConfigurationLoader: PrivateModelConfigurationL
                !legacy.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 values["kimikey"] = legacy
             }
-            return ModelRuntimeConfiguration(environmentValues: values, loadedPrivateFile: true)
+            return ModelRuntimeConfiguration(
+                environmentValues: values,
+                loadedPrivateFile: true,
+                privateFileEnvironmentValues: defaults
+            )
         }.value
     }
 

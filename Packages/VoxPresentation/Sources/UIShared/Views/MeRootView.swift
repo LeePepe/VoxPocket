@@ -217,21 +217,28 @@ struct LLMProviderCard: View {
                     }
                 }
                 .accessibilityIdentifier("vox.me.realtimeStreamModel")
-                HStack(spacing: 8) {
-                    TextField("GPT 流式部署名", text: $viewModel.gptRealtimeDeploymentDraft)
-                        .font(.caption)
-                        .textFieldStyle(.roundedBorder)
-                        .accessibilityIdentifier("vox.me.gptRealtimeDeployment")
-                    TextField("MAI-Transcribe-2 部署名", text: $viewModel.maiRealtimeDeploymentDraft)
-                        .font(.caption)
-                        .textFieldStyle(.roundedBorder)
-                        .accessibilityIdentifier("vox.me.maiRealtimeDeployment")
-                    Button("保存部署配置") {
-                        Task { await viewModel.saveStreamDeployments() }
+                if viewModel.realtimeStreamModel == .volcengineSeedASR {
+                    VolcengineCredentialsSettingsSection(
+                        viewModel: viewModel,
+                        identifierPrefix: "vox.me"
+                    )
+                } else {
+                    HStack(spacing: 8) {
+                        TextField("GPT 流式部署名", text: $viewModel.gptRealtimeDeploymentDraft)
+                            .font(.caption)
+                            .textFieldStyle(.roundedBorder)
+                            .accessibilityIdentifier("vox.me.gptRealtimeDeployment")
+                        TextField("MAI-Transcribe-2 部署名", text: $viewModel.maiRealtimeDeploymentDraft)
+                            .font(.caption)
+                            .textFieldStyle(.roundedBorder)
+                            .accessibilityIdentifier("vox.me.maiRealtimeDeployment")
+                        Button("保存部署配置") {
+                            Task { await viewModel.saveStreamDeployments() }
+                        }
+                        .font(.caption.weight(.semibold))
+                        .buttonStyle(.borderedProminent)
+                        .accessibilityIdentifier("vox.me.saveRealtimeDeployment")
                     }
-                    .font(.caption.weight(.semibold))
-                    .buttonStyle(.borderedProminent)
-                    .accessibilityIdentifier("vox.me.saveRealtimeDeployment")
                 }
             }
         }

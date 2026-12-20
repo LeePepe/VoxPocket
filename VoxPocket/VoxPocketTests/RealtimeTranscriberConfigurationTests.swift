@@ -1,6 +1,7 @@
 import VoxCore
 import Foundation
 import Testing
+import Persistence
 import Preferences
 import VoxLLM
 import VoxSpeech
@@ -335,6 +336,128 @@ struct RealtimeTranscriberConfigurationTests {
         await store.setValue(false, for: .speechAutoDetectLanguageEnabled)
         let loadedDisabled = await StageModelSettings.load(from: store)
         #expect(loadedDisabled.autoDetectLanguage == false)
+    }
+
+    @MainActor @Test func volcengineCredentialPriorityIsEnvOverKeychainOverPrivateFile() throws {
+        let store = InMemoryVolcengineCredentialStore()
+        let privateFileEnv: [String: String] = [
+            "VOLCENGINE_APP_ID": "file-app-id",
+            "VOLCENGINE_ACCESS_TOKEN": "file-token",
+            "VOLCENGINE_RESOURCE_ID": "volc.bigasr.sauc"
+        ]
+        // 仅 privateFile 时命中 .privateFile
+        let fromFile = LLMAppConfig.resolvedVolcengineCredentials(
+            environment: [:],
+            privateFileEnvironment: privateFileEnv,
+            credentialStore: store
+        )
+        #expect(fromFile.source == .privateFile)
+        #expect(fromFile.credentials?.appID == "file-app-id")
+        #expect(fromFile.credentials?.effectiveResourceID == "volc.bigasr.sauc")
+
+        // Keychain 存在时覆盖 privateFile
+        try store.save(VolcengineCredentials(appID: "keychain-app-id", accessToken: "keychain-token"))
+        let fromKeychain = LLMAppConfig.resolvedVolcengineCredentials(
+            environment: [:],
+            privateFileEnvironment: privateFileEnv,
+            credentialStore: store
+        )
+        #expect(fromKeychain.source == .keychain)
+        #expect(fromKeychain.credentials?.appID == "keychain-app-id")
+        #expect(fromKeychain.credentials?.effectiveResourceID == VolcengineSAUCConfiguration.defaultResourceID)
+        #expect(fromKeychain.credentials?.effectiveEndpoint == VolcengineSAUCConfiguration.defaultEndpoint.absoluteString)
+
+        // 环境变量存在时最高优先级覆盖 Keychain 与 privateFile
+        let fromEnv = LLMAppConfig.resolvedVolcengineCredentials(
+            environment: [
+                "VOLCENGINE_APP_ID": "env-app-id",
+                "VOLCENGINE_ACCESS_TOKEN": "env-token",
+                "VOLCENGINE_SAUC_ENDPOINT": VolcengineSAUCConfiguration.legacyBigmodelEndpoint.absoluteString
+            ],
+            privateFileEnvironment: privateFileEnv,
+            credentialStore: store
+        )
+        #expect(fromEnv.source == .environment)
+        #expect(fromEnv.credentials?.appID == "env-app-id")
+        #expect(fromEnv.credentials?.effectiveEndpoint == VolcengineSAUCConfiguration.legacyBigmodelEndpoint.absoluteString)
+    }
+
+    @MainActor @Test func volcengineSeedASRRoutesWithoutAzureBatchAndHonorsCloudHotwordsOptIn() async throws {
+        let store = InMemoryVolcengineCredentialStore()
+        try store.save(VolcengineCredentials(appID: "fixture-app-1234", accessToken: "fixture-token-5678"))
+
+        // 零 Azure 凭据下，豆包仍判定 realtime 就绪，不错误回退 AppleSpeech
+        let settings = StageModelSettings(
+            speech: .realtime,
+            convergence: .cloudOnly,
+            realtimeStreamModel: .volcengineSeedASR,
+            autoDetectLanguage: true
+        )
+        let availability = StageModelRouting.availability(environment: [:], credentialStore: store)
+        #expect(!availability.batchConfigured)
+        #expect(availability.volcengineConfigured)
+        #expect(availability.volcengineCredentialSource == .keychain)
+        #expect(StageModelRouting.resolvedSpeechModel(settings: settings, environment: [:], credentialStore: store) == .realtime)
+
+        // 共享词表热词严格受 voiceDictionaryCloudHotwordsEnabled opt-in 门控
+        let entry = VoiceDictionaryEntry.hotword(
+            phrase: "Seed-ASR",
+            aliases: ["豆包", "火山语音"]
+        )
+        let hintsProvider = VoiceDictionaryHintsProvider(
+            initialEntries: [entry],
+            cloudHotwordsEnabled: false,
+            isCloudChannel: true
+        )
+        #expect(hintsProvider.currentRecognitionHints().hotwords.isEmpty)
+        #expect(!hintsProvider.onDeviceView().currentRecognitionHints().hotwords.isEmpty)
+
+        let source = StageModelRouting.prepareSession(
+            settings: settings,
+            environment: [:],
+            beforeSession: nil,
+            hintsProvider: hintsProvider,
+            onDeviceHintsProvider: hintsProvider.onDeviceView(),
+            credentialStore: store
+        )
+        #expect(source is VolcengineHybridTranscriber)
+
+        // 开启云端热词 opt-in 后，云端 hintsProvider 实时输出词表热词
+        hintsProvider.updateCloudHotwordsEnabled(true)
+        #expect(hintsProvider.currentRecognitionHints().hotwords.map { $0.phrase } == ["Seed-ASR"])
+
+        // 保存新凭据后，StageSpeechSessionFactory 下一次录音自动重建以立即生效，无需重启
+        let suiteName = "VolcengineLiveReloadTests.\(UUID())"
+        defer { UserDefaults(suiteName: suiteName)?.removePersistentDomain(forName: suiteName) }
+        let prefStore = UserDefaultsPreferencesStore(defaults: UserDefaults(suiteName: suiteName)!)
+        await prefStore.setValue(SpeechModelSelection.realtime.rawValue, for: .speechModel)
+        await prefStore.setValue(RealtimeStreamModelKind.volcengineSeedASR.rawValue, for: .realtimeStreamModel)
+        let sdk = SDKHostConfiguration(
+            storageLocations: SDKHostConfiguration.storageLocations(),
+            logger: NoopVoxLogger(),
+            telemetry: NoopVoxTelemetry(),
+            credentials: SDKHostConfiguration.credentials(environment: [:])
+        )
+        let factory = StageSpeechSessionFactory(
+            environment: [:],
+            preferences: prefStore,
+            sdk: sdk,
+            hintsProvider: hintsProvider,
+            onDeviceHintsProvider: hintsProvider.onDeviceView(),
+            credentialStore: store,
+            beforeSession: nil
+        )
+        let first = try await factory.makeSource()
+        #expect(first is VolcengineHybridTranscriber)
+
+        try store.save(VolcengineCredentials(appID: "fixture-app-9999", accessToken: "fixture-token-9999"))
+        let second = try await factory.makeSource()
+        #expect(second is VolcengineHybridTranscriber)
+        #expect(ObjectIdentifier(first as AnyObject) != ObjectIdentifier(second as AnyObject))
+
+        try store.clear()
+        let fallback = try await factory.makeSource()
+        #expect(fallback is AppleSpeechTranscriber)
     }
 }
 

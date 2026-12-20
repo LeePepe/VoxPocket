@@ -225,15 +225,22 @@ public final class ServiceContainer: ObservableObject {
             realtimeConfigured: LLMAppConfig.realtimeTranscriptionConfig(
                 environment: environment, settings: LLMAppConfig.initialStageModelSettings
             ) != nil,
-            azureTextConfigured: availability.textConfigured)
+            azureTextConfigured: availability.textConfigured,
+            volcengineConfigured: availability.volcengineConfigured)
         #else
         let initialPreset = IOSPresetMapping.preset(
             batchConfigured: availability.batchConfigured,
             realtimeConfigured: LLMAppConfig.realtimeTranscriptionConfig(
                 environment: environment, settings: LLMAppConfig.initialStageModelSettings
             ) != nil,
+            volcengineConfigured: availability.volcengineConfigured,
             azureTextConfigured: availability.textConfigured,
             speech: LLMAppConfig.initialStageModelSettings.speech,
+            streamModel: LLMAppConfig.initialStageModelSettings.effectiveRealtimeStreamModel(
+                gptDefault: availability.gptRealtimeDeployment,
+                maiDefault: availability.maiRealtimeDeployment,
+                volcengineConfigured: availability.volcengineConfigured
+            ),
             convergence: LLMAppConfig.initialStageModelSettings.convergence,
             provider: LLMProviderType(rawValue: LLMAppConfig.initialStageModelSettings.refinement.rawValue) ?? .azureFoundry,
             skipContentAnalysis: true
@@ -262,18 +269,31 @@ public final class ServiceContainer: ObservableObject {
             mergerFactory: mergerFactory
         ) { [weak refinementRunner, gate] settings in
                 gate.update(settings.refinementEnabled)
+                let latestAvailability = StageModelRouting.availability(environment: environment)
                 let realtimeReady = LLMAppConfig.realtimeTranscriptionConfig(
                     environment: environment, settings: settings
                 ) != nil
+                let effectiveStreamModel = settings.effectiveRealtimeStreamModel(
+                    gptDefault: latestAvailability.gptRealtimeDeployment,
+                    maiDefault: latestAvailability.maiRealtimeDeployment,
+                    volcengineConfigured: latestAvailability.volcengineConfigured
+                )
+                var effectiveSettings = settings
+                effectiveSettings.realtimeStreamModel = effectiveStreamModel
                 #if os(macOS)
-                let selected = StagePresetMapping.preset(settings: settings, batchConfigured: availability.batchConfigured,
-                    realtimeConfigured: realtimeReady, azureTextConfigured: availability.textConfigured)
+                let selected = StagePresetMapping.preset(settings: effectiveSettings,
+                    batchConfigured: latestAvailability.batchConfigured,
+                    realtimeConfigured: realtimeReady,
+                    azureTextConfigured: latestAvailability.textConfigured,
+                    volcengineConfigured: latestAvailability.volcengineConfigured)
                 #else
                 let selected = IOSPresetMapping.preset(
-                    batchConfigured: availability.batchConfigured,
+                    batchConfigured: latestAvailability.batchConfigured,
                     realtimeConfigured: realtimeReady,
-                    azureTextConfigured: availability.textConfigured,
+                    volcengineConfigured: latestAvailability.volcengineConfigured,
+                    azureTextConfigured: latestAvailability.textConfigured,
                     speech: settings.speech,
+                    streamModel: effectiveStreamModel,
                     convergence: settings.convergence,
                     provider: LLMProviderType(rawValue: settings.refinement.rawValue) ?? .azureFoundry,
                     skipContentAnalysis: true
@@ -281,12 +301,12 @@ public final class ServiceContainer: ObservableObject {
                 #endif
                 let sessionConfig = Self.makeWorkflowConfiguration(
                     environment: environment,
-                    settings: settings,
+                    settings: effectiveSettings,
                     sdk: sdk,
                     hintsProvider: dictionaryHintsProvider
                 )
                 refinementRunner?.configure(preset: selected, configuration: sessionConfig,
-                                            azureTextConfigured: availability.textConfigured)
+                                            azureTextConfigured: latestAvailability.textConfigured)
             }
 #if os(macOS)
         clipboardService = MacOSClipboardService.shared; accessibilityService = MacOSAccessibilityService.shared
@@ -361,17 +381,27 @@ public final class ServiceContainer: ObservableObject {
             mergerFactory: mergerFactory
         ) { [weak quickRefinementRunner, gate] settings in
                 gate.update(settings.refinementEnabled)
-                let selected = StagePresetMapping.preset(settings: settings, batchConfigured: availability.batchConfigured,
+                let latestAvailability = StageModelRouting.availability(environment: environment)
+                var effectiveSettings = settings
+                effectiveSettings.realtimeStreamModel = settings.effectiveRealtimeStreamModel(
+                    gptDefault: latestAvailability.gptRealtimeDeployment,
+                    maiDefault: latestAvailability.maiRealtimeDeployment,
+                    volcengineConfigured: latestAvailability.volcengineConfigured
+                )
+                let selected = StagePresetMapping.preset(settings: effectiveSettings,
+                    batchConfigured: latestAvailability.batchConfigured,
                     realtimeConfigured: LLMAppConfig.realtimeTranscriptionConfig(environment: environment,
-                        settings: settings) != nil, azureTextConfigured: availability.textConfigured)
+                        settings: effectiveSettings) != nil,
+                    azureTextConfigured: latestAvailability.textConfigured,
+                    volcengineConfigured: latestAvailability.volcengineConfigured)
                 let quickConfig = Self.makeWorkflowConfiguration(
                     environment: environment,
-                    settings: settings,
+                    settings: effectiveSettings,
                     sdk: sdk,
                     hintsProvider: dictionaryHintsProvider
                 )
                 quickRefinementRunner?.configure(preset: selected, configuration: quickConfig,
-                                                 azureTextConfigured: availability.textConfigured)
+                                                 azureTextConfigured: latestAvailability.textConfigured)
             }; quickEditingUseCase = DefaultEditingUseCase()
         quickRecordingUseCase = DefaultRecordingUseCase(coordinator: quickTranscriber, telemetry: telemetryService); quickTranscriptionUseCase = DefaultTranscriptionUseCase(coordinator: quickTranscriber, editing: quickEditingUseCase, telemetry: telemetryService); quickRefinementUseCase = DefaultRefinementUseCase(runner: quickRefinementRunner, editing: quickEditingUseCase, telemetry: telemetryService, dictionaryUseCase: dictionaryUseCase)
         postPasteObservationUseCase = DefaultPostPasteEditObservationUseCase(
@@ -432,6 +462,10 @@ public final class ServiceContainer: ObservableObject {
             defaultRealtimeDeployment: availability.realtimeDeployment,
             defaultGPTRealtimeDeployment: availability.gptRealtimeDeployment,
             defaultMAIRealtimeDeployment: availability.maiRealtimeDeployment,
+            volcengineConfigured: availability.volcengineConfigured,
+            volcengineConfiguredProvider: {
+                LLMAppConfig.volcengineRealtimeTranscriptionConfig(environment: environment) != nil
+            },
             azureTextConfigured: availability.textConfigured, preferences: preferencesStore,
             notificationCenter: notificationCenter, logger: sdk.logger,
             onPresetChange: { preset in
@@ -577,6 +611,21 @@ public final class ServiceContainer: ObservableObject {
                     config: LocalWhisperKitConfig(preloadOnStart: preloadOnStart, autoDetectLanguage: autoDetect),
                     logger: sdk.logger, telemetry: sdk.telemetry, storageLocations: sdk.storageLocations),
                 fallback: AppleSpeechTranscriber(logger: sdk.logger, hintsProvider: localHints, storageLocations: sdk.storageLocations))
+        case "hybrid.volcengine":
+            if let config = LLMAppConfig.volcengineRealtimeTranscriptionConfig(
+                environment: environment,
+                autoDetectLanguage: autoDetect
+            ) {
+                core = VolcengineHybridTranscriber(
+                    config: config,
+                    enableAppleSpeechFallback: true,
+                    logger: sdk.logger,
+                    hintsProvider: hintsProvider,
+                    storageLocations: sdk.storageLocations
+                )
+            } else {
+                core = AppleSpeechTranscriber(logger: sdk.logger, hintsProvider: localHints, storageLocations: sdk.storageLocations)
+            }
         case "hybrid.azure":
             #if os(macOS)
             core = StageModelRouting.makeTranscriber(
@@ -682,6 +731,27 @@ public final class ServiceContainer: ObservableObject {
         if !deploymentOverride.isEmpty {
             settings.realtimeDeployment = deploymentOverride
         }
+        let availability = StageModelRouting.availability(environment: environment)
+        let effectiveStreamModel = settings.effectiveRealtimeStreamModel(
+            gptDefault: availability.gptRealtimeDeployment,
+            maiDefault: availability.maiRealtimeDeployment,
+            volcengineConfigured: availability.volcengineConfigured
+        )
+        if settings.convergence != .localOnly,
+           settings.speech == .realtime,
+           effectiveStreamModel == .volcengineSeedASR,
+           let volcengineConfig = LLMAppConfig.volcengineRealtimeTranscriptionConfig(
+               environment: environment,
+               autoDetectLanguage: settings.autoDetectLanguage
+           ) {
+            return VolcengineHybridTranscriber(
+                config: volcengineConfig,
+                enableAppleSpeechFallback: true,
+                logger: sdk.logger,
+                hintsProvider: hintsProvider,
+                storageLocations: sdk.storageLocations
+            )
+        }
         if settings.speech != .appleSpeech, let config = LLMAppConfig.transcriptionConfig(environment: environment) {
             let realtimeConfig = (settings.speech == .batch)
                 ? nil
@@ -720,6 +790,7 @@ public final class ServiceContainer: ObservableObject {
         case "apple.speech": return .appleSpeech
         case "local.whisperkit": return .localWhisperKit
         case "hybrid.local": return .hybridLocal
+        case "hybrid.volcengine": return .hybridVolcengine
         case "azure.whisper": return .hybridAzure.overriding(["speech": "azureWhisper"])
         default:
             #if os(macOS)
@@ -727,13 +798,20 @@ public final class ServiceContainer: ObservableObject {
                 batchConfigured: availability.batchConfigured,
                 realtimeConfigured: LLMAppConfig.realtimeTranscriptionConfig(
                     environment: environment, settings: LLMAppConfig.initialStageModelSettings) != nil,
-                azureTextConfigured: availability.textConfigured)
+                azureTextConfigured: availability.textConfigured,
+                volcengineConfigured: availability.volcengineConfigured)
             #else
             return IOSPresetMapping.preset(batchConfigured: availability.batchConfigured,
                 realtimeConfigured: LLMAppConfig.realtimeTranscriptionConfig(
                     environment: environment, settings: LLMAppConfig.initialStageModelSettings) != nil,
+                volcengineConfigured: availability.volcengineConfigured,
                 azureTextConfigured: availability.textConfigured,
                 speech: LLMAppConfig.initialStageModelSettings.speech,
+                streamModel: LLMAppConfig.initialStageModelSettings.effectiveRealtimeStreamModel(
+                    gptDefault: availability.gptRealtimeDeployment,
+                    maiDefault: availability.maiRealtimeDeployment,
+                    volcengineConfigured: availability.volcengineConfigured
+                ),
                 convergence: LLMAppConfig.initialStageModelSettings.convergence,
                 provider: LLMProviderType(rawValue: LLMAppConfig.initialStageModelSettings.refinement.rawValue) ?? .azureFoundry,
                 skipContentAnalysis: true)
@@ -756,10 +834,15 @@ public final class ServiceContainer: ObservableObject {
                 environment: environment, deploymentOverride: deploymentOverride
             )
         }
+        let volcengineConfig = LLMAppConfig.volcengineRealtimeTranscriptionConfig(
+            environment: environment,
+            autoDetectLanguage: settings?.autoDetectLanguage ?? LLMAppConfig.initialStageModelSettings.autoDetectLanguage
+        )
         return WorkflowExecutionConfiguration(
             azureFoundryConfig: makeAzureFoundryConfig(environment: environment),
             whisperConfig: LLMAppConfig.transcriptionConfig(environment: environment),
             realtimeConfig: realtimeConfig,
+            volcengineRealtimeConfig: volcengineConfig,
             hintsProvider: hintsProvider,
             logger: sdk.logger,
             telemetry: sdk.telemetry,
@@ -1421,6 +1504,35 @@ public final class ServiceContainer: ObservableObject {
         }
     }
 
+    static func makeVolcengineCredentialsActions(
+        environment: [String: String]? = nil,
+        credentialStore: (any VolcengineCredentialStore)? = nil
+    ) -> VolcengineCredentialsActions {
+        let resolveEnvironment: @MainActor @Sendable () -> [String: String] = {
+            environment ?? LLMAppConfig.runtimeEnvironment
+        }
+        return VolcengineCredentialsActions(
+            save: { credentials in
+                try await LLMAppConfig.saveVolcengineCredentials(credentials, credentialStore: credentialStore)
+                return await MainActor.run {
+                    StageModelRouting.availability(environment: resolveEnvironment(), credentialStore: credentialStore)
+                }
+            },
+            clear: {
+                try await LLMAppConfig.clearVolcengineCredentials(credentialStore: credentialStore)
+                return await MainActor.run {
+                    StageModelRouting.availability(environment: resolveEnvironment(), credentialStore: credentialStore)
+                }
+            },
+            refreshAvailability: {
+                await LLMAppConfig.refreshVolcengineCredentialsCache(credentialStore: credentialStore)
+                return await MainActor.run {
+                    StageModelRouting.availability(environment: resolveEnvironment(), credentialStore: credentialStore)
+                }
+            }
+        )
+    }
+
     public func makeWorkspaceViewModel() -> VoxWorkspaceViewModel {
         #if os(iOS)
         let defaultMode: CaptureMode = .todo
@@ -1438,6 +1550,7 @@ public final class ServiceContainer: ObservableObject {
             preferencesStore: preferencesStore,
             defaultCaptureMode: defaultMode,
             modelSettingsAvailability: StageModelRouting.availability(environment: LLMAppConfig.runtimeEnvironment),
+            volcengineCredentialsActions: Self.makeVolcengineCredentialsActions(),
             onCopyTextToClipboard: copyHandler,
             recordingUseCase: recordingUseCase,
             transcriptionUseCase: transcriptionUseCase,
