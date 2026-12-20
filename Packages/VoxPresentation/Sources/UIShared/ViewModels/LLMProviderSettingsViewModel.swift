@@ -15,16 +15,16 @@ public enum LLMProviderSelection: String, CaseIterable, Codable, Sendable {
     }
 }
 
-/// 豆包 / 火山引擎凭据 UI 动作契约，由 App 壳注入设备本地 Keychain 保存/清除与实时可用性刷新。
+/// 豆包 / 火山引擎凭据 UI 动作契约，由 App 壳注入异步设备本地 Keychain 保存/清除与可用性刷新（所有 Keychain I/O 均在非主线程执行）。
 public struct VolcengineCredentialsActions: Sendable {
-    public let save: @MainActor @Sendable (VolcengineCredentials) throws -> ModelSettingsAvailability
-    public let clear: @MainActor @Sendable () throws -> ModelSettingsAvailability
-    public let refreshAvailability: @MainActor @Sendable () -> ModelSettingsAvailability
+    public let save: @Sendable (VolcengineCredentials) async throws -> ModelSettingsAvailability
+    public let clear: @Sendable () async throws -> ModelSettingsAvailability
+    public let refreshAvailability: @Sendable () async -> ModelSettingsAvailability
 
     public init(
-        save: @escaping @MainActor @Sendable (VolcengineCredentials) throws -> ModelSettingsAvailability,
-        clear: @escaping @MainActor @Sendable () throws -> ModelSettingsAvailability,
-        refreshAvailability: @escaping @MainActor @Sendable () -> ModelSettingsAvailability
+        save: @escaping @Sendable (VolcengineCredentials) async throws -> ModelSettingsAvailability,
+        clear: @escaping @Sendable () async throws -> ModelSettingsAvailability,
+        refreshAvailability: @escaping @Sendable () async -> ModelSettingsAvailability
     ) {
         self.save = save
         self.clear = clear
@@ -37,17 +37,26 @@ public struct VolcengineCredentialsActions: Sendable {
     ) -> VolcengineCredentialsActions {
         VolcengineCredentialsActions(
             save: { credentials in
-                try store.save(credentials)
-                NotificationCenter.default.post(name: PreferencesNotification.volcengineCredentialsDidChange, object: nil)
-                return baseAvailability(store.load())
+                try await store.saveAsync(credentials)
+                let loaded = await store.loadAsync()
+                return await MainActor.run {
+                    NotificationCenter.default.post(name: PreferencesNotification.volcengineCredentialsDidChange, object: nil)
+                    return baseAvailability(loaded)
+                }
             },
             clear: {
-                try store.clear()
-                NotificationCenter.default.post(name: PreferencesNotification.volcengineCredentialsDidChange, object: nil)
-                return baseAvailability(store.load())
+                try await store.clearAsync()
+                let loaded = await store.loadAsync()
+                return await MainActor.run {
+                    NotificationCenter.default.post(name: PreferencesNotification.volcengineCredentialsDidChange, object: nil)
+                    return baseAvailability(loaded)
+                }
             },
             refreshAvailability: {
-                baseAvailability(store.load())
+                let loaded = await store.loadAsync()
+                return await MainActor.run {
+                    baseAvailability(loaded)
+                }
             }
         )
     }
@@ -94,8 +103,8 @@ public final class LLMProviderSettingsViewModel: ObservableObject {
     }
 
     public func load() async {
-        if let refreshed = volcengineActions?.refreshAvailability() {
-            availability = refreshed
+        if let volcengineActions {
+            availability = await volcengineActions.refreshAvailability()
         }
         let stored: String = await preferences.getValue(
             for: .llmProvider,
@@ -319,7 +328,7 @@ public final class LLMProviderSettingsViewModel: ObservableObject {
         notifyStages()
     }
 
-    public func saveVolcengineCredentials() {
+    public func saveVolcengineCredentials() async {
         guard let volcengineActions else {
             volcengineStatusIsError = true
             volcengineStatusMessage = "当前视图未接入 Keychain 存储。"
@@ -332,7 +341,7 @@ public final class LLMProviderSettingsViewModel: ObservableObject {
             endpoint: volcengineEndpointDraft
         )
         do {
-            availability = try volcengineActions.save(credentials)
+            availability = try await volcengineActions.save(credentials)
             // 保存成功后立即清空内存中的 Access Token 草稿，避免明文长期滞留或回显。
             volcengineAccessTokenDraft = ""
             volcengineAppIDDraft = ""
@@ -352,14 +361,14 @@ public final class LLMProviderSettingsViewModel: ObservableObject {
         }
     }
 
-    public func clearVolcengineCredentials() {
+    public func clearVolcengineCredentials() async {
         guard let volcengineActions else {
             volcengineStatusIsError = true
             volcengineStatusMessage = "当前视图未接入 Keychain 存储。"
             return
         }
         do {
-            availability = try volcengineActions.clear()
+            availability = try await volcengineActions.clear()
             volcengineAppIDDraft = ""
             volcengineAccessTokenDraft = ""
             volcengineResourceIDDraft = availability.volcengineResourceID

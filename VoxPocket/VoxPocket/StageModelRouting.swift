@@ -300,6 +300,7 @@ internal final class StageSpeechSessionFactory: SpeechSessionFactory, @unchecked
 
     func makeSource() async throws -> any SpeechSessionSource {
         let settings = await StageModelSettings.load(from: preferences)
+        await LLMAppConfig.refreshVolcengineCredentialsCache(credentialStore: credentialStore)
         return try await MainActor.run {
             try Task.checkCancellation()
             let latestVolcengine = LLMAppConfig.volcengineRealtimeTranscriptionConfig(

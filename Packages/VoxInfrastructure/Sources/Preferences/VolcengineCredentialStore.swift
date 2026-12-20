@@ -56,7 +56,7 @@ public struct VolcengineCredentials: Equatable, Sendable, CustomStringConvertibl
         endpoint.isEmpty ? Self.defaultEndpoint : endpoint
     }
 
-    /// 供设置页非敏感展示的掩码（如 `12•••89` 或 `••••`），绝不返回完整明文。
+    /// 供设置页非敏感展示的掩码（如 `12••••90` 或 `••••`），绝不返回完整明文。
     public var maskedAppID: String {
         Self.mask(appID)
     }
@@ -142,10 +142,36 @@ public enum VolcengineCredentialStoreError: String, Error, Sendable, LocalizedEr
 }
 
 /// 豆包 / 火山引擎凭据存储协议（协议解耦，测试使用内存实现，零系统 Keychain 弹窗）。
+///
+/// - `load()` 返回内存快照（绝不在主线程阻塞系统 Keychain I/O）；
+/// - `loadAsync()` / `saveAsync(_:)` / `clearAsync()` 在后台执行器完成持久化读写并刷新内存快照。
 public protocol VolcengineCredentialStore: Sendable {
     func load() -> VolcengineCredentials?
     func save(_ credentials: VolcengineCredentials) throws
     func clear() throws
+    func loadAsync() async -> VolcengineCredentials?
+    func saveAsync(_ credentials: VolcengineCredentials) async throws
+    func clearAsync() async throws
+}
+
+public extension VolcengineCredentialStore {
+    func loadAsync() async -> VolcengineCredentials? {
+        await Task.detached(priority: .userInitiated) {
+            self.load()
+        }.value
+    }
+
+    func saveAsync(_ credentials: VolcengineCredentials) async throws {
+        try await Task.detached(priority: .userInitiated) {
+            try self.save(credentials)
+        }.value
+    }
+
+    func clearAsync() async throws {
+        try await Task.detached(priority: .userInitiated) {
+            try self.clear()
+        }.value
+    }
 }
 
 /// 内存凭据存储（供单元测试、SwiftUI Preview 与 XCTest/UI_TESTING 零弹窗兜底使用）。
@@ -185,10 +211,77 @@ enum VolcengineCredentialValidation {
     }
 }
 
+/// 可测试的 Security Keychain 底层接口抽象（生产实现直连 `SecItem*`，单测可注入内存替身验证原地更新与失败保留）。
+protocol KeychainItemBackend: Sendable {
+    func copyMatching(service: String, account: String) -> (status: OSStatus, data: Data?)
+    func update(service: String, account: String, data: Data) -> OSStatus
+    func add(service: String, account: String, data: Data) -> OSStatus
+    func delete(service: String, account: String) -> OSStatus
+}
+
+struct SystemKeychainItemBackend: KeychainItemBackend {
+    func copyMatching(service: String, account: String) -> (status: OSStatus, data: Data?) {
+        var query = baseQuery(service: service, account: account)
+        query[kSecReturnData as String] = kCFBooleanTrue as Any
+        query[kSecMatchLimit as String] = kSecMatchLimitOne
+        var result: AnyObject?
+        let status = SecItemCopyMatching(query as CFDictionary, &result)
+        return (status, result as? Data)
+    }
+
+    func update(service: String, account: String, data: Data) -> OSStatus {
+        let query = baseQuery(service: service, account: account)
+        let attributesToUpdate: [String: Any] = [
+            kSecValueData as String: data,
+            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        ]
+        return SecItemUpdate(query as CFDictionary, attributesToUpdate as CFDictionary)
+    }
+
+    func add(service: String, account: String, data: Data) -> OSStatus {
+        var query = baseQuery(service: service, account: account)
+        query[kSecValueData as String] = data
+        query[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        return SecItemAdd(query as CFDictionary, nil)
+    }
+
+    func delete(service: String, account: String) -> OSStatus {
+        SecItemDelete(baseQuery(service: service, account: account) as CFDictionary)
+    }
+
+    private func baseQuery(service: String, account: String) -> [String: Any] {
+        [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account,
+            kSecAttrSynchronizable as String: kCFBooleanFalse as Any
+        ]
+    }
+}
+
+/// 后台串行执行器，保证所有真实 Keychain 系统调用在非主线程顺序完成。
+private actor KeychainOperationSerializer {
+    func perform<T: Sendable>(_ work: @escaping @Sendable () throws -> T) async throws -> T {
+        try await Task.detached(priority: .userInitiated) {
+            try work()
+        }.value
+    }
+
+    func performNonThrowing<T: Sendable>(_ work: @escaping @Sendable () -> T) async -> T {
+        await Task.detached(priority: .userInitiated) {
+            work()
+        }.value
+    }
+}
+
 /// 设备本地 Apple Keychain 存储（宪法 V：`kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`，
 /// 绝不开启 `kSecAttrSynchronizable`，绝不写入 `UserDefaults`/App Group/日志）。
 ///
-/// 在 XCTest / UI_TESTING 环境下自动隔离为内存存储，避免弹出系统 Keychain 授权窗。
+/// - 遵循宪法 III 主线程无阻塞红线：`load()` 在主线程上只读 `Mutex` 缓存快照，不触发同步 `SecItem*` 调用；
+///   所有真实 Keychain 读写通过 `loadAsync()` / `saveAsync(_:)` / `clearAsync()` 在后台串行执行；
+/// - 更新凭据优先使用 `SecItemUpdate` 原地原子更新，仅在不存在时 `SecItemAdd`，绝不先删后增，
+///   更新失败时原有凭据完整保留；
+/// - 在 XCTest / UI_TESTING 环境下自动隔离为内存存储，避免弹出系统 Keychain 授权窗。
 public final class KeychainVolcengineCredentialStore: VolcengineCredentialStore, Sendable {
     public static let defaultService = "com.leepepe.voxpocket.volcengine"
     private static let accountKey = "seed-asr-credentials"
@@ -200,8 +293,16 @@ public final class KeychainVolcengineCredentialStore: VolcengineCredentialStore,
         let endpoint: String
     }
 
+    private struct CacheState: Sendable {
+        var isLoaded: Bool = false
+        var credentials: VolcengineCredentials? = nil
+    }
+
     private let service: String
     private let fallbackStore: InMemoryVolcengineCredentialStore?
+    private let backend: any KeychainItemBackend
+    private let cache = Mutex(CacheState())
+    private let serializer = KeychainOperationSerializer()
 
     public static var isRunningUnderTests: Bool {
         if NSClassFromString("XCTestCase") != nil {
@@ -239,6 +340,7 @@ public final class KeychainVolcengineCredentialStore: VolcengineCredentialStore,
         useInMemoryForTests: Bool = true
     ) {
         self.service = service
+        self.backend = SystemKeychainItemBackend()
         if useInMemoryForTests && Self.isRunningUnderTests {
             self.fallbackStore = InMemoryVolcengineCredentialStore()
         } else {
@@ -246,28 +348,37 @@ public final class KeychainVolcengineCredentialStore: VolcengineCredentialStore,
         }
     }
 
+    init(
+        service: String = KeychainVolcengineCredentialStore.defaultService,
+        backend: any KeychainItemBackend
+    ) {
+        self.service = service
+        self.backend = backend
+        self.fallbackStore = nil
+    }
+
+    /// 返回当前已缓存的凭据快照（主线程零阻塞）；非主线程首次调用时按需读取 Keychain 并写入缓存。
     public func load() -> VolcengineCredentials? {
         if let fallbackStore {
             return fallbackStore.load()
         }
-        var query = baseQuery()
-        query[kSecReturnData as String] = kCFBooleanTrue as Any
-        query[kSecMatchLimit as String] = kSecMatchLimitOne
-        var result: AnyObject?
-        let status = SecItemCopyMatching(query as CFDictionary, &result)
-        guard status == errSecSuccess, let data = result as? Data else {
+        let snapshot = cache.withLock { $0 }
+        if snapshot.isLoaded {
+            return snapshot.credentials
+        }
+        if Thread.isMainThread {
             return nil
         }
-        guard let payload = try? JSONDecoder().decode(StoredPayload.self, from: data) else {
-            return nil
+        return readFromBackendAndCache()
+    }
+
+    public func loadAsync() async -> VolcengineCredentials? {
+        if let fallbackStore {
+            return fallbackStore.load()
         }
-        let credentials = VolcengineCredentials(
-            appID: payload.appID,
-            accessToken: payload.accessToken,
-            resourceID: payload.resourceID,
-            endpoint: payload.endpoint
-        )
-        return credentials.isComplete ? credentials : nil
+        return await serializer.performNonThrowing { [self] in
+            self.readFromBackendAndCache()
+        }
     }
 
     public func save(_ credentials: VolcengineCredentials) throws {
@@ -276,6 +387,62 @@ public final class KeychainVolcengineCredentialStore: VolcengineCredentialStore,
             try fallbackStore.save(credentials)
             return
         }
+        try writeToBackendAndCache(credentials)
+    }
+
+    public func saveAsync(_ credentials: VolcengineCredentials) async throws {
+        try VolcengineCredentialValidation.validate(credentials)
+        if let fallbackStore {
+            try fallbackStore.save(credentials)
+            return
+        }
+        try await serializer.perform { [self] in
+            try self.writeToBackendAndCache(credentials)
+        }
+    }
+
+    public func clear() throws {
+        if let fallbackStore {
+            try fallbackStore.clear()
+            return
+        }
+        try deleteFromBackendAndCache()
+    }
+
+    public func clearAsync() async throws {
+        if let fallbackStore {
+            try fallbackStore.clear()
+            return
+        }
+        try await serializer.perform { [self] in
+            try self.deleteFromBackendAndCache()
+        }
+    }
+
+    private func readFromBackendAndCache() -> VolcengineCredentials? {
+        let result = backend.copyMatching(service: service, account: Self.accountKey)
+        let decoded: VolcengineCredentials?
+        if result.status == errSecSuccess,
+           let data = result.data,
+           let payload = try? JSONDecoder().decode(StoredPayload.self, from: data) {
+            let credentials = VolcengineCredentials(
+                appID: payload.appID,
+                accessToken: payload.accessToken,
+                resourceID: payload.resourceID,
+                endpoint: payload.endpoint
+            )
+            decoded = credentials.isComplete ? credentials : nil
+        } else {
+            decoded = nil
+        }
+        cache.withLock {
+            $0.isLoaded = true
+            $0.credentials = decoded
+        }
+        return decoded
+    }
+
+    private func writeToBackendAndCache(_ credentials: VolcengineCredentials) throws {
         let payload = StoredPayload(
             appID: credentials.appID,
             accessToken: credentials.accessToken,
@@ -285,38 +452,39 @@ public final class KeychainVolcengineCredentialStore: VolcengineCredentialStore,
         guard let encoded = try? JSONEncoder().encode(payload) else {
             throw VolcengineCredentialStoreError.storageFailure
         }
-        // 先删除旧项再写入，确保 kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly 与非同步属性严格一致。
-        let deleteStatus = SecItemDelete(baseQuery() as CFDictionary)
-        guard deleteStatus == errSecSuccess || deleteStatus == errSecItemNotFound else {
+        // 优先原地更新已有条目，绝不先删后增；若更新失败，既有凭据完整保留。
+        let updateStatus = backend.update(service: service, account: Self.accountKey, data: encoded)
+        switch updateStatus {
+        case errSecSuccess:
+            break
+        case errSecItemNotFound:
+            let addStatus = backend.add(service: service, account: Self.accountKey, data: encoded)
+            if addStatus == errSecDuplicateItem {
+                // 并发写入竞争时再尝试一次原地更新，依然绝不删除既有项。
+                let retryUpdateStatus = backend.update(service: service, account: Self.accountKey, data: encoded)
+                guard retryUpdateStatus == errSecSuccess else {
+                    throw VolcengineCredentialStoreError.storageFailure
+                }
+            } else if addStatus != errSecSuccess {
+                throw VolcengineCredentialStoreError.storageFailure
+            }
+        default:
             throw VolcengineCredentialStoreError.storageFailure
         }
-        var addQuery = baseQuery()
-        addQuery[kSecValueData as String] = encoded
-        addQuery[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-        addQuery[kSecAttrSynchronizable as String] = kCFBooleanFalse as Any
-        let addStatus = SecItemAdd(addQuery as CFDictionary, nil)
-        guard addStatus == errSecSuccess else {
-            throw VolcengineCredentialStoreError.storageFailure
+        cache.withLock {
+            $0.isLoaded = true
+            $0.credentials = credentials
         }
     }
 
-    public func clear() throws {
-        if let fallbackStore {
-            try fallbackStore.clear()
-            return
-        }
-        let status = SecItemDelete(baseQuery() as CFDictionary)
+    private func deleteFromBackendAndCache() throws {
+        let status = backend.delete(service: service, account: Self.accountKey)
         guard status == errSecSuccess || status == errSecItemNotFound else {
             throw VolcengineCredentialStoreError.storageFailure
         }
-    }
-
-    private func baseQuery() -> [String: Any] {
-        [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: Self.accountKey,
-            kSecAttrSynchronizable as String: kCFBooleanFalse as Any
-        ]
+        cache.withLock {
+            $0.isLoaded = true
+            $0.credentials = nil
+        }
     }
 }

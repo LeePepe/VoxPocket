@@ -25,6 +25,7 @@ enum LLMAppConfig {
     /// SwiftUI 及各入口创建服务之前等待同一次后台加载；不修改进程全局环境。
     static func loadRuntimeConfiguration() async throws {
         let configuration = try await configurationTask.value
+        _ = await volcengineCredentialStore.loadAsync()
         processEnvironment = ProcessInfo.processInfo.environment
         privateFileEnvironment = configuration.privateFileEnvironmentValues
         runtimeEnvironment = configuration.environmentValues
@@ -119,25 +120,33 @@ enum LLMAppConfig {
         )
     }
 
-    /// 将用户录入的豆包凭据保存至设备本地 Keychain 并广播通知，下次录音立即生效。
+    /// 将用户录入的豆包凭据在后台异步保存至设备本地 Keychain 并广播通知，下次录音立即生效。
     static func saveVolcengineCredentials(
         _ credentials: VolcengineCredentials,
         credentialStore: (any VolcengineCredentialStore)? = nil,
         notificationCenter: NotificationCenter = .default
-    ) throws {
+    ) async throws {
         let store = credentialStore ?? volcengineCredentialStore
-        try store.save(credentials)
+        try await store.saveAsync(credentials)
         notificationCenter.post(name: PreferencesNotification.volcengineCredentialsDidChange, object: nil)
     }
 
-    /// 清除设备本地 Keychain 中的豆包凭据并广播通知。
+    /// 在后台异步清除设备本地 Keychain 中的豆包凭据并广播通知。
     static func clearVolcengineCredentials(
         credentialStore: (any VolcengineCredentialStore)? = nil,
         notificationCenter: NotificationCenter = .default
-    ) throws {
+    ) async throws {
         let store = credentialStore ?? volcengineCredentialStore
-        try store.clear()
+        try await store.clearAsync()
         notificationCenter.post(name: PreferencesNotification.volcengineCredentialsDidChange, object: nil)
+    }
+
+    /// 在后台刷新设备本地 Keychain 缓存快照（避免在主线程触发 `SecItemCopyMatching`）。
+    static func refreshVolcengineCredentialsCache(
+        credentialStore: (any VolcengineCredentialStore)? = nil
+    ) async {
+        let store = credentialStore ?? volcengineCredentialStore
+        _ = await store.loadAsync()
     }
 
     private static func credentials(from source: [String: String]) -> VolcengineCredentials? {

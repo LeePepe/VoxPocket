@@ -92,14 +92,14 @@ public struct VolcengineCredentialsSettingsSection: View {
 
             HStack(spacing: 10) {
                 Button("保存至 Keychain") {
-                    viewModel.saveVolcengineCredentials()
+                    Task { await viewModel.saveVolcengineCredentials() }
                 }
                 .buttonStyle(.borderedProminent)
                 .disabled(!viewModel.canEditVolcengineKeychain)
                 .accessibilityIdentifier("\(identifierPrefix).volcengineSave")
 
                 Button("清除凭据", role: .destructive) {
-                    viewModel.clearVolcengineCredentials()
+                    Task { await viewModel.clearVolcengineCredentials() }
                 }
                 .buttonStyle(.bordered)
                 .disabled(!viewModel.canEditVolcengineKeychain)

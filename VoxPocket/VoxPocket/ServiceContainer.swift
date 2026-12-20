@@ -1513,15 +1513,22 @@ public final class ServiceContainer: ObservableObject {
         }
         return VolcengineCredentialsActions(
             save: { credentials in
-                try LLMAppConfig.saveVolcengineCredentials(credentials, credentialStore: credentialStore)
-                return StageModelRouting.availability(environment: resolveEnvironment(), credentialStore: credentialStore)
+                try await LLMAppConfig.saveVolcengineCredentials(credentials, credentialStore: credentialStore)
+                return await MainActor.run {
+                    StageModelRouting.availability(environment: resolveEnvironment(), credentialStore: credentialStore)
+                }
             },
             clear: {
-                try LLMAppConfig.clearVolcengineCredentials(credentialStore: credentialStore)
-                return StageModelRouting.availability(environment: resolveEnvironment(), credentialStore: credentialStore)
+                try await LLMAppConfig.clearVolcengineCredentials(credentialStore: credentialStore)
+                return await MainActor.run {
+                    StageModelRouting.availability(environment: resolveEnvironment(), credentialStore: credentialStore)
+                }
             },
             refreshAvailability: {
-                StageModelRouting.availability(environment: resolveEnvironment(), credentialStore: credentialStore)
+                await LLMAppConfig.refreshVolcengineCredentialsCache(credentialStore: credentialStore)
+                return await MainActor.run {
+                    StageModelRouting.availability(environment: resolveEnvironment(), credentialStore: credentialStore)
+                }
             }
         )
     }

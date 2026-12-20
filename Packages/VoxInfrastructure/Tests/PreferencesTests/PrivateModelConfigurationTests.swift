@@ -1,4 +1,6 @@
 import Foundation
+import Security
+import Synchronization
 import XCTest
 @testable import Preferences
 
@@ -254,6 +256,66 @@ final class PrivateModelConfigurationTests: XCTestCase {
         }
     }
 
+    func testKeychainSaveUsesInPlaceUpdatePreservingCredentialsOnFailureAndOffMainThread() async throws {
+        let backend = FakeKeychainItemBackend()
+        let store = KeychainVolcengineCredentialStore(
+            service: "com.leepepe.voxpocket.fake-backend",
+            backend: backend
+        )
+
+        // 首次保存：update 返回 errSecItemNotFound -> 走 add，不调用 delete
+        let first = VolcengineCredentials(appID: "1111222233", accessToken: "first-secret-token")
+        try await store.saveAsync(first)
+        XCTAssertEqual(backend.deleteCount, 0)
+        XCTAssertEqual(backend.addCount, 1)
+        XCTAssertTrue(backend.allCallsOffMainThread)
+        let loadedFirst = await store.loadAsync()
+        XCTAssertEqual(loadedFirst, first)
+
+        // 更新失败时：不调用 delete，且原有凭据完整保留在 Keychain 与内存快照中
+        backend.setFailNextUpdate(true)
+        let second = VolcengineCredentials(appID: "9999888877", accessToken: "second-secret-token")
+        do {
+            try await store.saveAsync(second)
+            XCTFail("Expected storageFailure when update fails")
+        } catch let error as VolcengineCredentialStoreError {
+            XCTAssertEqual(error, .storageFailure)
+        }
+        XCTAssertEqual(backend.deleteCount, 0)
+        XCTAssertEqual(store.load(), first)
+        let afterFailedUpdate = await store.loadAsync()
+        XCTAssertEqual(afterFailedUpdate, first)
+
+        // 更新恢复后：原地 update 成功，依然不调用 delete
+        backend.setFailNextUpdate(false)
+        try await store.saveAsync(second)
+        XCTAssertEqual(backend.deleteCount, 0)
+        XCTAssertEqual(backend.addCount, 1)
+        XCTAssertEqual(store.load(), second)
+        let afterSuccessUpdate = await store.loadAsync()
+        XCTAssertEqual(afterSuccessUpdate, second)
+        XCTAssertTrue(backend.allCallsOffMainThread)
+
+        // 显式 clear 才调用 delete
+        try await store.clearAsync()
+        XCTAssertEqual(backend.deleteCount, 1)
+        XCTAssertNil(store.load())
+        let afterClear = await store.loadAsync()
+        XCTAssertNil(afterClear)
+        XCTAssertTrue(backend.allCallsOffMainThread)
+    }
+
+    @MainActor
+    func testKeychainLoadOnMainThreadNeverInvokesBlockingBackend() {
+        let backend = FakeKeychainItemBackend()
+        let store = KeychainVolcengineCredentialStore(
+            service: "com.leepepe.voxpocket.fake-main-thread",
+            backend: backend
+        )
+        XCTAssertNil(store.load())
+        XCTAssertEqual(backend.copyMatchingCount, 0)
+    }
+
     private func expectFailure(_ url: URL, _ expected: PrivateModelConfigurationError) async {
         do {
             _ = try await DefaultPrivateModelConfigurationLoader(fileURL: url).load(environment: [:])
@@ -275,5 +337,72 @@ final class PrivateModelConfigurationTests: XCTestCase {
         try data.write(to: url)
         try FileManager.default.setAttributes([.posixPermissions: mode], ofItemAtPath: url.path)
         return url
+    }
+}
+
+private final class FakeKeychainItemBackend: KeychainItemBackend, Sendable {
+    private struct State: Sendable {
+        var stored: Data?
+        var failNextUpdate: Bool = false
+        var copyMatchingCount: Int = 0
+        var addCount: Int = 0
+        var updateCount: Int = 0
+        var deleteCount: Int = 0
+        var allCallsOffMainThread: Bool = true
+    }
+
+    private let state = Mutex(State())
+
+    var copyMatchingCount: Int { state.withLock { $0.copyMatchingCount } }
+    var addCount: Int { state.withLock { $0.addCount } }
+    var deleteCount: Int { state.withLock { $0.deleteCount } }
+    var allCallsOffMainThread: Bool { state.withLock { $0.allCallsOffMainThread } }
+
+    func setFailNextUpdate(_ value: Bool) {
+        state.withLock { $0.failNextUpdate = value }
+    }
+
+    func copyMatching(service: String, account: String) -> (status: OSStatus, data: Data?) {
+        let onMain = Thread.isMainThread
+        return state.withLock { state in
+            state.copyMatchingCount += 1
+            if onMain { state.allCallsOffMainThread = false }
+            guard let data = state.stored else { return (errSecItemNotFound, nil) }
+            return (errSecSuccess, data)
+        }
+    }
+
+    func update(service: String, account: String, data: Data) -> OSStatus {
+        let onMain = Thread.isMainThread
+        return state.withLock { state in
+            state.updateCount += 1
+            if onMain { state.allCallsOffMainThread = false }
+            guard state.stored != nil else { return errSecItemNotFound }
+            if state.failNextUpdate { return errSecInteractionNotAllowed }
+            state.stored = data
+            return errSecSuccess
+        }
+    }
+
+    func add(service: String, account: String, data: Data) -> OSStatus {
+        let onMain = Thread.isMainThread
+        return state.withLock { state in
+            state.addCount += 1
+            if onMain { state.allCallsOffMainThread = false }
+            if state.stored != nil { return errSecDuplicateItem }
+            state.stored = data
+            return errSecSuccess
+        }
+    }
+
+    func delete(service: String, account: String) -> OSStatus {
+        let onMain = Thread.isMainThread
+        return state.withLock { state in
+            state.deleteCount += 1
+            if onMain { state.allCallsOffMainThread = false }
+            guard state.stored != nil else { return errSecItemNotFound }
+            state.stored = nil
+            return errSecSuccess
+        }
     }
 }

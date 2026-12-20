@@ -385,9 +385,10 @@ final class LLMProviderSettingsViewModelTests: XCTestCase {
                     volcengineEndpoint: stored?.endpoint ?? ""
                 )
             }
+            let initialAvailability = await actions.refreshAvailability()
             let model = LLMProviderSettingsViewModel(
                 preferences: store,
-                availability: actions.refreshAvailability(),
+                availability: initialAvailability,
                 volcengineActions: actions
             )
             await model.load()
@@ -400,7 +401,7 @@ final class LLMProviderSettingsViewModelTests: XCTestCase {
             // 非法空凭据拒绝保存，状态保持未配置
             model.volcengineAppIDDraft = "   "
             model.volcengineAccessTokenDraft = ""
-            model.saveVolcengineCredentials()
+            await model.saveVolcengineCredentials()
             XCTAssertTrue(model.volcengineStatusIsError)
             XCTAssertFalse(model.realtimeReady)
 
@@ -408,7 +409,7 @@ final class LLMProviderSettingsViewModelTests: XCTestCase {
             model.volcengineAppIDDraft = "1234567890"
             model.volcengineAccessTokenDraft = "fixture-secret-token-xyz"
             model.volcengineResourceIDDraft = "volc.bigasr.sauc.duration"
-            model.saveVolcengineCredentials()
+            await model.saveVolcengineCredentials()
             XCTAssertFalse(model.volcengineStatusIsError)
             XCTAssertTrue(model.volcengineAppIDDraft.isEmpty)
             XCTAssertTrue(model.volcengineAccessTokenDraft.isEmpty)
@@ -421,7 +422,7 @@ final class LLMProviderSettingsViewModelTests: XCTestCase {
             XCTAssertFalse(model.volcengineConfigurationStatusText.contains("fixture-secret-token-xyz"))
 
             // 清除凭据后立即刷新回未配置并触发告警
-            model.clearVolcengineCredentials()
+            await model.clearVolcengineCredentials()
             XCTAssertFalse(model.availability.volcengineConfigured)
             XCTAssertFalse(model.realtimeReady)
             XCTAssertTrue(model.hasSpeechWarning)
