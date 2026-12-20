@@ -155,7 +155,7 @@ enum StageModelRouting {
         environment: [String: String],
         availability: ModelSettingsAvailability,
         sdk: SDKHostConfiguration,
-        azureFoundryConfigProvider: @escaping @Sendable ([String: String]) -> LLMProviderConfig?,
+        azureFoundryConfigProvider: @escaping @MainActor @Sendable ([String: String]) -> LLMProviderConfig?,
         appleIntelligenceAvailable: @escaping AppleIntelligenceAvailabilityCheck = defaultAppleIntelligenceAvailable
     ) -> MergerFactory {
         { settings in
