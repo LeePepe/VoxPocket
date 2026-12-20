@@ -23,6 +23,7 @@ let package = Package(name: "GoldenRoutingRegression", platforms: [.macOS(.v26)]
     targets: [
         .target(name: "VoxPocket", dependencies: [
             .product(name: "VoxSpeech", package: "VoxKit"),
+            .product(name: "VoxSpeechWhisperKit", package: "VoxKit"),
             .product(name: "VoxKitBridge", package: "VoxInfrastructure"),
             .product(name: "VoxCore", package: "VoxKit"),
             .product(name: "VoxLLM", package: "VoxKit"),
@@ -32,6 +33,7 @@ let package = Package(name: "GoldenRoutingRegression", platforms: [.macOS(.v26)]
             .product(name: "Preferences", package: "VoxInfrastructure")]),
         .testTarget(name: "VoxPocketTests", dependencies: ["VoxPocket",
             .product(name: "VoxSpeech", package: "VoxKit"),
+            .product(name: "VoxSpeechWhisperKit", package: "VoxKit"),
             .product(name: "VoxKitBridge", package: "VoxInfrastructure"),
             .product(name: "VoxCore", package: "VoxKit"),
             .product(name: "VoxLLM", package: "VoxKit"),

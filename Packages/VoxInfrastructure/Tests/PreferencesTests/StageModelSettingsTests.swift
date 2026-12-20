@@ -9,19 +9,38 @@ final class StageModelSettingsTests: XCTestCase {
         let store = UserDefaultsPreferencesStore(defaults: defaults)
         let initial = await StageModelSettings.load(from: store)
         XCTAssertEqual(initial.speech, .realtime)
+        XCTAssertEqual(initial.localASR, .appleSpeech)
+        XCTAssertEqual(initial.convergence, .cloudOnly)
+        XCTAssertEqual(initial.realtimeStreamModel, .maiTranscribe2)
+        XCTAssertTrue(initial.refinementEnabled)
         XCTAssertEqual(initial.intent, .appleIntelligence)
         XCTAssertEqual(initial.tone, .appleIntelligence)
         XCTAssertTrue(initial.skipAnalysis)
         await store.setValue("appleIntelligence", for: .llmProvider)
         await store.setValue(false, for: .llmSkipContentAnalysis)
+        await store.setValue(false, for: .refinementEnabled)
         await store.setValue("batch", for: .speechModel)
+        await store.setValue("whisperKit", for: .localASRModel)
+        await store.setValue("llmMerge", for: .convergenceStrategy)
         await store.setValue("azureFoundry", for: .intentModel)
         let restored = await StageModelSettings.load(from: store)
         XCTAssertEqual(restored.refinement, .appleIntelligence)
+        XCTAssertFalse(restored.refinementEnabled)
         XCTAssertTrue(restored.skipAnalysis)
         XCTAssertEqual(restored.speech, .batch)
+        XCTAssertEqual(restored.localASR, .whisperKit)
+        XCTAssertEqual(restored.convergence, .llmMerge)
         XCTAssertEqual(restored.intent, .azureFoundry)
         XCTAssertEqual(restored.tone, .appleIntelligence)
+    }
+
+    func testDefaultStreamModelPrefersMAIAndFallsBackToGPTWhenOnlyGPTConfigured() {
+        let empty = StageModelSettings()
+        XCTAssertEqual(empty.effectiveRealtimeStreamModel(gptDefault: "", maiDefault: ""), .maiTranscribe2)
+        XCTAssertEqual(empty.effectiveRealtimeStreamModel(gptDefault: "fixture-gpt", maiDefault: "fixture-mai"), .maiTranscribe2)
+        XCTAssertEqual(empty.effectiveRealtimeStreamModel(gptDefault: "fixture-gpt", maiDefault: ""), .gptRealtime)
+        let explicitGPT = StageModelSettings(realtimeStreamModel: .gptRealtime)
+        XCTAssertEqual(explicitGPT.effectiveRealtimeStreamModel(gptDefault: "fixture-gpt", maiDefault: "fixture-mai"), .gptRealtime)
     }
 
     func testRealtimeDeploymentResolutionFollowsSelectedModelAndLegacyFallback() {

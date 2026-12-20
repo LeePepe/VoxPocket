@@ -23,6 +23,7 @@ let package = Package(name: "RealtimeConfigRegression", platforms: [.macOS(.v26)
     targets: [
         .target(name: "VoxPocket", dependencies: [
             .product(name: "VoxSpeech", package: "VoxKit"),
+            .product(name: "VoxSpeechWhisperKit", package: "VoxKit"),
             .product(name: "VoxKitBridge", package: "VoxInfrastructure"),
             .product(name: "VoxCore", package: "VoxKit"),
             .product(name: "VoxLLM", package: "VoxKit"),
@@ -33,6 +34,7 @@ let package = Package(name: "RealtimeConfigRegression", platforms: [.macOS(.v26)
         .testTarget(name: "VoxPocketTests", dependencies: ["VoxPocket",
             .product(name: "VoxCore", package: "VoxKit"),
             .product(name: "VoxSpeech", package: "VoxKit"),
+            .product(name: "VoxSpeechWhisperKit", package: "VoxKit"),
             .product(name: "VoxRefine", package: "VoxKit"),
             .product(name: "VoxLLM", package: "VoxKit"),
             .product(name: "VoxKitBridge", package: "VoxInfrastructure"),

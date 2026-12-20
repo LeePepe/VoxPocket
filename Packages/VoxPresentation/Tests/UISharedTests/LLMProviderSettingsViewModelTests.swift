@@ -114,8 +114,21 @@ final class LLMProviderSettingsViewModelTests: XCTestCase {
             let model = LLMProviderSettingsViewModel(preferences: store)
             await model.load()
             XCTAssertEqual(model.speechModel, .realtime)
+            XCTAssertEqual(model.localASR, .appleSpeech)
+            XCTAssertEqual(model.convergenceStrategy, .cloudOnly)
+            XCTAssertEqual(model.realtimeStreamModel, .maiTranscribe2)
+            XCTAssertTrue(model.refinementEnabled)
             XCTAssertTrue(model.hasSpeechWarning)
             XCTAssertTrue(model.speechStatus.contains("回退"))
+            await model.updateLocalASR(.whisperKit)
+            await model.updateConvergenceStrategy(.localOnly)
+            XCTAssertFalse(model.hasSpeechWarning)
+            XCTAssertTrue(model.speechStatus.contains("不发起云端语音请求"))
+            XCTAssertTrue(model.speechStatus.contains("独立控制"))
+            XCTAssertTrue(model.hasTextWarning)
+            await model.updateRefinementEnabled(false)
+            XCTAssertFalse(model.hasTextWarning)
+            await model.updateConvergenceStrategy(.llmMerge)
             await model.updateSpeechModel(.batch)
             await model.updateIntentModel(.azureFoundry)
             await model.updateToneModel(.appleIntelligence)
@@ -124,11 +137,30 @@ final class LLMProviderSettingsViewModelTests: XCTestCase {
             XCTAssertTrue(model.skipContentAnalysis)
             let restored = LLMProviderSettingsViewModel(preferences: store)
             await restored.load()
+            XCTAssertEqual(restored.localASR, .whisperKit)
+            XCTAssertEqual(restored.convergenceStrategy, .llmMerge)
+            XCTAssertFalse(restored.refinementEnabled)
             XCTAssertEqual(restored.speechModel, .batch)
             XCTAssertEqual(restored.intentModel, .azureFoundry)
             XCTAssertEqual(restored.toneModel, .appleIntelligence)
             XCTAssertEqual(restored.selectedProvider, .appleIntelligence)
             XCTAssertTrue(restored.skipContentAnalysis)
+        }
+    }
+
+    func testWhisperKitWithConfiguredCloudClarifiesAppleSpeechRuntimeFallback() async throws {
+        try await PreferenceFixture.withFreshSuite { fixture in
+            let defaults = try fixture.defaults()
+            let store = UserDefaultsPreferencesStore(defaults: defaults)
+            let model = LLMProviderSettingsViewModel(preferences: store, availability: .init(
+                batchConfigured: true,
+                realtimeCredentialsConfigured: true,
+                maiRealtimeDeployment: "fixture-mai"
+            ))
+            await model.load()
+            await model.updateLocalASR(.whisperKit)
+            XCTAssertTrue(model.speechStatus.contains("仅在「仅用本地」或云端未配置时生效"))
+            XCTAssertTrue(model.speechStatus.contains("运行时失败兜底仍由 Apple Speech 承担"))
         }
     }
 
@@ -164,18 +196,19 @@ final class LLMProviderSettingsViewModelTests: XCTestCase {
                 gptRealtimeDeployment: "fixture-gpt", maiRealtimeDeployment: "fixture-mai"
             ))
             await model.load()
-            XCTAssertEqual(model.realtimeStreamModel, .gptRealtime)
+            XCTAssertEqual(model.realtimeStreamModel, .maiTranscribe2)
             model.gptRealtimeDeploymentDraft = "fixture-gpt-custom"
             model.maiRealtimeDeploymentDraft = "fixture-mai-custom"
             await model.saveStreamDeployments()
             XCTAssertTrue(model.realtimeReady)
-            XCTAssertTrue(model.speechStatus.contains("GPT 流式"))
-            await model.updateRealtimeStreamModel(.maiTranscribe2)
-            XCTAssertTrue(model.realtimeReady)
             XCTAssertTrue(model.speechStatus.contains("MAI-Transcribe-2"))
+            await model.updateRealtimeStreamModel(.gptRealtime)
+            XCTAssertTrue(model.realtimeReady)
+            XCTAssertTrue(model.speechStatus.contains("GPT 流式"))
             let restored = LLMProviderSettingsViewModel(preferences: store, availability: model.availability)
             await restored.load()
-            XCTAssertEqual(restored.realtimeStreamModel, .maiTranscribe2)
+            XCTAssertEqual(restored.realtimeStreamModel, .gptRealtime)
+            XCTAssertEqual(restored.gptRealtimeDeploymentDraft, "fixture-gpt-custom")
             XCTAssertEqual(restored.maiRealtimeDeploymentDraft, "fixture-mai-custom")
         }
     }

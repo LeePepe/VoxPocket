@@ -83,6 +83,8 @@ public final class ServiceContainer: ObservableObject {
     public let transcriber: any TranscriptionCoordinator
     public let localModelLoadingObservable: (any ModelLoadingObservable)?
     public let refinementRunner: RefineWorkflowRunner
+    public let autoRefinementGate: AutoRefinementGate
+    private var stageSettingsObserver: NSObjectProtocol?
 
     // MARK: - Use Cases
 
@@ -214,6 +216,9 @@ public final class ServiceContainer: ObservableObject {
 
         let azureConfig = Self.makeAzureFoundryConfig(environment: environment)
         let availability = StageModelRouting.availability(environment: environment)
+        let gate = AutoRefinementGate(enabled: LLMAppConfig.initialStageModelSettings.refinementEnabled)
+        autoRefinementGate = gate
+        let mergerFactory = Self.makeMergerFactory(environment: environment, availability: availability, sdk: sdk)
         #if os(macOS)
         let initialPreset = StagePresetMapping.preset(settings: LLMAppConfig.initialStageModelSettings,
             batchConfigured: availability.batchConfigured,
@@ -229,6 +234,7 @@ public final class ServiceContainer: ObservableObject {
             ) != nil,
             azureTextConfigured: availability.textConfigured,
             speech: LLMAppConfig.initialStageModelSettings.speech,
+            convergence: LLMAppConfig.initialStageModelSettings.convergence,
             provider: LLMProviderType(rawValue: LLMAppConfig.initialStageModelSettings.refinement.rawValue) ?? .azureFoundry,
             skipContentAnalysis: true
         )
@@ -252,8 +258,10 @@ public final class ServiceContainer: ObservableObject {
             presetID: LLMAppConfig.defaultPresetID,
             sdk: sdk,
             hintsProvider: dictionaryHintsProvider,
-            onDeviceHintsProvider: dictionaryHintsProvider.onDeviceView()
-        ) { [weak refinementRunner] settings in
+            onDeviceHintsProvider: dictionaryHintsProvider.onDeviceView(),
+            mergerFactory: mergerFactory
+        ) { [weak refinementRunner, gate] settings in
+                gate.update(settings.refinementEnabled)
                 let realtimeReady = LLMAppConfig.realtimeTranscriptionConfig(
                     environment: environment, settings: settings
                 ) != nil
@@ -266,6 +274,7 @@ public final class ServiceContainer: ObservableObject {
                     realtimeConfigured: realtimeReady,
                     azureTextConfigured: availability.textConfigured,
                     speech: settings.speech,
+                    convergence: settings.convergence,
                     provider: LLMProviderType(rawValue: settings.refinement.rawValue) ?? .azureFoundry,
                     skipContentAnalysis: true
                 )
@@ -295,7 +304,8 @@ public final class ServiceContainer: ObservableObject {
             editing: editingUseCase,
             transcription: transcriptionUseCase,
             refinement: refinementUseCase,
-            dictionaryUseCase: dictionaryUseCase
+            dictionaryUseCase: dictionaryUseCase,
+            autoRefinementGate: gate
         )
         let storageDirectory = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?
             .appendingPathComponent("VoxPocket", isDirectory: true)
@@ -347,8 +357,10 @@ public final class ServiceContainer: ObservableObject {
             presetID: LLMAppConfig.defaultPresetID,
             sdk: sdk,
             hintsProvider: dictionaryHintsProvider,
-            onDeviceHintsProvider: dictionaryHintsProvider.onDeviceView()
-        ) { [weak quickRefinementRunner] settings in
+            onDeviceHintsProvider: dictionaryHintsProvider.onDeviceView(),
+            mergerFactory: mergerFactory
+        ) { [weak quickRefinementRunner, gate] settings in
+                gate.update(settings.refinementEnabled)
                 let selected = StagePresetMapping.preset(settings: settings, batchConfigured: availability.batchConfigured,
                     realtimeConfigured: LLMAppConfig.realtimeTranscriptionConfig(environment: environment,
                         settings: settings) != nil, azureTextConfigured: availability.textConfigured)
@@ -365,14 +377,20 @@ public final class ServiceContainer: ObservableObject {
         postPasteObservationUseCase = DefaultPostPasteEditObservationUseCase(
             accessibility: accessibilityService, dictionary: dictionaryUseCase
         )
-        quickStreamingInputCoordinator = DefaultStreamingInputCoordinator(editing: quickEditingUseCase, transcription: quickTranscriptionUseCase, refinement: quickRefinementUseCase, dictionaryUseCase: dictionaryUseCase)
+        quickStreamingInputCoordinator = DefaultStreamingInputCoordinator(
+            editing: quickEditingUseCase,
+            transcription: quickTranscriptionUseCase,
+            refinement: quickRefinementUseCase,
+            dictionaryUseCase: dictionaryUseCase,
+            autoRefinementGate: gate
+        )
         systemAudioMuteGuard = SystemAudioMuteGuard.shared
 #endif
         #if os(iOS)
         if let storageDirectory {
             let primaryRefinement = refinementRunner
             watchCaptureAssembly = WatchCaptureAppAssembly(useCase: captureTodoUseCase, captureRepository: voiceCaptureRepository,
-                storageDirectory: storageDirectory, makeRefinement: {
+                storageDirectory: storageDirectory, autoRefinementGate: gate, makeRefinement: {
                     RefineWorkflowRunner(preset: primaryRefinement.activePreset, configuration: workflowConfiguration,
                         azureTextConfigured: availability.textConfigured)
                 }, refresh: { [weak self] in self?.reloadWorkspaceViewModel() })
@@ -384,9 +402,20 @@ public final class ServiceContainer: ObservableObject {
     private func finishInitialization(environment: [String: String], notificationCenter: NotificationCenter) {
         let productTelemetryInstrumentation = self.productTelemetryInstrumentation!
         let captureTodoUseCase = self.voiceCaptureAndTodoUseCase
+        let gate = self.autoRefinementGate
+        let store = self.preferencesStore
+        stageSettingsObserver = notificationCenter.addObserver(
+            forName: PreferencesNotification.stageModelsDidChange,
+            object: nil,
+            queue: .main
+        ) { _ in
+            Task {
+                let updated = await StageModelSettings.load(from: store)
+                gate.update(updated.refinementEnabled)
+            }
+        }
         #if os(macOS)
         let captureDeviceSource: DeviceSource = .mac
-        _ = notificationCenter
         #else
         let captureDeviceSource: DeviceSource = .iPhone
         let availability = StageModelRouting.availability(environment: environment)
@@ -451,11 +480,37 @@ public final class ServiceContainer: ObservableObject {
         logger.debug("Initialized")
     }
 
+    private static func makeMergerFactory(
+        environment: [String: String],
+        availability: ModelSettingsAvailability,
+        sdk: SDKHostConfiguration
+    ) -> StageModelRouting.MergerFactory {
+        { settings in
+            switch settings.refinement {
+            case .azureFoundry:
+                guard availability.textConfigured,
+                      let config = Self.makeAzureFoundryConfig(environment: environment) else {
+                    return nil
+                }
+                return LLMTranscriptionMerger(
+                    provider: AzureFoundryProvider(config: config, logger: sdk.logger),
+                    logger: sdk.logger
+                )
+            case .appleIntelligence:
+                return LLMTranscriptionMerger(
+                    provider: AppleIntelligenceProvider(logger: sdk.logger),
+                    logger: sdk.logger
+                )
+            }
+        }
+    }
+
     private static func makePrimaryTranscriber(
         environment: [String: String], preferences: any PreferencesStore,
         presetID: String, sdk: SDKHostConfiguration,
         hintsProvider: any RecognitionHintsProviding = StaticRecognitionHintsProvider(),
         onDeviceHintsProvider: (any RecognitionHintsProviding)? = nil,
+        mergerFactory: StageModelRouting.MergerFactory? = nil,
         beforeSession: (@MainActor @Sendable (StageModelSettings) -> Void)? = nil
     ) -> (any TranscriptionCoordinator, (any ModelLoadingObservable)?) {
         let localHints = onDeviceHintsProvider ?? hintsProvider
@@ -467,6 +522,7 @@ public final class ServiceContainer: ObservableObject {
             sdk: sdk,
             hintsProvider: hintsProvider,
             onDeviceHintsProvider: localHints,
+            mergerFactory: mergerFactory,
             beforeSession: beforeSession
         )
         #else
@@ -480,7 +536,8 @@ public final class ServiceContainer: ObservableObject {
                 sdk: sdk,
                 hintsProvider: hintsProvider,
                 onDeviceHintsProvider: localHints,
-                beforeSession: beforeSession
+                beforeSession: beforeSession,
+                mergerFactory: mergerFactory
             )
             wrapped = WorkflowTranscriptionCoordinator(source: core, preset: preset)
         } else {
@@ -491,6 +548,7 @@ public final class ServiceContainer: ObservableObject {
                 sdk: sdk,
                 hintsProvider: hintsProvider,
                 onDeviceHintsProvider: localHints,
+                mergerFactory: mergerFactory,
                 beforeSession: beforeSession
             )
         }
@@ -510,6 +568,7 @@ public final class ServiceContainer: ObservableObject {
         presetID: String = LLMAppConfig.defaultPresetID, sdk: SDKHostConfiguration? = nil,
         hintsProvider: any RecognitionHintsProviding = StaticRecognitionHintsProvider(),
         onDeviceHintsProvider: (any RecognitionHintsProviding)? = nil,
+        mergerFactory: StageModelRouting.MergerFactory? = nil,
         beforeSession: (@MainActor @Sendable (StageModelSettings) -> Void)? = nil
     ) -> WorkflowTranscriptionCoordinator {
         let environment = environment ?? LLMAppConfig.runtimeEnvironment
@@ -536,7 +595,8 @@ public final class ServiceContainer: ObservableObject {
                 sdk: sdk,
                 hintsProvider: hintsProvider,
                 onDeviceHintsProvider: localHints,
-                beforeSession: beforeSession
+                beforeSession: beforeSession,
+                mergerFactory: mergerFactory
             )
             #else
             core = makeIOSHybridSource(
@@ -584,6 +644,7 @@ public final class ServiceContainer: ObservableObject {
         sdk: SDKHostConfiguration? = nil,
         hintsProvider: any RecognitionHintsProviding = StaticRecognitionHintsProvider(),
         onDeviceHintsProvider: (any RecognitionHintsProviding)? = nil,
+        mergerFactory: StageModelRouting.MergerFactory? = nil,
         beforeSession: (@MainActor @Sendable (StageModelSettings) -> Void)? = nil
     ) -> WorkflowTranscriptionCoordinator {
         makeTranscriber(
@@ -593,6 +654,7 @@ public final class ServiceContainer: ObservableObject {
             sdk: sdk,
             hintsProvider: hintsProvider,
             onDeviceHintsProvider: onDeviceHintsProvider,
+            mergerFactory: mergerFactory,
             beforeSession: beforeSession
         )
     }
@@ -678,7 +740,13 @@ public final class ServiceContainer: ObservableObject {
                 azureTextConfigured: availability.textConfigured)
             #else
             return IOSPresetMapping.preset(batchConfigured: availability.batchConfigured,
-                azureTextConfigured: availability.textConfigured)
+                realtimeConfigured: LLMAppConfig.realtimeTranscriptionConfig(
+                    environment: environment, settings: LLMAppConfig.initialStageModelSettings) != nil,
+                azureTextConfigured: availability.textConfigured,
+                speech: LLMAppConfig.initialStageModelSettings.speech,
+                convergence: LLMAppConfig.initialStageModelSettings.convergence,
+                provider: LLMProviderType(rawValue: LLMAppConfig.initialStageModelSettings.refinement.rawValue) ?? .azureFoundry,
+                skipContentAnalysis: true)
             #endif
         }
     }
@@ -912,7 +980,8 @@ public final class ServiceContainer: ObservableObject {
             clipboard: clipboard,
             session: sessionUseCase,
             inbox: inbox,
-            streamingCoordinator: streamingInputCoordinator
+            streamingCoordinator: streamingInputCoordinator,
+            autoRefinementGate: autoRefinementGate
         )
     }
 
@@ -1384,6 +1453,7 @@ public final class ServiceContainer: ObservableObject {
             transcriptionUseCase: transcriptionUseCase,
             editingUseCase: editingUseCase,
             refinementUseCase: refinementUseCase,
+            autoRefinementGate: autoRefinementGate,
             dictionaryUseCase: voiceDictionaryUseCase
         )
     }
@@ -1397,6 +1467,7 @@ public final class ServiceContainer: ObservableObject {
             refinementUseCase: quickRefinementUseCase,
             clipboardService: clipboardService,
             streamingCoordinator: quickStreamingInputCoordinator,
+            autoRefinementGate: autoRefinementGate,
             telemetryService: telemetryService,
             accessibilityService: accessibilityService,
             dictionaryUseCase: voiceDictionaryUseCase,

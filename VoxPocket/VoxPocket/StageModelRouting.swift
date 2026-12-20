@@ -4,15 +4,19 @@ import VoxKitBridge
 import VoxWorkflow
 import Preferences
 import VoxSpeech
+import VoxSpeechWhisperKit
 
 /// App 组合根将非敏感偏好映射到已有适配器；每次录音捕获一次选择。
 @MainActor
 enum StageModelRouting {
+    typealias MergerFactory = @MainActor @Sendable (StageModelSettings) -> (any TranscriptionMerger)?
+
     static func makeTranscriber(
         environment: [String: String], preferences: any PreferencesStore, sdk: SDKHostConfiguration,
         hintsProvider: any RecognitionHintsProviding = StaticRecognitionHintsProvider(),
         onDeviceHintsProvider: (any RecognitionHintsProviding)? = nil,
-        beforeSession: (@MainActor @Sendable (StageModelSettings) -> Void)? = nil
+        beforeSession: (@MainActor @Sendable (StageModelSettings) -> Void)? = nil,
+        mergerFactory: MergerFactory? = nil
     ) -> any SpeechSessionSource {
         let localHints = onDeviceHintsProvider ?? hintsProvider
         return DefaultSelectableTranscriptionCoordinator(
@@ -27,7 +31,8 @@ enum StageModelRouting {
                 sdk: sdk,
                 hintsProvider: hintsProvider,
                 onDeviceHintsProvider: localHints,
-                beforeSession: beforeSession
+                beforeSession: beforeSession,
+                mergerFactory: mergerFactory
             )
         )
     }
@@ -38,7 +43,8 @@ enum StageModelRouting {
         beforeSession: (@MainActor @Sendable (StageModelSettings) -> Void)?,
         sdk: SDKHostConfiguration? = nil,
         hintsProvider: any RecognitionHintsProviding = StaticRecognitionHintsProvider(),
-        onDeviceHintsProvider: (any RecognitionHintsProviding)? = nil
+        onDeviceHintsProvider: (any RecognitionHintsProviding)? = nil,
+        mergerFactory: MergerFactory? = nil
     ) -> any SpeechSessionSource {
         let sdk = sdk ?? defaultSDK(environment: environment)
         let localHints = onDeviceHintsProvider ?? hintsProvider
@@ -50,24 +56,54 @@ enum StageModelRouting {
             batchConfigured: availability.batchConfigured,
             realtimeConfigured: realtimeConfigured,
             azureTextConfigured: availability.textConfigured)
-        guard preset.speech.nodes.contains(where: { $0.kind == .speechAzureBatch }),
+        guard settings.convergence != .localOnly,
+              preset.speech.nodes.contains(where: { $0.kind == .speechAzureBatch }),
               let batch = LLMAppConfig.transcriptionConfig(environment: environment) else {
-            return AppleSpeechTranscriber(
-                logger: sdk.logger,
+            return makeLocalSource(
+                localASR: settings.localASR,
+                autoDetectLanguage: settings.autoDetectLanguage,
                 hintsProvider: localHints,
-                storageLocations: sdk.storageLocations
+                sdk: sdk
             )
         }
         let realtime = preset.speech.nodes.contains(where: { $0.kind == .speechAzureRealtime })
             ? LLMAppConfig.realtimeTranscriptionConfig(environment: environment, settings: settings)
             : nil
+        let merger = settings.convergence == .llmMerge ? mergerFactory?(settings) : nil
+        // VoxKit 0.2.0's HybridWhisperTranscriber fixes its local preview & runtime-failure fallback
+        // track to Apple Speech; settings.localASR == .whisperKit only takes effect in .localOnly or
+        // unconfigured-cloud paths (surfaced explicitly in Settings speechStatus and spec 014).
         return HybridWhisperTranscriber(
             whisperConfig: batch,
             realtimeConfig: realtime,
             logger: sdk.logger,
+            merger: merger,
             hintsProvider: hintsProvider,
             storageLocations: sdk.storageLocations
         )
+    }
+
+    private static func makeLocalSource(
+        localASR: LocalASRSelection,
+        autoDetectLanguage: Bool,
+        hintsProvider: any RecognitionHintsProviding,
+        sdk: SDKHostConfiguration
+    ) -> any SpeechSessionSource {
+        switch localASR {
+        case .appleSpeech:
+            return AppleSpeechTranscriber(
+                logger: sdk.logger,
+                hintsProvider: hintsProvider,
+                storageLocations: sdk.storageLocations
+            )
+        case .whisperKit:
+            return HybridLocalWhisperTranscriber(
+                config: LocalWhisperKitConfig(preloadOnStart: false, autoDetectLanguage: autoDetectLanguage),
+                logger: sdk.logger,
+                hintsProvider: hintsProvider,
+                storageLocations: sdk.storageLocations
+            )
+        }
     }
 
     private static func defaultSDK(environment: [String: String]) -> SDKHostConfiguration {
@@ -77,7 +113,8 @@ enum StageModelRouting {
     }
 
     static func resolvedSpeechModel(settings: StageModelSettings, environment: [String: String]) -> SpeechModelSelection {
-        guard settings.speech != .appleSpeech,
+        guard settings.convergence != .localOnly,
+              settings.speech != .appleSpeech,
               LLMAppConfig.transcriptionConfig(environment: environment) != nil else { return .appleSpeech }
         if settings.speech == .realtime,
            LLMAppConfig.realtimeTranscriptionConfig(environment: environment, settings: settings) != nil {
@@ -110,6 +147,7 @@ internal final class StageSpeechSessionFactory: SpeechSessionFactory, @unchecked
     let hintsProvider: any RecognitionHintsProviding
     let onDeviceHintsProvider: any RecognitionHintsProviding
     let beforeSession: (@MainActor @Sendable (StageModelSettings) -> Void)?
+    let mergerFactory: StageModelRouting.MergerFactory?
     @MainActor private var cachedSettings: StageModelSettings?
     @MainActor private var cachedSource: (any SpeechSessionSource)?
 
@@ -120,7 +158,8 @@ internal final class StageSpeechSessionFactory: SpeechSessionFactory, @unchecked
         sdk: SDKHostConfiguration,
         hintsProvider: any RecognitionHintsProviding = StaticRecognitionHintsProvider(),
         onDeviceHintsProvider: (any RecognitionHintsProviding)? = nil,
-        beforeSession: (@MainActor @Sendable (StageModelSettings) -> Void)?
+        beforeSession: (@MainActor @Sendable (StageModelSettings) -> Void)?,
+        mergerFactory: StageModelRouting.MergerFactory? = nil
     ) {
         self.environment = environment
         self.preferences = preferences
@@ -129,6 +168,7 @@ internal final class StageSpeechSessionFactory: SpeechSessionFactory, @unchecked
         let resolvedOnDevice = onDeviceHintsProvider ?? hintsProvider
         self.onDeviceHintsProvider = resolvedOnDevice
         self.beforeSession = beforeSession
+        self.mergerFactory = mergerFactory
         let initial = LLMAppConfig.initialStageModelSettings
         self.cachedSettings = initial
         self.cachedSource = StageModelRouting.prepareSession(
@@ -137,7 +177,8 @@ internal final class StageSpeechSessionFactory: SpeechSessionFactory, @unchecked
             beforeSession: nil,
             sdk: sdk,
             hintsProvider: hintsProvider,
-            onDeviceHintsProvider: resolvedOnDevice
+            onDeviceHintsProvider: resolvedOnDevice,
+            mergerFactory: mergerFactory
         )
     }
 
@@ -155,7 +196,8 @@ internal final class StageSpeechSessionFactory: SpeechSessionFactory, @unchecked
                 beforeSession: beforeSession,
                 sdk: sdk,
                 hintsProvider: hintsProvider,
-                onDeviceHintsProvider: onDeviceHintsProvider
+                onDeviceHintsProvider: onDeviceHintsProvider,
+                mergerFactory: mergerFactory
             )
             cachedSettings = settings
             cachedSource = created

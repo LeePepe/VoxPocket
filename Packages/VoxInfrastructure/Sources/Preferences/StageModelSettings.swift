@@ -4,6 +4,32 @@ public enum SpeechModelSelection: String, Codable, CaseIterable, Sendable {
     case realtime, batch, appleSpeech
 }
 
+public enum LocalASRSelection: String, Codable, CaseIterable, Sendable {
+    case appleSpeech
+    case whisperKit
+
+    public var displayName: String {
+        switch self {
+        case .appleSpeech: return "Apple Speech（系统实时）"
+        case .whisperKit: return "WhisperKit（本地大模型）"
+        }
+    }
+}
+
+public enum ConvergenceStrategy: String, Codable, CaseIterable, Sendable {
+    case cloudOnly
+    case localOnly
+    case llmMerge
+
+    public var displayName: String {
+        switch self {
+        case .cloudOnly: return "仅用云端（失败兜底本地）"
+        case .localOnly: return "仅用本地识别（ASR 离线，润色独立控制）"
+        case .llmMerge: return "LLM 双路合并（本地 + 云端）"
+        }
+    }
+}
+
 public enum TextModelSelection: String, Codable, CaseIterable, Sendable {
     case appleIntelligence, azureFoundry
 }
@@ -23,9 +49,12 @@ public enum RealtimeStreamModelKind: String, Codable, CaseIterable, Sendable {
 /// 只包含非敏感选择；模型端点和凭据仍由运行时私密配置提供。
 public struct StageModelSettings: Equatable, Sendable {
     public var speech: SpeechModelSelection
+    public var localASR: LocalASRSelection
+    public var convergence: ConvergenceStrategy
     public var intent: TextModelSelection
     public var tone: TextModelSelection
     public var refinement: TextModelSelection
+    public var refinementEnabled: Bool
     public var skipAnalysis: Bool
     public var realtimeDeployment: String
     public var realtimeStreamModel: RealtimeStreamModelKind
@@ -34,29 +63,42 @@ public struct StageModelSettings: Equatable, Sendable {
     public var maiRealtimeDeployment: String
     public var autoDetectLanguage: Bool
 
-    public init(speech: SpeechModelSelection = .realtime, intent: TextModelSelection = .appleIntelligence,
-                tone: TextModelSelection = .appleIntelligence, refinement: TextModelSelection = .azureFoundry,
+    public init(speech: SpeechModelSelection = .realtime,
+                localASR: LocalASRSelection = .appleSpeech,
+                convergence: ConvergenceStrategy = .cloudOnly,
+                intent: TextModelSelection = .appleIntelligence,
+                tone: TextModelSelection = .appleIntelligence,
+                refinement: TextModelSelection = .azureFoundry,
+                refinementEnabled: Bool = true,
                 skipAnalysis: Bool = true, realtimeDeployment: String = "",
                 realtimeStreamModel: RealtimeStreamModelKind? = nil,
                 hasExplicitRealtimeStreamModel: Bool = false,
                 gptRealtimeDeployment: String = "", maiRealtimeDeployment: String = "",
                 autoDetectLanguage: Bool = true) {
-        self.speech = speech; self.intent = intent; self.tone = tone
-        self.refinement = refinement; self.skipAnalysis = skipAnalysis
+        self.speech = speech
+        self.localASR = localASR
+        self.convergence = convergence
+        self.intent = intent; self.tone = tone
+        self.refinement = refinement
+        self.refinementEnabled = refinementEnabled
+        self.skipAnalysis = skipAnalysis
         self.realtimeDeployment = Self.sanitizedDeployment(realtimeDeployment)
         self.gptRealtimeDeployment = Self.sanitizedDeployment(gptRealtimeDeployment)
         self.maiRealtimeDeployment = Self.sanitizedDeployment(maiRealtimeDeployment)
         self.hasExplicitRealtimeStreamModel = hasExplicitRealtimeStreamModel || realtimeStreamModel != nil
         self.realtimeStreamModel = realtimeStreamModel
-            ?? (self.gptRealtimeDeployment.isEmpty && !self.maiRealtimeDeployment.isEmpty ? .maiTranscribe2 : .gptRealtime)
+            ?? (!self.gptRealtimeDeployment.isEmpty && self.maiRealtimeDeployment.isEmpty ? .gptRealtime : .maiTranscribe2)
         self.autoDetectLanguage = autoDetectLanguage
     }
 
     public static func load(from store: any PreferencesStore) async -> Self {
         let speech: String? = await store.getValue(for: .speechModel)
+        let localASR: String? = await store.getValue(for: .localASRModel)
+        let convergence: String? = await store.getValue(for: .convergenceStrategy)
         let intent: String? = await store.getValue(for: .intentModel)
         let tone: String? = await store.getValue(for: .toneModel)
         let refinement: String? = await store.getValue(for: .llmProvider)
+        let refinementEnabled: Bool? = await store.getValue(for: .refinementEnabled)
         let deployment: String? = await store.getValue(for: .realtimeDeployment)
         let gptDeployment: String? = await store.getValue(for: .gptRealtimeDeployment)
         let maiDeployment: String? = await store.getValue(for: .maiRealtimeDeployment)
@@ -66,9 +108,12 @@ public struct StageModelSettings: Equatable, Sendable {
         let mai = sanitizedDeployment(maiDeployment ?? "")
         let streamModel = storedStreamModel.flatMap(RealtimeStreamModelKind.init(rawValue:))
         return Self(speech: speech.flatMap(SpeechModelSelection.init(rawValue:)) ?? .realtime,
+                    localASR: localASR.flatMap(LocalASRSelection.init(rawValue:)) ?? .appleSpeech,
+                    convergence: convergence.flatMap(ConvergenceStrategy.init(rawValue:)) ?? .cloudOnly,
                     intent: intent.flatMap(TextModelSelection.init(rawValue:)) ?? .appleIntelligence,
                     tone: tone.flatMap(TextModelSelection.init(rawValue:)) ?? .appleIntelligence,
                     refinement: refinement.flatMap(TextModelSelection.init(rawValue:)) ?? .azureFoundry,
+                    refinementEnabled: refinementEnabled ?? true,
                     skipAnalysis: true,
                     realtimeDeployment: sanitizedDeployment(deployment ?? ""),
                     realtimeStreamModel: streamModel,
@@ -81,8 +126,9 @@ public struct StageModelSettings: Equatable, Sendable {
         if hasExplicitRealtimeStreamModel { return realtimeStreamModel }
         let gpt = !gptRealtimeDeployment.isEmpty ? gptRealtimeDeployment : Self.sanitizedDeployment(gptDefault)
         let mai = !maiRealtimeDeployment.isEmpty ? maiRealtimeDeployment : Self.sanitizedDeployment(maiDefault)
-        if gpt.isEmpty && !mai.isEmpty { return .maiTranscribe2 }
-        return realtimeStreamModel
+        if !mai.isEmpty { return .maiTranscribe2 }
+        if !gpt.isEmpty { return .gptRealtime }
+        return .maiTranscribe2
     }
 
     public func resolvedRealtimeDeployment(gptDefault: String = "", maiDefault: String = "",
