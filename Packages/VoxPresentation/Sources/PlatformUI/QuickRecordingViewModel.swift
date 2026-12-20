@@ -291,6 +291,7 @@ public final class QuickRecordingViewModel: ObservableObject {
             .sink { [weak self] state in
                 guard let self, !self.isDiscardingRelease, !self.hasCompletedOutput else { return }
                 if state.isRefining {
+                    guard self.autoRefinementGate.isEnabled else { return }
                     if self.isProcessing {
                         self.recorderStatus = .refining
                     } else if self.recorderStatus == .listening {
@@ -309,7 +310,7 @@ public final class QuickRecordingViewModel: ObservableObject {
                     guard let self, !self.isDiscardingRelease, !self.hasCompletedOutput else { return }
                     // send() 从 MainActor 发出，直接更新 refinedText
                     self.refinedText = text
-                    if !text.isEmpty {
+                    if !text.isEmpty, self.autoRefinementGate.isEnabled {
                         if self.isProcessing {
                             self.recorderStatus = .refining
                         } else if self.recorderStatus == .listening {
@@ -560,7 +561,9 @@ public final class QuickRecordingViewModel: ObservableObject {
                 await finishWithoutResult(generation: generation)
                 return
             }
-            recorderStatus = .refining
+            if autoRefinementGate.isEnabled {
+                recorderStatus = .refining
+            }
             if let coordinator = streamingCoordinator {
                 await coordinator.stopStreaming()
                 try Task.checkCancellation()

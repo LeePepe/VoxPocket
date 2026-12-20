@@ -9,6 +9,7 @@ import VoxLLM
 import VoxSpeech
 import UseCases
 import Persistence
+import UIShared
 @testable import PlatformUI
 
 @MainActor
@@ -1598,6 +1599,98 @@ final class QuickRecordingViewModelTests: XCTestCase {
         XCTAssertEqual(recording.discardCallCount, 0)
         XCTAssertEqual(recording.freezeCallCount, 1)
         XCTAssertEqual(clipboard.copiedText, "eligible final。")
+    }
+
+    func testDisabledAutoRefinementNeverEntersRefiningStatusWithoutStreamingCoordinator() async {
+        let recording = FakeRecordingUseCase()
+        let transcription = FakeTranscriptionUseCase()
+        let refinement = FakeRefinementUseCase(streamedChunks: ["不应使用"])
+        let clipboard = FakeClipboardService()
+        let gate = AutoRefinementGate(enabled: false)
+        recording.onStop = { transcription.sendFinalText("关闭润色原文") }
+
+        let viewModel = QuickRecordingViewModel(
+            recordingUseCase: recording,
+            transcriptionUseCase: transcription,
+            refinementUseCase: refinement,
+            clipboardService: clipboard,
+            autoRefinementGate: gate
+        )
+
+        var observedStatuses: [RecorderStatus] = []
+        var cancellables = Set<AnyCancellable>()
+        viewModel.$recorderStatus
+            .sink { observedStatuses.append($0) }
+            .store(in: &cancellables)
+
+        var deliveredText: String?
+        viewModel.onComplete = { deliveredText = $0 }
+
+        await viewModel.startRecording()
+        recording.recognizeApple("关闭润色原文")
+        transcription.sendLiveText("关闭润色原文")
+        await viewModel.stopRecording()
+
+        XCTAssertFalse(observedStatuses.contains(.refining), "关闭润色时不应切入 .refining，实际状态序列：\(observedStatuses)")
+        XCTAssertEqual(viewModel.recorderStatus, .done)
+        XCTAssertEqual(viewModel.visualStatus, .done)
+        XCTAssertEqual(refinement.refinementCallCount, 0)
+        XCTAssertEqual(transcription.commitCallCount, 1)
+        XCTAssertEqual(deliveredText, "关闭润色原文。")
+        XCTAssertEqual(clipboard.copiedText, "关闭润色原文。")
+    }
+
+    func testDisabledAutoRefinementNeverEntersRefiningStatusWithStreamingCoordinator() async {
+        let recording = FakeRecordingUseCase()
+        let transcription = FakeTranscriptionUseCase()
+        let refinement = FakeRefinementUseCase()
+        let coordinator = FakeQuickStreamingCoordinator()
+        let clipboard = FakeClipboardService()
+        let gate = AutoRefinementGate(enabled: false)
+        recording.onStop = { transcription.sendFinalText("流式关闭润色原文") }
+
+        let viewModel = QuickRecordingViewModel(
+            recordingUseCase: recording,
+            transcriptionUseCase: transcription,
+            refinementUseCase: refinement,
+            clipboardService: clipboard,
+            streamingCoordinator: coordinator,
+            autoRefinementGate: gate
+        )
+
+        var observedStatuses: [RecorderStatus] = []
+        var observedVisualStatuses: [RecorderStatus] = []
+        var cancellables = Set<AnyCancellable>()
+        viewModel.$recorderStatus
+            .sink { [weak viewModel] status in
+                observedStatuses.append(status)
+                if let viewModel { observedVisualStatuses.append(viewModel.visualStatus) }
+            }
+            .store(in: &cancellables)
+
+        var deliveredText: String?
+        viewModel.onComplete = { deliveredText = $0 }
+
+        await viewModel.startRecording()
+        recording.recognizeApple("流式关闭润色原文")
+        transcription.sendLiveText("流式关闭润色原文")
+        // 模拟 DefaultStreamingInputCoordinator 在关闭润色时仍通过 refinedVoiceTextPublisher 发布本地词典透传文本
+        coordinator.send("流式关闭润色原文")
+        XCTAssertFalse(viewModel.isStreamingRefining)
+        XCTAssertEqual(viewModel.visualStatus, .listening)
+
+        coordinator.onStop = {
+            await MainActor.run {
+                coordinator.send("流式关闭润色原文")
+            }
+        }
+        await viewModel.stopRecording()
+
+        XCTAssertFalse(observedStatuses.contains(.refining), "关闭润色时不应切入 .refining，实际状态序列：\(observedStatuses)")
+        XCTAssertFalse(observedVisualStatuses.contains(.refining), "关闭润色时 visualStatus 不应切入 .refining")
+        XCTAssertEqual(viewModel.recorderStatus, .done)
+        XCTAssertEqual(deliveredText, "流式关闭润色原文。")
+        XCTAssertEqual(clipboard.copiedText, "流式关闭润色原文。")
     }
 
     private func makeViewModel() -> QuickRecordingViewModel {
