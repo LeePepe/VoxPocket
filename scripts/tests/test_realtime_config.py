@@ -19,7 +19,7 @@ def main(scratch_path: Path | None = None):
         (package / "Package.swift").write_text(f'''// swift-tools-version: 6.2
 import PackageDescription
 let package = Package(name: "RealtimeConfigRegression", platforms: [.macOS(.v26)],
-    dependencies: [.package(path: {json.dumps(str(infrastructure))}), .package(url: "https://github.com/LeePepe/VoxKit.git", exact: "0.2.0")],
+    dependencies: [.package(path: {json.dumps(str(infrastructure))}), .package(url: "https://github.com/LeePepe/VoxKit.git", exact: "0.2.1")],
     targets: [
         .target(name: "VoxPocket", dependencies: [
             .product(name: "VoxSpeech", package: "VoxKit"),
@@ -38,6 +38,7 @@ let package = Package(name: "RealtimeConfigRegression", platforms: [.macOS(.v26)
             .product(name: "VoxRefine", package: "VoxKit"),
             .product(name: "VoxLLM", package: "VoxKit"),
             .product(name: "VoxKitBridge", package: "VoxInfrastructure"),
+            .product(name: "Persistence", package: "VoxInfrastructure"),
             .product(name: "VoxWorkflow", package: "VoxKit"),
             .product(name: "VoxWorkflowWhisperKit", package: "VoxKit")])
     ])

@@ -14,7 +14,7 @@ public enum PrivateModelConfigurationError: String, Error, Sendable, LocalizedEr
     }
 }
 
-/// 仅映射允许的 Azure 字段；不承载任意环境设置或文件路径。
+/// 仅映射允许的已配置云端模型字段（Azure / Volcengine）；不承载任意环境设置或文件路径。
 struct PrivateModelConfiguration: Decodable, Sendable {
     struct Azure: Decodable, Sendable {
         let endpoint: String
@@ -25,7 +25,16 @@ struct PrivateModelConfiguration: Decodable, Sendable {
         let gptRealtimeTranscriptionDeployment: String?
         let maiRealtimeTranscriptionDeployment: String?
     }
-    let azure: Azure
+
+    struct Volcengine: Decodable, Sendable {
+        let appID: String
+        let accessToken: String
+        let resourceID: String?
+        let endpoint: String?
+    }
+
+    let azure: Azure?
+    let volcengine: Volcengine?
 
     static func decode(_ data: Data) throws -> PrivateModelConfiguration {
         do { return try JSONDecoder().decode(Self.self, from: data) }
@@ -33,6 +42,20 @@ struct PrivateModelConfiguration: Decodable, Sendable {
     }
 
     func environmentDefaults() throws -> [String: String] {
+        guard azure != nil || volcengine != nil else {
+            throw PrivateModelConfigurationError.invalidFields
+        }
+        var defaults: [String: String] = [:]
+        if let azure {
+            defaults.merge(try azureDefaults(azure)) { _, new in new }
+        }
+        if let volcengine {
+            defaults.merge(try volcengineDefaults(volcengine)) { _, new in new }
+        }
+        return defaults
+    }
+
+    private func azureDefaults(_ azure: Azure) throws -> [String: String] {
         let endpoint = azure.endpoint.trimmingCharacters(in: .whitespacesAndNewlines)
         let key = azure.apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let url = URL(string: endpoint), url.scheme == "https", url.host?.isEmpty == false,
@@ -65,6 +88,34 @@ struct PrivateModelConfiguration: Decodable, Sendable {
         return defaults
     }
 
+    private func volcengineDefaults(_ volcengine: Volcengine) throws -> [String: String] {
+        let appID = volcengine.appID.trimmingCharacters(in: .whitespacesAndNewlines)
+        let accessToken = volcengine.accessToken.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard VolcengineCredentials.isValidCredentialValue(appID),
+              VolcengineCredentials.isValidCredentialValue(accessToken) else {
+            throw PrivateModelConfigurationError.invalidFields
+        }
+        var defaults: [String: String] = [
+            "VOLCENGINE_APP_ID": appID,
+            "VOLCENGINE_ACCESS_TOKEN": accessToken
+        ]
+        if let rawResourceID = volcengine.resourceID {
+            let trimmed = rawResourceID.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty, VolcengineCredentials.isValidResourceID(trimmed) else {
+                throw PrivateModelConfigurationError.invalidFields
+            }
+            defaults["VOLCENGINE_RESOURCE_ID"] = trimmed
+        }
+        if let rawEndpoint = volcengine.endpoint {
+            let trimmed = rawEndpoint.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty, VolcengineCredentials.isValidEndpoint(trimmed) else {
+                throw PrivateModelConfigurationError.invalidFields
+            }
+            defaults["VOLCENGINE_SAUC_ENDPOINT"] = trimmed
+        }
+        return defaults
+    }
+
     private func validDeployment(_ value: String) -> Bool {
         value.range(of: "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$", options: .regularExpression) != nil
             && !value.contains("\n") && !value.contains("\r")
@@ -74,6 +125,18 @@ struct PrivateModelConfiguration: Decodable, Sendable {
 public struct ModelRuntimeConfiguration: Sendable, CustomStringConvertible {
     public let environmentValues: [String: String]
     public let loadedPrivateFile: Bool
+    /// 记录来自 `config.private.json` 的键集合，供宿主区分环境变量覆盖与私密文件默认值。
+    public let privateFileEnvironmentValues: [String: String]
+
+    public init(
+        environmentValues: [String: String],
+        loadedPrivateFile: Bool,
+        privateFileEnvironmentValues: [String: String] = [:]
+    ) {
+        self.environmentValues = environmentValues
+        self.loadedPrivateFile = loadedPrivateFile
+        self.privateFileEnvironmentValues = privateFileEnvironmentValues
+    }
 
     public var description: String { "ModelRuntimeConfiguration(privateFile: \(loadedPrivateFile))" }
 }

@@ -7,5 +7,11 @@
     "realtimeTranscriptionDeployment": null,
     "gptRealtimeTranscriptionDeployment": null,
     "maiRealtimeTranscriptionDeployment": null
+  },
+  "volcengine": {
+    "appID": "",
+    "accessToken": "",
+    "resourceID": null,
+    "endpoint": null
   }
 }

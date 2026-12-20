@@ -142,6 +142,118 @@ final class PrivateModelConfigurationTests: XCTestCase {
         await expectFailure(url.deletingLastPathComponent(), .unsafeFile)
     }
 
+    func testVolcengineOnlyPrivateConfigDecodesWithoutAzureAndAllowsEnvironmentOverride() async throws {
+        let data = try JSONSerialization.data(withJSONObject: [
+            "volcengine": [
+                "appID": "fixture-app-id-123456",
+                "accessToken": "fixture-secret-token-abcdef",
+                "resourceID": "volc.bigasr.sauc.duration",
+                "endpoint": "wss://openspeech.bytedance.com/api/v3/sauc/bigmodel_async"
+            ]
+        ])
+        let url = try makeFile(data: data)
+        defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+
+        let defaults = try await DefaultPrivateModelConfigurationLoader(fileURL: url).load(environment: [:])
+        XCTAssertTrue(defaults.loadedPrivateFile)
+        XCTAssertNil(defaults.environmentValues["AZURE_OPENAI_ENDPOINT"])
+        XCTAssertEqual(defaults.environmentValues["VOLCENGINE_APP_ID"], "fixture-app-id-123456")
+        XCTAssertEqual(defaults.environmentValues["VOLCENGINE_ACCESS_TOKEN"], "fixture-secret-token-abcdef")
+        XCTAssertEqual(defaults.environmentValues["VOLCENGINE_RESOURCE_ID"], "volc.bigasr.sauc.duration")
+        XCTAssertEqual(defaults.environmentValues["VOLCENGINE_SAUC_ENDPOINT"], "wss://openspeech.bytedance.com/api/v3/sauc/bigmodel_async")
+        XCTAssertEqual(defaults.privateFileEnvironmentValues["VOLCENGINE_APP_ID"], "fixture-app-id-123456")
+        XCTAssertFalse(String(describing: defaults).contains("fixture-secret-token-abcdef"))
+
+        let overridden = try await DefaultPrivateModelConfigurationLoader(fileURL: url).load(environment: [
+            "VOLCENGINE_APP_ID": "env-app-id",
+            "VOLCENGINE_ACCESS_TOKEN": "env-token"
+        ])
+        XCTAssertEqual(overridden.environmentValues["VOLCENGINE_APP_ID"], "env-app-id")
+        XCTAssertEqual(overridden.environmentValues["VOLCENGINE_ACCESS_TOKEN"], "env-token")
+        XCTAssertEqual(overridden.privateFileEnvironmentValues["VOLCENGINE_APP_ID"], "fixture-app-id-123456")
+    }
+
+    func testDualAzureAndVolcenginePrivateConfigDecodesTogether() async throws {
+        let data = try JSONSerialization.data(withJSONObject: [
+            "azure": fixture,
+            "volcengine": [
+                "appID": "fixture-app-id",
+                "accessToken": "fixture-token"
+            ]
+        ])
+        let url = try makeFile(data: data)
+        defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+        let result = try await DefaultPrivateModelConfigurationLoader(fileURL: url).load(environment: [:])
+        XCTAssertEqual(result.environmentValues["AZURE_OPENAI_ENDPOINT"], "https://example.invalid")
+        XCTAssertEqual(result.environmentValues["VOLCENGINE_APP_ID"], "fixture-app-id")
+        XCTAssertEqual(result.environmentValues["VOLCENGINE_ACCESS_TOKEN"], "fixture-token")
+        XCTAssertNil(result.environmentValues["VOLCENGINE_RESOURCE_ID"])
+        XCTAssertNil(result.environmentValues["VOLCENGINE_SAUC_ENDPOINT"])
+    }
+
+    func testEmptyOrInvalidVolcengineFieldsAreRejected() throws {
+        let empty = try PrivateModelConfiguration.decode(Data("{}".utf8))
+        XCTAssertThrowsError(try empty.environmentDefaults()) { error in
+            XCTAssertEqual(error as? PrivateModelConfigurationError, .invalidFields)
+        }
+        let invalidPayloads: [[String: Any]] = [
+            ["volcengine": ["appID": "  ", "accessToken": "fixture-token"]],
+            ["volcengine": ["appID": "fixture-app", "accessToken": "bad\ntoken"]],
+            ["volcengine": ["appID": "fixture-app", "accessToken": "fixture-token", "resourceID": "../bad"]],
+            ["volcengine": ["appID": "fixture-app", "accessToken": "fixture-token", "endpoint": "ws://insecure.invalid"]],
+            ["volcengine": ["appID": "fixture-app", "accessToken": "fixture-token", "endpoint": "wss://openspeech.example.invalid?secret=1"]]
+        ]
+        for payload in invalidPayloads {
+            let data = try JSONSerialization.data(withJSONObject: payload)
+            let config = try PrivateModelConfiguration.decode(data)
+            XCTAssertThrowsError(try config.environmentDefaults()) { error in
+                XCTAssertEqual(error as? PrivateModelConfigurationError, .invalidFields)
+            }
+        }
+    }
+
+    func testVolcengineCredentialStoreSaveUpdateClearMaskingAndTestIsolation() throws {
+        XCTAssertTrue(KeychainVolcengineCredentialStore.isRunningUnderTests)
+        // 在 XCTest 下自动使用内存隔离实现，绝不触发系统 Keychain 弹窗。
+        let store = KeychainVolcengineCredentialStore(service: "com.leepepe.voxpocket.test.\(UUID().uuidString)")
+        XCTAssertNil(store.load())
+
+        let initial = VolcengineCredentials(
+            appID: "1234567890",
+            accessToken: "super-secret-volc-token-9988",
+            resourceID: "volc.bigasr.sauc.duration",
+            endpoint: "wss://openspeech.bytedance.com/api/v3/sauc/bigmodel_async"
+        )
+        try store.save(initial)
+        let loaded = try XCTUnwrap(store.load())
+        XCTAssertEqual(loaded, initial)
+        XCTAssertEqual(loaded.maskedAppID, "12••••90")
+        XCTAssertEqual(loaded.maskedAccessToken, "su••••88")
+        XCTAssertFalse(String(describing: loaded).contains("1234567890"))
+        XCTAssertFalse(String(describing: loaded).contains("super-secret-volc-token-9988"))
+        XCTAssertFalse(String(reflecting: loaded).contains("super-secret-volc-token-9988"))
+
+        let updated = VolcengineCredentials(appID: "9876543210", accessToken: "updated-token-1122")
+        try store.save(updated)
+        let reloaded = try XCTUnwrap(store.load())
+        XCTAssertEqual(reloaded.appID, "9876543210")
+        XCTAssertEqual(reloaded.effectiveResourceID, VolcengineCredentials.defaultResourceID)
+        XCTAssertEqual(reloaded.effectiveEndpoint, VolcengineCredentials.defaultEndpoint)
+
+        try store.clear()
+        XCTAssertNil(store.load())
+
+        XCTAssertThrowsError(try store.save(VolcengineCredentials(appID: "", accessToken: "tok"))) { error in
+            XCTAssertEqual(error as? VolcengineCredentialStoreError, .invalidCredentials)
+        }
+        XCTAssertThrowsError(try store.save(VolcengineCredentials(appID: "app", accessToken: "tok", resourceID: "bad/id"))) { error in
+            XCTAssertEqual(error as? VolcengineCredentialStoreError, .invalidResourceID)
+        }
+        XCTAssertThrowsError(try store.save(VolcengineCredentials(appID: "app", accessToken: "tok", endpoint: "http://bad.invalid"))) { error in
+            XCTAssertEqual(error as? VolcengineCredentialStoreError, .invalidEndpoint)
+        }
+    }
+
     private func expectFailure(_ url: URL, _ expected: PrivateModelConfigurationError) async {
         do {
             _ = try await DefaultPrivateModelConfigurationLoader(fileURL: url).load(environment: [:])

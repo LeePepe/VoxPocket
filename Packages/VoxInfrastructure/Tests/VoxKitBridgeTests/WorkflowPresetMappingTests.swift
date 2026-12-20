@@ -274,6 +274,83 @@ final class WorkflowPresetMappingTests: XCTestCase {
             XCTAssertEqual(error, .unavailable)
         }
     }
+
+    func testVolcengineSeedASRPresetMappingWorksWithoutAzureBatchCredentials() {
+        let settings = StageModelSettings(
+            speech: .realtime,
+            convergence: .cloudOnly,
+            refinement: .appleIntelligence,
+            realtimeStreamModel: .volcengineSeedASR
+        )
+        let stagePreset = StagePresetMapping.preset(
+            settings: settings,
+            batchConfigured: false,
+            realtimeConfigured: false,
+            azureTextConfigured: false,
+            volcengineConfigured: true
+        )
+        XCTAssertEqual(stagePreset.id, Preset.hybridVolcengine.id)
+        XCTAssertTrue(stagePreset.speech.nodes.contains { $0.kind == .speechVolcengineRealtime })
+        XCTAssertFalse(stagePreset.speech.nodes.contains { $0.kind == .speechAzureBatch })
+
+        let iosPreset = IOSPresetMapping.preset(
+            batchConfigured: false,
+            realtimeConfigured: false,
+            volcengineConfigured: true,
+            azureTextConfigured: false,
+            speech: .realtime,
+            streamModel: .volcengineSeedASR,
+            convergence: .cloudOnly,
+            provider: .appleIntelligence
+        )
+        XCTAssertEqual(iosPreset.id, Preset.hybridVolcengine.id)
+        XCTAssertTrue(iosPreset.speech.nodes.contains { $0.kind == .speechVolcengineRealtime })
+
+        // 当用户切回 localOnly 时不得走豆包云端节点。
+        let localSettings = StageModelSettings(
+            speech: .realtime,
+            convergence: .localOnly,
+            realtimeStreamModel: .volcengineSeedASR
+        )
+        let localPreset = StagePresetMapping.preset(
+            settings: localSettings,
+            batchConfigured: false,
+            realtimeConfigured: false,
+            azureTextConfigured: false,
+            volcengineConfigured: true
+        )
+        XCTAssertFalse(localPreset.speech.nodes.contains { $0.kind == .speechVolcengineRealtime })
+        XCTAssertEqual(localPreset.exportedPipeline(batchConfigured: false, realtimeConfigured: false, azureTextConfigured: false).speech,
+                       ["capture.microphone", "speech.apple"])
+    }
+
+    @MainActor
+    func testIOSPreferenceBindingRespondsToVolcengineCredentialNotifications() async {
+        let suite = "WorkflowPresetMappingTests.Volcengine.\(UUID())"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite) }
+        let store = UserDefaultsPreferencesStore(defaults: defaults)
+        await store.setValue(SpeechModelSelection.realtime.rawValue, for: .speechModel)
+        await store.setValue(RealtimeStreamModelKind.volcengineSeedASR.rawValue, for: .realtimeStreamModel)
+        let center = NotificationCenter()
+        let volcengineReady = Mutex(false)
+        let binding = IOSPresetPreferenceBinding(
+            batchConfigured: false,
+            realtimeConfigured: false,
+            volcengineConfiguredProvider: { volcengineReady.withLock { $0 } },
+            azureTextConfigured: false,
+            preferences: store,
+            notificationCenter: center
+        )
+        await binding.waitForPendingChanges()
+        XCTAssertFalse(binding.preset.speech.nodes.contains { $0.kind == .speechVolcengineRealtime })
+
+        volcengineReady.withLock { $0 = true }
+        center.post(name: PreferencesNotification.volcengineCredentialsDidChange, object: nil)
+        await binding.waitForPendingChanges()
+        XCTAssertEqual(binding.currentStreamModel, .volcengineSeedASR)
+        XCTAssertTrue(binding.preset.speech.nodes.contains { $0.kind == .speechVolcengineRealtime })
+    }
 }
 
 private struct MappingProbeHandler: WorkflowNodeHandler {

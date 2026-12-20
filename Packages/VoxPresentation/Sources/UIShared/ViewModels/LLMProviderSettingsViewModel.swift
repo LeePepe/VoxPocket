@@ -15,6 +15,44 @@ public enum LLMProviderSelection: String, CaseIterable, Codable, Sendable {
     }
 }
 
+/// 豆包 / 火山引擎凭据 UI 动作契约，由 App 壳注入设备本地 Keychain 保存/清除与实时可用性刷新。
+public struct VolcengineCredentialsActions: Sendable {
+    public let save: @MainActor @Sendable (VolcengineCredentials) throws -> ModelSettingsAvailability
+    public let clear: @MainActor @Sendable () throws -> ModelSettingsAvailability
+    public let refreshAvailability: @MainActor @Sendable () -> ModelSettingsAvailability
+
+    public init(
+        save: @escaping @MainActor @Sendable (VolcengineCredentials) throws -> ModelSettingsAvailability,
+        clear: @escaping @MainActor @Sendable () throws -> ModelSettingsAvailability,
+        refreshAvailability: @escaping @MainActor @Sendable () -> ModelSettingsAvailability
+    ) {
+        self.save = save
+        self.clear = clear
+        self.refreshAvailability = refreshAvailability
+    }
+
+    public static func backed(
+        by store: any VolcengineCredentialStore,
+        baseAvailability: @escaping @MainActor @Sendable (VolcengineCredentials?) -> ModelSettingsAvailability
+    ) -> VolcengineCredentialsActions {
+        VolcengineCredentialsActions(
+            save: { credentials in
+                try store.save(credentials)
+                NotificationCenter.default.post(name: PreferencesNotification.volcengineCredentialsDidChange, object: nil)
+                return baseAvailability(store.load())
+            },
+            clear: {
+                try store.clear()
+                NotificationCenter.default.post(name: PreferencesNotification.volcengineCredentialsDidChange, object: nil)
+                return baseAvailability(store.load())
+            },
+            refreshAvailability: {
+                baseAvailability(store.load())
+            }
+        )
+    }
+}
+
 @MainActor
 public final class LLMProviderSettingsViewModel: ObservableObject {
     @Published public var selectedProvider: LLMProviderSelection = .azureFoundry
@@ -30,21 +68,35 @@ public final class LLMProviderSettingsViewModel: ObservableObject {
     @Published public var gptRealtimeDeploymentDraft = ""
     @Published public var maiRealtimeDeploymentDraft = ""
     @Published public private(set) var deploymentMessage: String?
-    public let availability: ModelSettingsAvailability
+    @Published public var volcengineAppIDDraft = ""
+    @Published public var volcengineAccessTokenDraft = ""
+    @Published public var volcengineResourceIDDraft = ""
+    @Published public var volcengineEndpointDraft = ""
+    @Published public private(set) var volcengineStatusMessage: String?
+    @Published public private(set) var volcengineStatusIsError: Bool = false
+    @Published public private(set) var availability: ModelSettingsAvailability
     private var savedRealtimeDeployment = ""
     private var savedGPTRealtimeDeployment = ""
     private var savedMAIRealtimeDeployment = ""
     private var hasExplicitStreamModel = false
 
     private let preferences: UserDefaultsPreferencesStore
+    private let volcengineActions: VolcengineCredentialsActions?
 
     public init(preferences: UserDefaultsPreferencesStore = .shared,
-                availability: ModelSettingsAvailability = .init()) {
+                availability: ModelSettingsAvailability = .init(),
+                volcengineActions: VolcengineCredentialsActions? = nil) {
         self.preferences = preferences
         self.availability = availability
+        self.volcengineActions = volcengineActions
+        self.volcengineResourceIDDraft = availability.volcengineResourceID
+        self.volcengineEndpointDraft = availability.volcengineEndpoint
     }
 
     public func load() async {
+        if let refreshed = volcengineActions?.refreshAvailability() {
+            availability = refreshed
+        }
         let stored: String = await preferences.getValue(
             for: .llmProvider,
             default: LLMProviderSelection.azureFoundry.rawValue
@@ -68,9 +120,16 @@ public final class LLMProviderSettingsViewModel: ObservableObject {
         if !editingLegacy { realtimeDeploymentDraft = stages.realtimeDeployment }
         if !editingGPT { gptRealtimeDeploymentDraft = stages.gptRealtimeDeployment }
         if !editingMAI { maiRealtimeDeploymentDraft = stages.maiRealtimeDeployment }
+        if volcengineResourceIDDraft.isEmpty && !availability.volcengineResourceID.isEmpty {
+            volcengineResourceIDDraft = availability.volcengineResourceID
+        }
+        if volcengineEndpointDraft.isEmpty && !availability.volcengineEndpoint.isEmpty {
+            volcengineEndpointDraft = availability.volcengineEndpoint
+        }
         realtimeStreamModel = stages.effectiveRealtimeStreamModel(
             gptDefault: availability.gptRealtimeDeployment,
-            maiDefault: availability.maiRealtimeDeployment
+            maiDefault: availability.maiRealtimeDeployment,
+            volcengineConfigured: availability.volcengineConfigured
         )
     }
 
@@ -97,9 +156,27 @@ public final class LLMProviderSettingsViewModel: ObservableObject {
     }
 
     public var realtimeReady: Bool {
-        availability.batchConfigured && availability.realtimeCredentialsConfigured
+        if realtimeStreamModel == .volcengineSeedASR {
+            return availability.volcengineConfigured
+        }
+        return availability.batchConfigured && availability.realtimeCredentialsConfigured
             && !activeRealtimeDeployment.isEmpty
             && StageModelSettings.validDeploymentOverride(activeRealtimeDeployment)
+    }
+
+    public var volcengineConfigurationStatusText: String {
+        guard availability.volcengineConfigured else {
+            return VolcengineCredentialSource.none.displayName
+        }
+        let sourceText = availability.volcengineCredentialSource.displayName
+        if !availability.volcengineMaskedAppID.isEmpty {
+            return "\(sourceText) · AppID \(availability.volcengineMaskedAppID)"
+        }
+        return sourceText
+    }
+
+    public var canEditVolcengineKeychain: Bool {
+        volcengineActions != nil
     }
 
     public var isSelectedMergeTextProviderAvailable: Bool {
@@ -150,8 +227,18 @@ public final class LLMProviderSettingsViewModel: ObservableObject {
                 : "云端未配置，当前回退本地 \(localASR == .whisperKit ? "WhisperKit" : "Apple Speech")"
         case .realtime:
             if realtimeReady {
-                let model = realtimeStreamModel == .maiTranscribe2 ? "MAI-Transcribe-2" : "GPT 流式"
+                let model: String
+                switch realtimeStreamModel {
+                case .maiTranscribe2: model = "MAI-Transcribe-2"
+                case .gptRealtime: model = "GPT 流式"
+                case .volcengineSeedASR: model = "豆包 Seed-ASR"
+                }
                 return "实时配置就绪（\(model)）· 下次录音使用\(localSuffix)\(mergeSuffix)"
+            }
+            if realtimeStreamModel == .volcengineSeedASR {
+                return availability.batchConfigured
+                    ? "豆包 Seed-ASR 未配置凭据，当前回退整段转写\(localSuffix)\(mergeSuffix)"
+                    : "豆包 Seed-ASR 未配置凭据，当前回退本地 \(localASR == .whisperKit ? "WhisperKit" : "Apple Speech")"
             }
             return availability.batchConfigured
                 ? "实时配置未完成，当前回退整段转写\(localSuffix)\(mergeSuffix)"
@@ -164,9 +251,12 @@ public final class LLMProviderSettingsViewModel: ObservableObject {
         let speechUnavailable = speechModel == .realtime
             ? !realtimeReady
             : (speechModel == .batch && !availability.batchConfigured)
+        let activeCloudAvailable = (speechModel == .realtime && realtimeReady)
+            || (speechModel == .batch && availability.batchConfigured)
+            || (speechModel == .realtime && availability.batchConfigured)
         let mergeUnavailable = convergenceStrategy == .llmMerge
             && speechModel != .appleSpeech
-            && availability.batchConfigured
+            && activeCloudAvailable
             && !isSelectedMergeTextProviderAvailable
         return speechUnavailable || mergeUnavailable
     }
@@ -227,6 +317,62 @@ public final class LLMProviderSettingsViewModel: ObservableObject {
         hasExplicitStreamModel = true
         await preferences.setValue(kind.rawValue, for: .realtimeStreamModel)
         notifyStages()
+    }
+
+    public func saveVolcengineCredentials() {
+        guard let volcengineActions else {
+            volcengineStatusIsError = true
+            volcengineStatusMessage = "当前视图未接入 Keychain 存储。"
+            return
+        }
+        let credentials = VolcengineCredentials(
+            appID: volcengineAppIDDraft,
+            accessToken: volcengineAccessTokenDraft,
+            resourceID: volcengineResourceIDDraft,
+            endpoint: volcengineEndpointDraft
+        )
+        do {
+            availability = try volcengineActions.save(credentials)
+            // 保存成功后立即清空内存中的 Access Token 草稿，避免明文长期滞留或回显。
+            volcengineAccessTokenDraft = ""
+            volcengineAppIDDraft = ""
+            volcengineResourceIDDraft = availability.volcengineResourceID
+            volcengineEndpointDraft = availability.volcengineEndpoint
+            volcengineStatusIsError = false
+            volcengineStatusMessage = availability.volcengineCredentialSource == .environment
+                ? "已保存至设备本地 Keychain（当前由环境变量优先覆盖），下次录音生效。"
+                : "已保存至设备本地 Keychain，下次录音立即生效。"
+            notifyStages()
+        } catch let error as VolcengineCredentialStoreError {
+            volcengineStatusIsError = true
+            volcengineStatusMessage = error.localizedDescription
+        } catch {
+            volcengineStatusIsError = true
+            volcengineStatusMessage = VolcengineCredentialStoreError.storageFailure.localizedDescription
+        }
+    }
+
+    public func clearVolcengineCredentials() {
+        guard let volcengineActions else {
+            volcengineStatusIsError = true
+            volcengineStatusMessage = "当前视图未接入 Keychain 存储。"
+            return
+        }
+        do {
+            availability = try volcengineActions.clear()
+            volcengineAppIDDraft = ""
+            volcengineAccessTokenDraft = ""
+            volcengineResourceIDDraft = availability.volcengineResourceID
+            volcengineEndpointDraft = availability.volcengineEndpoint
+            volcengineStatusIsError = false
+            volcengineStatusMessage = availability.volcengineConfigured
+                ? "已清除 Keychain 凭据（当前仍使用\(availability.volcengineCredentialSource.displayName)）。"
+                : "已清除设备本地 Keychain 中的豆包凭据。"
+            notifyStages()
+        } catch {
+            volcengineStatusIsError = true
+            volcengineStatusMessage = VolcengineCredentialStoreError.storageFailure.localizedDescription
+        }
     }
 
     public func saveStreamDeployments() async {

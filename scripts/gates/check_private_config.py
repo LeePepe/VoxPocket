@@ -18,6 +18,9 @@ def main():
     template = json.loads((root / "config.example.json").read_text())
     if template["azure"]["apiKey"] != "" or template["azure"]["endpoint"] != "https://example.invalid":
         sys.exit("Model configuration template must contain placeholders only.")
+    volcengine = template.get("volcengine")
+    if volcengine is not None and (volcengine.get("appID", "") != "" or volcengine.get("accessToken", "") != ""):
+        sys.exit("Volcengine model configuration template must contain empty credential placeholders only.")
     if args.bundle:
         if not args.bundle.is_dir() or args.bundle.suffix != ".app":
             sys.exit("Expected an existing .app bundle.")

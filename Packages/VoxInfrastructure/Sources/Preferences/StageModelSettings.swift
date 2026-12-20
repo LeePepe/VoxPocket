@@ -37,11 +37,13 @@ public enum TextModelSelection: String, Codable, CaseIterable, Sendable {
 public enum RealtimeStreamModelKind: String, Codable, CaseIterable, Sendable {
     case gptRealtime
     case maiTranscribe2
+    case volcengineSeedASR
 
     public var displayName: String {
         switch self {
         case .gptRealtime: return "GPT 流式转写 (gpt-live-transcribe)"
         case .maiTranscribe2: return "MAI-Transcribe-2 流式转写"
+        case .volcengineSeedASR: return "豆包 Seed-ASR"
         }
     }
 }
@@ -122,12 +124,17 @@ public struct StageModelSettings: Equatable, Sendable {
                     autoDetectLanguage: autoDetect)
     }
 
-    public func effectiveRealtimeStreamModel(gptDefault: String = "", maiDefault: String = "") -> RealtimeStreamModelKind {
+    public func effectiveRealtimeStreamModel(
+        gptDefault: String = "",
+        maiDefault: String = "",
+        volcengineConfigured: Bool = false
+    ) -> RealtimeStreamModelKind {
         if hasExplicitRealtimeStreamModel { return realtimeStreamModel }
         let gpt = !gptRealtimeDeployment.isEmpty ? gptRealtimeDeployment : Self.sanitizedDeployment(gptDefault)
         let mai = !maiRealtimeDeployment.isEmpty ? maiRealtimeDeployment : Self.sanitizedDeployment(maiDefault)
         if !mai.isEmpty { return .maiTranscribe2 }
         if !gpt.isEmpty { return .gptRealtime }
+        if volcengineConfigured { return .volcengineSeedASR }
         return .maiTranscribe2
     }
 
@@ -139,6 +146,8 @@ public struct StageModelSettings: Equatable, Sendable {
             candidates = [maiRealtimeDeployment, maiDefault, realtimeDeployment, legacyDefault]
         case .gptRealtime:
             candidates = [gptRealtimeDeployment, gptDefault, realtimeDeployment, legacyDefault]
+        case .volcengineSeedASR:
+            return ""
         }
         for candidate in candidates {
             let trimmed = candidate.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -168,11 +177,21 @@ public struct ModelSettingsAvailability: Equatable, Sendable {
     public let textConfigured: Bool
     public let textModelName: String
     public let appleIntelligenceAvailable: Bool
+    public let volcengineConfigured: Bool
+    public let volcengineCredentialSource: VolcengineCredentialSource
+    public let volcengineMaskedAppID: String
+    public let volcengineResourceID: String
+    public let volcengineEndpoint: String
 
     public init(batchConfigured: Bool = false, realtimeCredentialsConfigured: Bool = false,
                 realtimeDeployment: String = "", textConfigured: Bool = false, textModelName: String = "",
                 gptRealtimeDeployment: String = "", maiRealtimeDeployment: String = "",
-                appleIntelligenceAvailable: Bool = false) {
+                appleIntelligenceAvailable: Bool = false,
+                volcengineConfigured: Bool = false,
+                volcengineCredentialSource: VolcengineCredentialSource = .none,
+                volcengineMaskedAppID: String = "",
+                volcengineResourceID: String = "",
+                volcengineEndpoint: String = "") {
         self.batchConfigured = batchConfigured
         self.realtimeCredentialsConfigured = realtimeCredentialsConfigured
         self.realtimeDeployment = realtimeDeployment
@@ -181,5 +200,10 @@ public struct ModelSettingsAvailability: Equatable, Sendable {
         self.textConfigured = textConfigured
         self.textModelName = textModelName
         self.appleIntelligenceAvailable = appleIntelligenceAvailable
+        self.volcengineConfigured = volcengineConfigured
+        self.volcengineCredentialSource = volcengineCredentialSource
+        self.volcengineMaskedAppID = volcengineMaskedAppID
+        self.volcengineResourceID = volcengineResourceID
+        self.volcengineEndpoint = volcengineEndpoint
     }
 }

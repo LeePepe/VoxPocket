@@ -366,6 +366,68 @@ final class LLMProviderSettingsViewModelTests: XCTestCase {
             XCTAssertTrue(model.speechStatus.contains("回退仅用云端"))
         }
     }
+
+    func testVolcengineSeedASRSelectionSaveClearAndAvailabilityRefreshWithoutAzure() async throws {
+        try await PreferenceFixture.withFreshSuite { fixture in
+            let defaults = try fixture.defaults()
+            let store = UserDefaultsPreferencesStore(defaults: defaults)
+            let credStore = InMemoryVolcengineCredentialStore()
+            let actions = VolcengineCredentialsActions.backed(by: credStore) { stored in
+                ModelSettingsAvailability(
+                    batchConfigured: false,
+                    realtimeCredentialsConfigured: false,
+                    textConfigured: false,
+                    appleIntelligenceAvailable: true,
+                    volcengineConfigured: stored?.isComplete == true,
+                    volcengineCredentialSource: stored?.isComplete == true ? .keychain : .none,
+                    volcengineMaskedAppID: stored?.maskedAppID ?? "",
+                    volcengineResourceID: stored?.resourceID ?? "",
+                    volcengineEndpoint: stored?.endpoint ?? ""
+                )
+            }
+            let model = LLMProviderSettingsViewModel(
+                preferences: store,
+                availability: actions.refreshAvailability(),
+                volcengineActions: actions
+            )
+            await model.load()
+            await model.updateRealtimeStreamModel(.volcengineSeedASR)
+            XCTAssertEqual(model.realtimeStreamModel, .volcengineSeedASR)
+            XCTAssertFalse(model.realtimeReady)
+            XCTAssertTrue(model.hasSpeechWarning)
+            XCTAssertTrue(model.speechStatus.contains("豆包 Seed-ASR 未配置凭据"))
+
+            // 非法空凭据拒绝保存，状态保持未配置
+            model.volcengineAppIDDraft = "   "
+            model.volcengineAccessTokenDraft = ""
+            model.saveVolcengineCredentials()
+            XCTAssertTrue(model.volcengineStatusIsError)
+            XCTAssertFalse(model.realtimeReady)
+
+            // 保存有效凭据后立即就绪（无需 Azure Batch），且清空草稿避免明文滞留
+            model.volcengineAppIDDraft = "1234567890"
+            model.volcengineAccessTokenDraft = "fixture-secret-token-xyz"
+            model.volcengineResourceIDDraft = "volc.bigasr.sauc.duration"
+            model.saveVolcengineCredentials()
+            XCTAssertFalse(model.volcengineStatusIsError)
+            XCTAssertTrue(model.volcengineAppIDDraft.isEmpty)
+            XCTAssertTrue(model.volcengineAccessTokenDraft.isEmpty)
+            XCTAssertTrue(model.availability.volcengineConfigured)
+            XCTAssertEqual(model.availability.volcengineCredentialSource, .keychain)
+            XCTAssertEqual(model.availability.volcengineMaskedAppID, "12••••90")
+            XCTAssertTrue(model.realtimeReady)
+            XCTAssertFalse(model.hasSpeechWarning)
+            XCTAssertTrue(model.speechStatus.contains("豆包 Seed-ASR"))
+            XCTAssertFalse(model.volcengineConfigurationStatusText.contains("fixture-secret-token-xyz"))
+
+            // 清除凭据后立即刷新回未配置并触发告警
+            model.clearVolcengineCredentials()
+            XCTAssertFalse(model.availability.volcengineConfigured)
+            XCTAssertFalse(model.realtimeReady)
+            XCTAssertTrue(model.hasSpeechWarning)
+            XCTAssertNil(credStore.load())
+        }
+    }
 }
 
 @MainActor

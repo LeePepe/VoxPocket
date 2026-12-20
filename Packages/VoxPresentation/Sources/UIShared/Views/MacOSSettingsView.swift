@@ -109,6 +109,9 @@ public struct MacOSSettingsView: View {
         .onReceive(NotificationCenter.default.publisher(for: PreferencesNotification.stageModelsDidChange)) { _ in
             Task { await providerSettings.load() }
         }
+        .onReceive(NotificationCenter.default.publisher(for: PreferencesNotification.volcengineCredentialsDidChange)) { _ in
+            Task { await providerSettings.load() }
+        }
     }
 
     private var settingsTabs: some View {
@@ -438,7 +441,7 @@ struct MacOSTextSettingsPane: View {
             refinementSection
             if let status = localModelLoadingStatus { MacOSLocalModelSettingsSection(status: status) }
             Section {
-                Text("模型选择自动保存，下次录音生效，不改变正在处理的录音。密钥和服务地址仍由受保护的本机配置管理。")
+                Text("模型选择自动保存，下次录音生效，不改变正在处理的录音。豆包 Seed-ASR 凭据加密存于设备本地 Keychain（不同步 iCloud），Azure 配置仍由受保护的本机配置管理。")
                     .font(.callout).foregroundStyle(.secondary)
             } header: { Text("配置与数据") }
         }
@@ -488,29 +491,36 @@ struct MacOSTextSettingsPane: View {
                         }
                     }
                     .accessibilityIdentifier("vox.settings.realtimeStreamModel")
-                    DisclosureGroup("实时部署配置", isExpanded: $deploymentExpanded) {
-                        TextField("MAI-Transcribe-2 部署名", text: $viewModel.maiRealtimeDeploymentDraft,
-                                  prompt: Text(viewModel.availability.maiRealtimeDeployment
-                                               .isEmpty ? (viewModel.availability.realtimeDeployment.isEmpty
-                                                           ? "例如 example-mai-transcribe-2" : viewModel.availability.realtimeDeployment)
-                                                        : viewModel.availability.maiRealtimeDeployment))
-                            .textFieldStyle(.roundedBorder)
-                            .accessibilityIdentifier("vox.settings.maiRealtimeDeployment")
-                        TextField("GPT 流式部署名", text: $viewModel.gptRealtimeDeploymentDraft,
-                                  prompt: Text(viewModel.availability.gptRealtimeDeployment
-                                               .isEmpty ? (viewModel.availability.realtimeDeployment.isEmpty
-                                                           ? "例如 example-gpt-live" : viewModel.availability.realtimeDeployment)
-                                                        : viewModel.availability.gptRealtimeDeployment))
-                            .textFieldStyle(.roundedBorder)
-                            .accessibilityIdentifier("vox.settings.gptRealtimeDeployment")
-                        Button("保存部署配置") { Task { await viewModel.saveStreamDeployments() } }
-                            .accessibilityIdentifier("vox.settings.saveRealtimeDeployment")
-                        Text("部署名不一定等于模型名。留空使用本机配置；这里只保存部署名，不保存密钥。")
-                            .font(.caption).foregroundStyle(.secondary)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                        if let message = viewModel.deploymentMessage {
-                            Text(message).font(.caption)
-                                .accessibilityIdentifier("vox.settings.deploymentMessage")
+                    if viewModel.realtimeStreamModel == .volcengineSeedASR {
+                        VolcengineCredentialsSettingsSection(
+                            viewModel: viewModel,
+                            identifierPrefix: "vox.settings"
+                        )
+                    } else {
+                        DisclosureGroup("实时部署配置", isExpanded: $deploymentExpanded) {
+                            TextField("MAI-Transcribe-2 部署名", text: $viewModel.maiRealtimeDeploymentDraft,
+                                      prompt: Text(viewModel.availability.maiRealtimeDeployment
+                                                   .isEmpty ? (viewModel.availability.realtimeDeployment.isEmpty
+                                                               ? "例如 example-mai-transcribe-2" : viewModel.availability.realtimeDeployment)
+                                                            : viewModel.availability.maiRealtimeDeployment))
+                                .textFieldStyle(.roundedBorder)
+                                .accessibilityIdentifier("vox.settings.maiRealtimeDeployment")
+                            TextField("GPT 流式部署名", text: $viewModel.gptRealtimeDeploymentDraft,
+                                      prompt: Text(viewModel.availability.gptRealtimeDeployment
+                                                   .isEmpty ? (viewModel.availability.realtimeDeployment.isEmpty
+                                                               ? "例如 example-gpt-live" : viewModel.availability.realtimeDeployment)
+                                                            : viewModel.availability.gptRealtimeDeployment))
+                                .textFieldStyle(.roundedBorder)
+                                .accessibilityIdentifier("vox.settings.gptRealtimeDeployment")
+                            Button("保存部署配置") { Task { await viewModel.saveStreamDeployments() } }
+                                .accessibilityIdentifier("vox.settings.saveRealtimeDeployment")
+                            Text("部署名不一定等于模型名。留空使用本机配置；这里只保存部署名，不保存密钥。")
+                                .font(.caption).foregroundStyle(.secondary)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                            if let message = viewModel.deploymentMessage {
+                                Text(message).font(.caption)
+                                    .accessibilityIdentifier("vox.settings.deploymentMessage")
+                            }
                         }
                     }
                 } else if viewModel.speechModel == .batch && viewModel.convergenceStrategy != .localOnly {
