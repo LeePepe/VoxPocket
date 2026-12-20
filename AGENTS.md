@@ -98,11 +98,11 @@ emits but does not require. `iOS simulator` and `kimi-review` run on every PR an
 - Privacy (constitution IV): audio, transcripts, refined text & vocabulary never go into logs or
   telemetry (metrics only); content stays in app/Watch/Keyboard sandboxes, except user vocabulary
   synced via personal CloudKit Private DB (`iCloud.com.leepepe.voxpocket`) and opt-in ASR/LLM hints.
-- Secrets (constitution V): no keys or tokens in source. Keys come from environment
-  variables. Azure model credentials may come from the runtime-only sandbox file
-  `config.private.json` (owner-only 0600, excluded from backups, Git and app bundles,
-  contents and decoder errors never logged); only the empty `config.example.json` template
-  is committed. Read `docs/architecture/private-model-config.md` before touching it.
+- Secrets (constitution V): no keys/tokens in source; `VoxKit` reads no env/Keychain/files.
+  Env vars lead; configured cloud credentials (Azure, Volcengine) may come from sandbox
+  `config.private.json` (`0600`, no backup/Git/bundle/logs; commit empty `config.example.json`)
+  or App-shell device-local Keychain (`AfterFirstUnlockThisDeviceOnly`, no iCloud/UserDefaults/
+  App Group/logs/tests). Read `docs/architecture/private-model-config.md` before touching it.
 - No Microsoft/Azure resource identifiers, real endpoints, tenant IDs or other
   project-specific non-public values in Git (code, tests, fixtures, docs). Use synthetic
   `example-*` values; real values stay in gitignored local files with a committed template.
