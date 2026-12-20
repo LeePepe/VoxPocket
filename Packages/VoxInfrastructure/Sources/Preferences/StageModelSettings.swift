@@ -167,10 +167,12 @@ public struct ModelSettingsAvailability: Equatable, Sendable {
     public let maiRealtimeDeployment: String
     public let textConfigured: Bool
     public let textModelName: String
+    public let appleIntelligenceAvailable: Bool
 
     public init(batchConfigured: Bool = false, realtimeCredentialsConfigured: Bool = false,
                 realtimeDeployment: String = "", textConfigured: Bool = false, textModelName: String = "",
-                gptRealtimeDeployment: String = "", maiRealtimeDeployment: String = "") {
+                gptRealtimeDeployment: String = "", maiRealtimeDeployment: String = "",
+                appleIntelligenceAvailable: Bool = false) {
         self.batchConfigured = batchConfigured
         self.realtimeCredentialsConfigured = realtimeCredentialsConfigured
         self.realtimeDeployment = realtimeDeployment
@@ -178,5 +180,6 @@ public struct ModelSettingsAvailability: Equatable, Sendable {
         self.maiRealtimeDeployment = maiRealtimeDeployment
         self.textConfigured = textConfigured
         self.textModelName = textModelName
+        self.appleIntelligenceAvailable = appleIntelligenceAvailable
     }
 }

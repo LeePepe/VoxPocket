@@ -531,13 +531,13 @@ struct MacOSTextSettingsPane: View {
                     Text("Apple Intelligence").tag(LLMProviderSelection.appleIntelligence)
                     Text(viewModel.cloudModelLabel).tag(LLMProviderSelection.azureFoundry)
                 }
-                .disabled(!viewModel.refinementEnabled)
+                .disabled(!viewModel.refinementEnabled && viewModel.convergenceStrategy != .llmMerge)
                 .accessibilityIdentifier("vox.settings.llmProvider")
                 Text("关闭后将直接输出转写终稿。开启时云端模型会接收对应阶段的文本。")
                     .font(.callout).foregroundStyle(.secondary)
                 if viewModel.hasTextWarning {
                     Label {
-                        Text("合并或精炼所选的云端模型尚未配置，请检查本机模型配置。")
+                        Text(viewModel.textWarningMessage)
                     } icon: {
                         Image(systemName: "exclamationmark.triangle").foregroundStyle(.orange)
                     }

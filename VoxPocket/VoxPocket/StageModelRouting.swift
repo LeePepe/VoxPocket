@@ -1,6 +1,7 @@
 import Foundation
 import VoxCore
 import VoxKitBridge
+import VoxLLM
 import VoxWorkflow
 import Preferences
 import VoxSpeech
@@ -10,6 +11,11 @@ import VoxSpeechWhisperKit
 @MainActor
 enum StageModelRouting {
     typealias MergerFactory = @MainActor @Sendable (StageModelSettings) -> (any TranscriptionMerger)?
+    typealias AppleIntelligenceAvailabilityCheck = @Sendable () -> Bool
+
+    nonisolated static func defaultAppleIntelligenceAvailable() -> Bool {
+        AppleIntelligenceProvider().isAvailable
+    }
 
     static func makeTranscriber(
         environment: [String: String], preferences: any PreferencesStore, sdk: SDKHostConfiguration,
@@ -123,7 +129,10 @@ enum StageModelRouting {
         return .batch
     }
 
-    static func availability(environment: [String: String]) -> ModelSettingsAvailability {
+    static func availability(
+        environment: [String: String],
+        appleIntelligenceAvailable: AppleIntelligenceAvailabilityCheck = defaultAppleIntelligenceAvailable
+    ) -> ModelSettingsAvailability {
         let hasRealtimeCredentials = LLMAppConfig.realtimeTranscriptionConfig(environment: environment,
                                                                              deploymentOverride: "validation") != nil
         let textKey = LLMAppConfig.refinementAPIKey(environment: environment)
@@ -135,8 +144,42 @@ enum StageModelRouting {
             textConfigured: textConfigured,
             textModelName: textConfigured ? environment["AZURE_FOUNDRY_MODEL"] ?? "默认文本模型" : "",
             gptRealtimeDeployment: environment["AZURE_GPT_REALTIME_TRANSCRIPTION_DEPLOYMENT"] ?? "",
-            maiRealtimeDeployment: environment["AZURE_MAI_REALTIME_TRANSCRIPTION_DEPLOYMENT"] ?? ""
+            maiRealtimeDeployment: environment["AZURE_MAI_REALTIME_TRANSCRIPTION_DEPLOYMENT"] ?? "",
+            appleIntelligenceAvailable: appleIntelligenceAvailable()
         )
+    }
+
+    /// 构造受运行时可用性门控的 LLMTranscriptionMerger 工厂；
+    /// 任一所选文本模型（Azure Foundry 或 Apple Intelligence）不可用时返回 `nil`，安全回退仅用云端。
+    static func makeMergerFactory(
+        environment: [String: String],
+        availability: ModelSettingsAvailability,
+        sdk: SDKHostConfiguration,
+        azureFoundryConfigProvider: @escaping @Sendable ([String: String]) -> LLMProviderConfig?,
+        appleIntelligenceAvailable: @escaping AppleIntelligenceAvailabilityCheck = defaultAppleIntelligenceAvailable
+    ) -> MergerFactory {
+        { settings in
+            switch settings.refinement {
+            case .azureFoundry:
+                guard availability.textConfigured,
+                      let config = azureFoundryConfigProvider(environment) else {
+                    return nil
+                }
+                return LLMTranscriptionMerger(
+                    provider: AzureFoundryProvider(config: config, logger: sdk.logger),
+                    logger: sdk.logger
+                )
+            case .appleIntelligence:
+                guard appleIntelligenceAvailable() else {
+                    return nil
+                }
+                let provider = AppleIntelligenceProvider(logger: sdk.logger)
+                return LLMTranscriptionMerger(
+                    provider: provider,
+                    logger: sdk.logger
+                )
+            }
+        }
     }
 }
 

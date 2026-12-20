@@ -1526,9 +1526,12 @@ private struct IOSWorkspaceSettingsSheet: View {
                     }
                     .accessibilityIdentifier("vox.ios.settings.convergenceStrategy")
 
-                    Label(providerSettings.speechStatus, systemImage: "waveform")
+                    Label(
+                        providerSettings.speechStatus,
+                        systemImage: providerSettings.hasSpeechWarning ? "exclamationmark.triangle" : "waveform"
+                    )
                         .font(.footnote)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(providerSettings.hasSpeechWarning ? Color.orange : Color.secondary)
                         .accessibilityIdentifier("vox.ios.settings.speechStatus")
 
                     if providerSettings.speechModel == .realtime && providerSettings.convergenceStrategy != .localOnly {
@@ -1602,8 +1605,15 @@ private struct IOSWorkspaceSettingsSheet: View {
                             Text(provider.displayName).tag(provider)
                         }
                     }
-                    .disabled(!providerSettings.refinementEnabled)
+                    .disabled(!providerSettings.refinementEnabled && providerSettings.convergenceStrategy != .llmMerge)
                     .accessibilityIdentifier("vox.ios.settings.llmProvider")
+
+                    if providerSettings.hasTextWarning {
+                        Label(providerSettings.textWarningMessage, systemImage: "exclamationmark.triangle")
+                            .font(.footnote)
+                            .foregroundStyle(Color.orange)
+                            .accessibilityIdentifier("vox.ios.settings.textWarning")
+                    }
                 } header: {
                     Text("3 · 文本精炼与 Stage 4 待办拆解")
                 }

@@ -480,29 +480,19 @@ public final class ServiceContainer: ObservableObject {
         logger.debug("Initialized")
     }
 
-    private static func makeMergerFactory(
+    static func makeMergerFactory(
         environment: [String: String],
         availability: ModelSettingsAvailability,
-        sdk: SDKHostConfiguration
+        sdk: SDKHostConfiguration,
+        appleIntelligenceAvailable: @escaping StageModelRouting.AppleIntelligenceAvailabilityCheck = StageModelRouting.defaultAppleIntelligenceAvailable
     ) -> StageModelRouting.MergerFactory {
-        { settings in
-            switch settings.refinement {
-            case .azureFoundry:
-                guard availability.textConfigured,
-                      let config = Self.makeAzureFoundryConfig(environment: environment) else {
-                    return nil
-                }
-                return LLMTranscriptionMerger(
-                    provider: AzureFoundryProvider(config: config, logger: sdk.logger),
-                    logger: sdk.logger
-                )
-            case .appleIntelligence:
-                return LLMTranscriptionMerger(
-                    provider: AppleIntelligenceProvider(logger: sdk.logger),
-                    logger: sdk.logger
-                )
-            }
-        }
+        StageModelRouting.makeMergerFactory(
+            environment: environment,
+            availability: availability,
+            sdk: sdk,
+            azureFoundryConfigProvider: { env in Self.makeAzureFoundryConfig(environment: env) },
+            appleIntelligenceAvailable: appleIntelligenceAvailable
+        )
     }
 
     private static func makePrimaryTranscriber(
