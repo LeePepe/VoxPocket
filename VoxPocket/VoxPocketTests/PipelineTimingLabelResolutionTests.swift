@@ -116,4 +116,56 @@ final class PipelineTimingLabelResolutionTests: XCTestCase {
         XCTAssertEqual(appleLabels.asr, "Apple Speech")
         XCTAssertEqual(appleLabels.llm, "Apple Intelligence")
     }
+
+    func testResolvesOpenAICompatibleLabelsWithoutLeakingURLOrKey() {
+        let settings = StageModelSettings(
+            speech: .realtime,
+            localASR: .appleSpeech,
+            convergence: .cloudOnly,
+            refinement: .openAICompatible,
+            realtimeStreamModel: .volcengineSeedASR
+        )
+        let loopbackAvailability = ModelSettingsAvailability(
+            volcengineConfigured: true,
+            openAICompatibleConfigured: true,
+            openAICompatibleIsLoopback: true,
+            openAICompatibleCredentialSource: .keychain,
+            openAICompatibleBaseURL: "http://127.0.0.1:11434/v1",
+            openAICompatibleModel: "qwen3:4b",
+            openAICompatibleHasAPIKey: false
+        )
+        let preset = StagePresetMapping.preset(
+            settings: settings,
+            batchConfigured: false,
+            realtimeConfigured: false,
+            azureTextConfigured: false,
+            volcengineConfigured: true
+        )
+        let loopbackLabels = ServiceContainer.resolveProviderLabels(
+            settings: settings,
+            preset: preset,
+            availability: loopbackAvailability
+        )
+        XCTAssertEqual(loopbackLabels.asr, "豆包 Seed-ASR")
+        XCTAssertEqual(loopbackLabels.llm, "本地网关")
+        XCTAssertFalse(loopbackLabels.llm.contains("127.0.0.1"))
+        XCTAssertFalse(loopbackLabels.llm.contains("11434"))
+
+        let remoteAvailability = ModelSettingsAvailability(
+            volcengineConfigured: true,
+            openAICompatibleConfigured: true,
+            openAICompatibleIsLoopback: false,
+            openAICompatibleCredentialSource: .keychain,
+            openAICompatibleBaseURL: "https://gateway.example.invalid/v1",
+            openAICompatibleModel: "qwen2.5:7b",
+            openAICompatibleHasAPIKey: true
+        )
+        let remoteLabels = ServiceContainer.resolveProviderLabels(
+            settings: settings,
+            preset: preset,
+            availability: remoteAvailability
+        )
+        XCTAssertEqual(remoteLabels.llm, "OpenAI 兼容")
+        XCTAssertFalse(remoteLabels.llm.contains("gateway.example.invalid"))
+    }
 }

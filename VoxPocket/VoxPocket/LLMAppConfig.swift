@@ -18,6 +18,7 @@ enum LLMAppConfig {
     private(set) static var privateFileEnvironment: [String: String] = [:]
     private(set) static var initialStageModelSettings = StageModelSettings()
     static var volcengineCredentialStore: any VolcengineCredentialStore = KeychainVolcengineCredentialStore()
+    static var openAICompatibleCredentialStore: any OpenAICompatibleLLMCredentialStore = KeychainOpenAICompatibleLLMCredentialStore()
     private static let configurationTask = Task {
         try await DefaultPrivateModelConfigurationLoader().load(environment: ProcessInfo.processInfo.environment)
     }
@@ -26,6 +27,7 @@ enum LLMAppConfig {
     static func loadRuntimeConfiguration() async throws {
         let configuration = try await configurationTask.value
         _ = await volcengineCredentialStore.loadAsync()
+        _ = await openAICompatibleCredentialStore.loadAsync()
         processEnvironment = ProcessInfo.processInfo.environment
         privateFileEnvironment = configuration.privateFileEnvironmentValues
         runtimeEnvironment = configuration.environmentValues
@@ -34,8 +36,9 @@ enum LLMAppConfig {
         let speechReady = transcriptionConfig(environment: runtimeEnvironment) != nil
         let volcengineReady = volcengineRealtimeTranscriptionConfig(environment: runtimeEnvironment) != nil
         let textReady = refinementAPIKey(environment: runtimeEnvironment) != nil && azureEndpoint != nil
+        let openAICompatibleReady = openAICompatibleLLMConfig(environment: runtimeEnvironment) != nil
         Logger(subsystem: "com.leepepe.voxpocket", category: "ModelConfiguration")
-            .info("source=\(source, privacy: .public) transcription_ready=\(speechReady) volcengine_ready=\(volcengineReady) refinement_ready=\(textReady)")
+            .info("source=\(source, privacy: .public) transcription_ready=\(speechReady) volcengine_ready=\(volcengineReady) refinement_ready=\(textReady) openai_compatible_ready=\(openAICompatibleReady)")
     }
 
     // MARK: - Volcengine Seed-ASR 凭据优先级（env > Keychain > config.private.json）
@@ -168,6 +171,119 @@ enum LLMAppConfig {
             resourceID: resourceID,
             endpoint: endpoint
         )
+    }
+
+    // MARK: - OpenAI-Compatible LLM 网关凭据优先级（env > Keychain > config.private.json）
+
+    struct ResolvedOpenAICompatibleCredentials: Equatable, Sendable {
+        let credentials: OpenAICompatibleLLMCredentials?
+        let source: OpenAICompatibleLLMCredentialSource
+    }
+
+    /// 解析本地 / 自定义 OpenAI-compatible HTTP 网关配置：
+    /// 1. 进程环境变量（`VOX_OPENAI_COMPATIBLE_BASE_URL`、`VOX_OPENAI_COMPATIBLE_MODEL`、可选 `VOX_OPENAI_COMPATIBLE_API_KEY`）
+    /// 2. 设备本地 Apple Keychain（设置页保存，实时生效无需重启）
+    /// 3. 沙箱 `config.private.json`（`openAICompatible` 段）
+    static func resolvedOpenAICompatibleCredentials(
+        environment: [String: String]? = nil,
+        privateFileEnvironment explicitPrivateFileEnv: [String: String]? = nil,
+        credentialStore: (any OpenAICompatibleLLMCredentialStore)? = nil
+    ) -> ResolvedOpenAICompatibleCredentials {
+        let store = credentialStore ?? openAICompatibleCredentialStore
+        let envSource: [String: String]
+        let fileSource: [String: String]
+        if let environment {
+            if let explicitPrivateFileEnv {
+                envSource = environment
+                fileSource = explicitPrivateFileEnv
+            } else if environment == runtimeEnvironment, !privateFileEnvironment.isEmpty {
+                envSource = processEnvironment
+                fileSource = privateFileEnvironment
+            } else {
+                envSource = environment
+                fileSource = [:]
+            }
+        } else {
+            envSource = processEnvironment
+            fileSource = privateFileEnvironment
+        }
+
+        if let envCreds = openAICompatibleCredentials(from: envSource) {
+            return ResolvedOpenAICompatibleCredentials(credentials: envCreds, source: .environment)
+        }
+        if let stored = store.load(), stored.isComplete {
+            return ResolvedOpenAICompatibleCredentials(credentials: stored, source: .keychain)
+        }
+        if let fileCreds = openAICompatibleCredentials(from: fileSource) {
+            return ResolvedOpenAICompatibleCredentials(credentials: fileCreds, source: .privateFile)
+        }
+        return ResolvedOpenAICompatibleCredentials(credentials: nil, source: .none)
+    }
+
+    static func openAICompatibleLLMConfig(
+        environment: [String: String]? = nil,
+        privateFileEnvironment: [String: String]? = nil,
+        credentialStore: (any OpenAICompatibleLLMCredentialStore)? = nil
+    ) -> OpenAICompatibleLLMConfig? {
+        let resolved = resolvedOpenAICompatibleCredentials(
+            environment: environment,
+            privateFileEnvironment: privateFileEnvironment,
+            credentialStore: credentialStore
+        )
+        guard let creds = resolved.credentials,
+              let baseURL = creds.parsedBaseURL else {
+            return nil
+        }
+        let apiKey: Credential? = creds.hasAPIKey ? Credential(rawValue: creds.apiKey) : nil
+        let config = OpenAICompatibleLLMConfig(
+            baseURL: baseURL,
+            model: creds.model,
+            apiKey: apiKey
+        )
+        return config.isValid ? config : nil
+    }
+
+    /// 在后台异步保存本地 / OpenAI-compatible 网关配置（及可选 API Key）至设备本地 Keychain，并广播通知立即生效。
+    static func saveOpenAICompatibleCredentials(
+        _ credentials: OpenAICompatibleLLMCredentials,
+        credentialStore: (any OpenAICompatibleLLMCredentialStore)? = nil,
+        notificationCenter: NotificationCenter = .default
+    ) async throws {
+        let store = credentialStore ?? openAICompatibleCredentialStore
+        try await store.saveAsync(credentials)
+        notificationCenter.post(name: PreferencesNotification.openAICompatibleCredentialsDidChange, object: nil)
+    }
+
+    /// 在后台异步清除设备本地 Keychain 中的 OpenAI-compatible 网关配置并广播通知。
+    static func clearOpenAICompatibleCredentials(
+        credentialStore: (any OpenAICompatibleLLMCredentialStore)? = nil,
+        notificationCenter: NotificationCenter = .default
+    ) async throws {
+        let store = credentialStore ?? openAICompatibleCredentialStore
+        try await store.clearAsync()
+        notificationCenter.post(name: PreferencesNotification.openAICompatibleCredentialsDidChange, object: nil)
+    }
+
+    /// 在后台刷新设备本地 Keychain 缓存快照（避免在主线程触发 `SecItemCopyMatching`）。
+    static func refreshOpenAICompatibleCredentialsCache(
+        credentialStore: (any OpenAICompatibleLLMCredentialStore)? = nil
+    ) async {
+        let store = credentialStore ?? openAICompatibleCredentialStore
+        _ = await store.loadAsync()
+    }
+
+    private static func openAICompatibleCredentials(from source: [String: String]) -> OpenAICompatibleLLMCredentials? {
+        guard let rawBaseURL = nonempty(source["VOX_OPENAI_COMPATIBLE_BASE_URL"]),
+              let rawModel = nonempty(source["VOX_OPENAI_COMPATIBLE_MODEL"]) else {
+            return nil
+        }
+        let rawAPIKey = nonempty(source["VOX_OPENAI_COMPATIBLE_API_KEY"]) ?? ""
+        let candidate = OpenAICompatibleLLMCredentials(
+            baseURL: rawBaseURL,
+            model: rawModel,
+            apiKey: rawAPIKey
+        )
+        return candidate.isComplete ? candidate : nil
     }
 
     // MARK: - Transcriber

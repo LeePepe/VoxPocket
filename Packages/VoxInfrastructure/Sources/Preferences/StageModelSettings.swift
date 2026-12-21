@@ -31,7 +31,15 @@ public enum ConvergenceStrategy: String, Codable, CaseIterable, Sendable {
 }
 
 public enum TextModelSelection: String, Codable, CaseIterable, Sendable {
-    case appleIntelligence, azureFoundry
+    case appleIntelligence, azureFoundry, openAICompatible
+
+    public var displayName: String {
+        switch self {
+        case .appleIntelligence: return "Apple Intelligence"
+        case .azureFoundry: return "Azure Foundry"
+        case .openAICompatible: return "本地 / OpenAI 兼容网关"
+        }
+    }
 }
 
 public enum RealtimeStreamModelKind: String, Codable, CaseIterable, Sendable {
@@ -182,6 +190,12 @@ public struct ModelSettingsAvailability: Equatable, Sendable {
     public let volcengineMaskedAppID: String
     public let volcengineResourceID: String
     public let volcengineEndpoint: String
+    public let openAICompatibleConfigured: Bool
+    public let openAICompatibleIsLoopback: Bool
+    public let openAICompatibleCredentialSource: OpenAICompatibleLLMCredentialSource
+    public let openAICompatibleBaseURL: String
+    public let openAICompatibleModel: String
+    public let openAICompatibleHasAPIKey: Bool
 
     public init(batchConfigured: Bool = false, realtimeCredentialsConfigured: Bool = false,
                 realtimeDeployment: String = "", textConfigured: Bool = false, textModelName: String = "",
@@ -191,7 +205,13 @@ public struct ModelSettingsAvailability: Equatable, Sendable {
                 volcengineCredentialSource: VolcengineCredentialSource = .none,
                 volcengineMaskedAppID: String = "",
                 volcengineResourceID: String = "",
-                volcengineEndpoint: String = "") {
+                volcengineEndpoint: String = "",
+                openAICompatibleConfigured: Bool = false,
+                openAICompatibleIsLoopback: Bool = false,
+                openAICompatibleCredentialSource: OpenAICompatibleLLMCredentialSource = .none,
+                openAICompatibleBaseURL: String = "",
+                openAICompatibleModel: String = "",
+                openAICompatibleHasAPIKey: Bool = false) {
         self.batchConfigured = batchConfigured
         self.realtimeCredentialsConfigured = realtimeCredentialsConfigured
         self.realtimeDeployment = realtimeDeployment
@@ -205,5 +225,11 @@ public struct ModelSettingsAvailability: Equatable, Sendable {
         self.volcengineMaskedAppID = volcengineMaskedAppID
         self.volcengineResourceID = volcengineResourceID
         self.volcengineEndpoint = volcengineEndpoint
+        self.openAICompatibleConfigured = openAICompatibleConfigured
+        self.openAICompatibleIsLoopback = openAICompatibleIsLoopback
+        self.openAICompatibleCredentialSource = openAICompatibleCredentialSource
+        self.openAICompatibleBaseURL = openAICompatibleBaseURL
+        self.openAICompatibleModel = openAICompatibleModel
+        self.openAICompatibleHasAPIKey = openAICompatibleHasAPIKey
     }
 }

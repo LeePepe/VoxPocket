@@ -20,6 +20,7 @@ public final class VoxWorkspaceViewModel: ObservableObject, VoxWorkspaceViewStat
     public let dictionaryUseCase: (any VoiceDictionaryUseCase)?
     public let modelSettingsAvailability: ModelSettingsAvailability
     public let volcengineCredentialsActions: VolcengineCredentialsActions?
+    public let openAICompatibleCredentialsActions: OpenAICompatibleCredentialsActions?
     private var reloadTask: Task<Void, Never>?
     private var captureStartTask: Task<Bool, Never>?
     private var captureGeneration = UUID()
@@ -67,6 +68,7 @@ public final class VoxWorkspaceViewModel: ObservableObject, VoxWorkspaceViewStat
         defaultCaptureMode: CaptureMode = .text,
         modelSettingsAvailability: ModelSettingsAvailability = .init(),
         volcengineCredentialsActions: VolcengineCredentialsActions? = nil,
+        openAICompatibleCredentialsActions: OpenAICompatibleCredentialsActions? = nil,
         onCopyTextToClipboard: (@MainActor @Sendable (String) -> Void)? = nil,
         captureRecorder: (@Sendable (_ mode: CaptureMode) async throws -> (rawTranscript: String, refinedText: String, localAudioFileName: String?, durationSeconds: TimeInterval))? = nil,
         recordingUseCase: (any RecordingUseCase)? = nil,
@@ -85,6 +87,7 @@ public final class VoxWorkspaceViewModel: ObservableObject, VoxWorkspaceViewStat
         self.selectedCaptureMode = defaultCaptureMode
         self.modelSettingsAvailability = modelSettingsAvailability
         self.volcengineCredentialsActions = volcengineCredentialsActions
+        self.openAICompatibleCredentialsActions = openAICompatibleCredentialsActions
         self.onCopyTextToClipboard = onCopyTextToClipboard
         self.captureRecorder = captureRecorder
         self.recordingUseCase = recordingUseCase

@@ -72,6 +72,8 @@ extension DefaultRefinementUseCase: RefinementUseCase {
             return "Azure Foundry"
         case .appleIntelligence:
             return "Apple Intelligence"
+        case .openAICompatible:
+            return "OpenAI 兼容网关"
         case .none:
             return nil
         }

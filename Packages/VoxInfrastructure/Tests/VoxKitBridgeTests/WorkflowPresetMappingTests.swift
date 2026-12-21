@@ -351,6 +351,109 @@ final class WorkflowPresetMappingTests: XCTestCase {
         XCTAssertEqual(binding.currentStreamModel, .volcengineSeedASR)
         XCTAssertTrue(binding.preset.speech.nodes.contains { $0.kind == .speechVolcengineRealtime })
     }
+
+    func testOpenAICompatiblePresetMappingAndRunnerConfigurationReadiness() async throws {
+        let settings = StageModelSettings(
+            speech: .realtime,
+            convergence: .cloudOnly,
+            refinement: .openAICompatible
+        )
+        let preset = StagePresetMapping.preset(
+            settings: settings,
+            batchConfigured: true,
+            realtimeConfigured: true,
+            azureTextConfigured: false,
+            volcengineConfigured: false
+        )
+        XCTAssertTrue(preset.refine.nodes.contains { $0.kind == .llmOpenAICompatible })
+        XCTAssertEqual(
+            preset.exportedPipeline(batchConfigured: true, realtimeConfigured: true, azureTextConfigured: false).refine,
+            LLMProviderType.openAICompatible.rawValue
+        )
+
+        // 未配置 OpenAI-compatible 网关时 runner 必须标记不可用并拒绝静默回退
+        let unconfiguredRunner = RefineWorkflowRunner(
+            preset: preset,
+            configuration: WorkflowExecutionConfiguration(),
+            azureTextConfigured: false
+        )
+        XCTAssertEqual(unconfiguredRunner.currentProviderType, .openAICompatible)
+        XCTAssertFalse(unconfiguredRunner.isConfigured)
+        do {
+            _ = try await unconfiguredRunner.refine(RefinementRequest(text: "synthetic input"))
+            XCTFail("Unconfigured openAICompatible must throw unavailable")
+        } catch let error as RefineWorkflowConfigurationError {
+            XCTAssertEqual(error, .unavailable)
+        }
+
+        // 注入有效 loopback OpenAI-compatible 配置（无 API Key）后立即就绪
+        let compatConfig = OpenAICompatibleLLMConfig(
+            baseURL: URL(string: "http://127.0.0.1:11434/v1")!,
+            model: "qwen3:4b",
+            apiKey: nil
+        )
+        let configuredRunner = RefineWorkflowRunner(
+            preset: preset,
+            configuration: WorkflowExecutionConfiguration(openAICompatibleLLMConfig: compatConfig),
+            azureTextConfigured: false
+        )
+        XCTAssertEqual(configuredRunner.currentProviderType, .openAICompatible)
+        XCTAssertTrue(configuredRunner.isConfigured)
+
+        // iOS preset mapping 同样将 refine 节点路由至 llmOpenAICompatible
+        let iosPreset = IOSPresetMapping.preset(
+            batchConfigured: false,
+            realtimeConfigured: false,
+            volcengineConfigured: true,
+            azureTextConfigured: false,
+            speech: .realtime,
+            streamModel: .volcengineSeedASR,
+            convergence: .cloudOnly,
+            provider: .openAICompatible
+        )
+        XCTAssertTrue(iosPreset.refine.nodes.contains { $0.kind == .llmOpenAICompatible })
+    }
+
+    @MainActor
+    func testIOSPreferenceBindingRespondsToOpenAICompatibleSelectionAndCredentialNotifications() async {
+        let suite = "WorkflowPresetMappingTests.OpenAICompatible.\(UUID())"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite) }
+        let store = UserDefaultsPreferencesStore(defaults: defaults)
+        await store.setValue(LLMProviderType.openAICompatible.rawValue, for: .llmProvider)
+        let center = NotificationCenter()
+        let openAIReady = Mutex(false)
+        let runner = RefineWorkflowRunner(preset: .hybridAzure, configuration: WorkflowExecutionConfiguration(), azureTextConfigured: false)
+        let binding = IOSPresetPreferenceBinding(
+            batchConfigured: false,
+            realtimeConfigured: false,
+            azureTextConfigured: false,
+            openAICompatibleConfiguredProvider: { openAIReady.withLock { $0 } },
+            preferences: store,
+            notificationCenter: center,
+            onPresetChange: { preset in
+                let isReady = openAIReady.withLock { $0 }
+                let config = isReady
+                    ? WorkflowExecutionConfiguration(openAICompatibleLLMConfig: OpenAICompatibleLLMConfig(
+                        baseURL: URL(string: "http://127.0.0.1:11434/v1")!,
+                        model: "qwen3:4b"
+                    ))
+                    : WorkflowExecutionConfiguration()
+                runner.configure(preset: preset, configuration: config, azureTextConfigured: false, openAICompatibleConfigured: isReady)
+            }
+        )
+        await binding.waitForPendingChanges()
+        XCTAssertEqual(binding.currentProvider, .openAICompatible)
+        XCTAssertEqual(binding.currentSettings.refinement, .openAICompatible)
+        XCTAssertEqual(runner.currentProviderType, .openAICompatible)
+        XCTAssertFalse(runner.isConfigured)
+
+        openAIReady.withLock { $0 = true }
+        center.post(name: PreferencesNotification.openAICompatibleCredentialsDidChange, object: nil)
+        await binding.waitForPendingChanges()
+        XCTAssertEqual(runner.currentProviderType, .openAICompatible)
+        XCTAssertTrue(runner.isConfigured)
+    }
 }
 
 private struct MappingProbeHandler: WorkflowNodeHandler {
