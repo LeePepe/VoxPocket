@@ -59,8 +59,8 @@ scripts/verify --policy   # policy only; scripts/verify --layer VoxDomain = one 
 ```
 - LokiKit is the SwiftPM remote dependency https://github.com/LeePepe/shared-telemetry exact `0.2.0`; tag
   `8d85333eb3c039378f116f082d0f59b0b08207a5` → `903f4b9bc01cfcfeba3ce96e13519d841781b40a` is integrity evidence.
-  VoxKit is `https://github.com/LeePepe/VoxKit` exact `0.2.1`; tag `694290b61ef6589813ddac8070f668673b7cd53e` →
-  `6c166772d57571062236429f638c7bd9de932778`. Local overrides via `swift package edit VoxKit --path ../VoxKit`
+  VoxKit is `https://github.com/LeePepe/VoxKit` exact `0.2.2`; tag `5fe7008890ea932fe167f218d4108aec503dcb8e` →
+  `94e207e627e81967c521d998804eb89aa9cbca4a`. Local overrides via `swift package edit VoxKit --path ../VoxKit`
   or Xcode local package override must never be committed. Only `../AppleUITesting` lives next to the repository.
   `scripts/verify` runs `scripts/ci/fetch-external-deps.sh`, which checks out AppleUITesting at its pinned SHA when
   missing. `scripts/verify` needs Python 3.11+ first on `PATH`.
@@ -123,7 +123,7 @@ repository-contract deviation; it creates no broader exception.
 
 - `shared-ci` `838e10a059979e6732446cb26edc95d173cc7e3a` — https://github.com/LeePepe/shared-ci/blob/838e10a059979e6732446cb26edc95d173cc7e3a/ai/
 - `shared-telemetry` `0.2.0` (`LokiKit`, tag `v0.2.0` `8d85333eb3c039378f116f082d0f59b0b08207a5` → `903f4b9bc01cfcfeba3ce96e13519d841781b40a`, guarded in `scripts/ci/fetch-external-deps.sh`) — https://github.com/LeePepe/shared-telemetry/tree/0.2.0/ai/ (https://github.com/LeePepe/shared-telemetry/blob/v0.2.0/ai/)
-- `VoxKit` `0.2.1` (tag `0.2.1` `694290b61ef6589813ddac8070f668673b7cd53e` → `6c166772d57571062236429f638c7bd9de932778`, guarded in `scripts/ci/fetch-external-deps.sh`) — https://github.com/LeePepe/VoxKit/blob/0.2.1/ai/
+- `VoxKit` `0.2.2` (tag `0.2.2` `5fe7008890ea932fe167f218d4108aec503dcb8e` → `94e207e627e81967c521d998804eb89aa9cbca4a`, guarded in `scripts/ci/fetch-external-deps.sh`) — https://github.com/LeePepe/VoxKit/blob/0.2.2/ai/
 - AppleUITesting at `e6be2fcdf83341a9f3000a4cc489237655461a07` (`scripts/ci/fetch-external-deps.sh`).
 
 ## Delivery

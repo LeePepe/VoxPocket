@@ -123,8 +123,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/LeePepe/VoxKit.git",
       "state" : {
-        "revision" : "6c166772d57571062236429f638c7bd9de932778",
-        "version" : "0.2.1"
+        "revision" : "94e207e627e81967c521d998804eb89aa9cbca4a",
+        "version" : "0.2.2"
       }
     },
     {

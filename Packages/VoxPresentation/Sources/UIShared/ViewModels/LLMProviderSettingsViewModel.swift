@@ -4,6 +4,7 @@ import Preferences
 public enum LLMProviderSelection: String, CaseIterable, Codable, Sendable {
     case appleIntelligence
     case azureFoundry
+    case openAICompatible
 
     public var displayName: String {
         switch self {
@@ -11,7 +12,56 @@ public enum LLMProviderSelection: String, CaseIterable, Codable, Sendable {
             return "Apple Intelligence"
         case .azureFoundry:
             return "Azure Foundry"
+        case .openAICompatible:
+            return "本地 / OpenAI 兼容网关"
         }
+    }
+}
+
+/// 本地 / 自定义 OpenAI-compatible 网关配置与可选 API Key UI 动作契约，由 App 壳注入异步设备本地 Keychain 保存/清除与可用性刷新。
+public struct OpenAICompatibleCredentialsActions: Sendable {
+    public let save: @Sendable (OpenAICompatibleLLMCredentials) async throws -> ModelSettingsAvailability
+    public let clear: @Sendable () async throws -> ModelSettingsAvailability
+    public let refreshAvailability: @Sendable () async -> ModelSettingsAvailability
+
+    public init(
+        save: @escaping @Sendable (OpenAICompatibleLLMCredentials) async throws -> ModelSettingsAvailability,
+        clear: @escaping @Sendable () async throws -> ModelSettingsAvailability,
+        refreshAvailability: @escaping @Sendable () async -> ModelSettingsAvailability
+    ) {
+        self.save = save
+        self.clear = clear
+        self.refreshAvailability = refreshAvailability
+    }
+
+    public static func backed(
+        by store: any OpenAICompatibleLLMCredentialStore,
+        baseAvailability: @escaping @MainActor @Sendable (OpenAICompatibleLLMCredentials?) -> ModelSettingsAvailability
+    ) -> OpenAICompatibleCredentialsActions {
+        OpenAICompatibleCredentialsActions(
+            save: { credentials in
+                try await store.saveAsync(credentials)
+                let loaded = await store.loadAsync()
+                return await MainActor.run {
+                    NotificationCenter.default.post(name: PreferencesNotification.openAICompatibleCredentialsDidChange, object: nil)
+                    return baseAvailability(loaded)
+                }
+            },
+            clear: {
+                try await store.clearAsync()
+                let loaded = await store.loadAsync()
+                return await MainActor.run {
+                    NotificationCenter.default.post(name: PreferencesNotification.openAICompatibleCredentialsDidChange, object: nil)
+                    return baseAvailability(loaded)
+                }
+            },
+            refreshAvailability: {
+                let loaded = await store.loadAsync()
+                return await MainActor.run {
+                    baseAvailability(loaded)
+                }
+            }
+        )
     }
 }
 
@@ -84,6 +134,12 @@ public final class LLMProviderSettingsViewModel: ObservableObject {
     @Published public private(set) var volcengineStatusMessage: String?
     @Published public private(set) var volcengineStatusIsError: Bool = false
     @Published public private(set) var isMutatingVolcengineCredentials: Bool = false
+    @Published public var openAICompatibleBaseURLDraft = ""
+    @Published public var openAICompatibleModelDraft = ""
+    @Published public var openAICompatibleAPIKeyDraft = ""
+    @Published public private(set) var openAICompatibleStatusMessage: String?
+    @Published public private(set) var openAICompatibleStatusIsError: Bool = false
+    @Published public private(set) var isMutatingOpenAICompatibleCredentials: Bool = false
     @Published public private(set) var availability: ModelSettingsAvailability
     private var savedRealtimeDeployment = ""
     private var savedGPTRealtimeDeployment = ""
@@ -92,20 +148,28 @@ public final class LLMProviderSettingsViewModel: ObservableObject {
 
     private let preferences: UserDefaultsPreferencesStore
     private let volcengineActions: VolcengineCredentialsActions?
+    private let openAICompatibleActions: OpenAICompatibleCredentialsActions?
 
     public init(preferences: UserDefaultsPreferencesStore = .shared,
                 availability: ModelSettingsAvailability = .init(),
-                volcengineActions: VolcengineCredentialsActions? = nil) {
+                volcengineActions: VolcengineCredentialsActions? = nil,
+                openAICompatibleActions: OpenAICompatibleCredentialsActions? = nil) {
         self.preferences = preferences
         self.availability = availability
         self.volcengineActions = volcengineActions
+        self.openAICompatibleActions = openAICompatibleActions
         self.volcengineResourceIDDraft = availability.volcengineResourceID
         self.volcengineEndpointDraft = availability.volcengineEndpoint
+        self.openAICompatibleBaseURLDraft = availability.openAICompatibleBaseURL
+        self.openAICompatibleModelDraft = availability.openAICompatibleModel
     }
 
     public func load() async {
         if let volcengineActions {
             availability = await volcengineActions.refreshAvailability()
+        }
+        if let openAICompatibleActions {
+            availability = await openAICompatibleActions.refreshAvailability()
         }
         let stored: String = await preferences.getValue(
             for: .llmProvider,
@@ -136,6 +200,12 @@ public final class LLMProviderSettingsViewModel: ObservableObject {
         if volcengineEndpointDraft.isEmpty && !availability.volcengineEndpoint.isEmpty {
             volcengineEndpointDraft = availability.volcengineEndpoint
         }
+        if openAICompatibleBaseURLDraft.isEmpty && !availability.openAICompatibleBaseURL.isEmpty {
+            openAICompatibleBaseURLDraft = availability.openAICompatibleBaseURL
+        }
+        if openAICompatibleModelDraft.isEmpty && !availability.openAICompatibleModel.isEmpty {
+            openAICompatibleModelDraft = availability.openAICompatibleModel
+        }
         realtimeStreamModel = stages.effectiveRealtimeStreamModel(
             gptDefault: availability.gptRealtimeDeployment,
             maiDefault: availability.maiRealtimeDeployment,
@@ -147,11 +217,27 @@ public final class LLMProviderSettingsViewModel: ObservableObject {
         availability.textModelName.isEmpty ? "Azure · 未配置模型" : "\(availability.textModelName) · Azure"
     }
 
+    public var openAICompatibleModelLabel: String {
+        if availability.openAICompatibleConfigured && !availability.openAICompatibleModel.isEmpty {
+            return "本地 / OpenAI 兼容网关（\(availability.openAICompatibleModel)）"
+        }
+        return LLMProviderSelection.openAICompatible.displayName
+    }
+
     public var activeRealtimeDeployment: String {
-        StageModelSettings(
+        let refinementSelection: TextModelSelection
+        switch selectedProvider {
+        case .appleIntelligence:
+            refinementSelection = .appleIntelligence
+        case .azureFoundry:
+            refinementSelection = .azureFoundry
+        case .openAICompatible:
+            refinementSelection = .openAICompatible
+        }
+        return StageModelSettings(
             speech: speechModel, localASR: localASR, convergence: convergenceStrategy,
             intent: intentModel, tone: toneModel,
-            refinement: selectedProvider == .appleIntelligence ? .appleIntelligence : .azureFoundry,
+            refinement: refinementSelection,
             refinementEnabled: refinementEnabled,
             skipAnalysis: skipContentAnalysis,
             realtimeDeployment: savedRealtimeDeployment,
@@ -189,12 +275,42 @@ public final class LLMProviderSettingsViewModel: ObservableObject {
         volcengineActions != nil
     }
 
+    public var canEditOpenAICompatibleCredentials: Bool {
+        openAICompatibleActions != nil
+    }
+
+    public var openAICompatibleBaseURLValidationError: String? {
+        let trimmed = openAICompatibleBaseURLDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        return OpenAICompatibleLLMCredentials.isValidBaseURL(trimmed)
+            ? nil
+            : "仅支持 https:// 或本机 http://127.0.0.1 / http://localhost / http://[::1] 地址"
+    }
+
+    public var openAICompatibleConfigurationStatusText: String {
+        guard availability.openAICompatibleConfigured else {
+            return OpenAICompatibleLLMCredentialSource.none.displayName
+        }
+        let transport = availability.openAICompatibleIsLoopback ? "本机 loopback" : "HTTPS"
+        let sourceLabel: String
+        switch availability.openAICompatibleCredentialSource {
+        case .environment: sourceLabel = "来自环境变量"
+        case .keychain: sourceLabel = "来自设置"
+        case .privateFile: sourceLabel = "来自私密配置"
+        case .none: sourceLabel = "已配置"
+        }
+        let keyLabel = availability.openAICompatibleHasAPIKey ? "含 Keychain Key" : "无 API Key"
+        return "已配置 · \(transport) · \(sourceLabel)（\(keyLabel)）"
+    }
+
     public var isSelectedMergeTextProviderAvailable: Bool {
         switch selectedProvider {
         case .azureFoundry:
             return availability.textConfigured
         case .appleIntelligence:
             return availability.appleIntelligenceAvailable
+        case .openAICompatible:
+            return availability.openAICompatibleConfigured
         }
     }
 
@@ -222,6 +338,11 @@ public final class LLMProviderSettingsViewModel: ObservableObject {
                 mergeSuffix = availability.appleIntelligenceAvailable
                     ? " · 启用 LLM 双路合并（Apple Intelligence）"
                     : " · Apple Intelligence 当前不可用，双路合并将自动回退仅用云端"
+            case .openAICompatible:
+                let label = availability.openAICompatibleIsLoopback ? "本地网关" : "OpenAI 兼容"
+                mergeSuffix = availability.openAICompatibleConfigured
+                    ? " · 启用 LLM 双路合并（\(label)）"
+                    : " · 本地 / OpenAI 兼容网关未配置，双路合并将自动回退仅用云端"
             }
         } else {
             mergeSuffix = ""
@@ -283,6 +404,8 @@ public final class LLMProviderSettingsViewModel: ObservableObject {
             return "合并或精炼所选的云端模型尚未配置，请检查本机模型配置。"
         case .appleIntelligence:
             return "Apple Intelligence 当前不可用（设备不支持或未开启），双路合并将自动回退仅用云端，文本精炼需切换可用模型或开启 Apple Intelligence。"
+        case .openAICompatible:
+            return "本地 / OpenAI 兼容网关尚未配置有效的 Base URL 与 Model，请在下方填写并保存配置。"
         }
     }
 
@@ -388,6 +511,65 @@ public final class LLMProviderSettingsViewModel: ObservableObject {
         } catch {
             volcengineStatusIsError = true
             volcengineStatusMessage = VolcengineCredentialStoreError.storageFailure.localizedDescription
+        }
+    }
+
+    public func saveOpenAICompatibleCredentials() async {
+        guard !isMutatingOpenAICompatibleCredentials else { return }
+        guard let openAICompatibleActions else {
+            openAICompatibleStatusIsError = true
+            openAICompatibleStatusMessage = "当前视图未接入 OpenAI 兼容网关存储。"
+            return
+        }
+        let credentials = OpenAICompatibleLLMCredentials(
+            baseURL: openAICompatibleBaseURLDraft,
+            model: openAICompatibleModelDraft,
+            apiKey: openAICompatibleAPIKeyDraft
+        )
+        isMutatingOpenAICompatibleCredentials = true
+        defer { isMutatingOpenAICompatibleCredentials = false }
+        do {
+            availability = try await openAICompatibleActions.save(credentials)
+            // 保存成功后立即清空内存中的 API Key 草稿，避免明文长期滞留或回显。
+            openAICompatibleAPIKeyDraft = ""
+            openAICompatibleBaseURLDraft = availability.openAICompatibleBaseURL
+            openAICompatibleModelDraft = availability.openAICompatibleModel
+            openAICompatibleStatusIsError = false
+            openAICompatibleStatusMessage = availability.openAICompatibleCredentialSource == .environment
+                ? "已保存至设备本地 Keychain（当前由环境变量优先覆盖），下次精炼生效。"
+                : "已保存配置，下次精炼立即生效。"
+            notifyStages()
+        } catch let error as OpenAICompatibleLLMCredentialStoreError {
+            openAICompatibleStatusIsError = true
+            openAICompatibleStatusMessage = error.localizedDescription
+        } catch {
+            openAICompatibleStatusIsError = true
+            openAICompatibleStatusMessage = OpenAICompatibleLLMCredentialStoreError.storageFailure.localizedDescription
+        }
+    }
+
+    public func clearOpenAICompatibleCredentials() async {
+        guard !isMutatingOpenAICompatibleCredentials else { return }
+        guard let openAICompatibleActions else {
+            openAICompatibleStatusIsError = true
+            openAICompatibleStatusMessage = "当前视图未接入 OpenAI 兼容网关存储。"
+            return
+        }
+        isMutatingOpenAICompatibleCredentials = true
+        defer { isMutatingOpenAICompatibleCredentials = false }
+        do {
+            availability = try await openAICompatibleActions.clear()
+            openAICompatibleAPIKeyDraft = ""
+            openAICompatibleBaseURLDraft = availability.openAICompatibleBaseURL
+            openAICompatibleModelDraft = availability.openAICompatibleModel
+            openAICompatibleStatusIsError = false
+            openAICompatibleStatusMessage = availability.openAICompatibleConfigured
+                ? "已清除设置页配置（当前仍使用\(availability.openAICompatibleCredentialSource.displayName)）。"
+                : "已清除本地 / OpenAI 兼容网关配置。"
+            notifyStages()
+        } catch {
+            openAICompatibleStatusIsError = true
+            openAICompatibleStatusMessage = OpenAICompatibleLLMCredentialStoreError.storageFailure.localizedDescription
         }
     }
 

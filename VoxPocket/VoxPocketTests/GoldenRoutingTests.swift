@@ -14,10 +14,11 @@ final class GoldenRoutingTests: XCTestCase {
     #if os(macOS)
     @MainActor func testMacOSRoutingMatrix() async throws {
         var rows: [[String: Any]] = []
+        let goldenTextSelections: [TextModelSelection] = [.appleIntelligence, .azureFoundry]
         var selections = SpeechModelSelection.allCases.map { StageModelSettings(speech: $0) }
         for keyPath in [\StageModelSettings.intent, \.tone, \.refinement] {
             selections = selections.flatMap { settings in
-                TextModelSelection.allCases.map { provider in
+                goldenTextSelections.map { provider in
                     var next = settings
                     next[keyPath: keyPath] = provider
                     return next

@@ -179,6 +179,7 @@ enum StageModelRouting {
     static func availability(
         environment: [String: String],
         credentialStore: (any VolcengineCredentialStore)? = nil,
+        openAICompatibleCredentialStore: (any OpenAICompatibleLLMCredentialStore)? = nil,
         appleIntelligenceAvailable: AppleIntelligenceAvailabilityCheck = defaultAppleIntelligenceAvailable
     ) -> ModelSettingsAvailability {
         let hasRealtimeCredentials = LLMAppConfig.realtimeTranscriptionConfig(environment: environment,
@@ -195,6 +196,18 @@ enum StageModelRouting {
         )
         let volcengineConfigured = volcengineConfig != nil
         let volcengineSource: VolcengineCredentialSource = volcengineConfigured ? resolvedVolcengine.source : .none
+        let resolvedOpenAICompatible = LLMAppConfig.resolvedOpenAICompatibleCredentials(
+            environment: environment,
+            credentialStore: openAICompatibleCredentialStore
+        )
+        let openAICompatibleConfig = LLMAppConfig.openAICompatibleLLMConfig(
+            environment: environment,
+            credentialStore: openAICompatibleCredentialStore
+        )
+        let openAICompatibleConfigured = openAICompatibleConfig != nil
+        let openAICompatibleSource: OpenAICompatibleLLMCredentialSource = openAICompatibleConfigured
+            ? resolvedOpenAICompatible.source
+            : .none
         return ModelSettingsAvailability(
             batchConfigured: LLMAppConfig.transcriptionConfig(environment: environment) != nil,
             realtimeCredentialsConfigured: hasRealtimeCredentials,
@@ -208,17 +221,24 @@ enum StageModelRouting {
             volcengineCredentialSource: volcengineSource,
             volcengineMaskedAppID: volcengineConfigured ? (resolvedVolcengine.credentials?.maskedAppID ?? "") : "",
             volcengineResourceID: resolvedVolcengine.credentials?.resourceID ?? "",
-            volcengineEndpoint: resolvedVolcengine.credentials?.endpoint ?? ""
+            volcengineEndpoint: resolvedVolcengine.credentials?.endpoint ?? "",
+            openAICompatibleConfigured: openAICompatibleConfigured,
+            openAICompatibleIsLoopback: openAICompatibleConfig?.isLoopbackEndpoint ?? false,
+            openAICompatibleCredentialSource: openAICompatibleSource,
+            openAICompatibleBaseURL: resolvedOpenAICompatible.credentials?.baseURL ?? "",
+            openAICompatibleModel: resolvedOpenAICompatible.credentials?.model ?? "",
+            openAICompatibleHasAPIKey: resolvedOpenAICompatible.credentials?.hasAPIKey ?? false
         )
     }
 
     /// 构造受运行时可用性门控的 LLMTranscriptionMerger 工厂；
-    /// 任一所选文本模型（Azure Foundry 或 Apple Intelligence）不可用时返回 `nil`，安全回退仅用云端。
+    /// 任一所选文本模型（Azure Foundry / OpenAI 兼容网关 / Apple Intelligence）不可用时返回 `nil`，安全回退仅用云端。
     static func makeMergerFactory(
         environment: [String: String],
         availability: ModelSettingsAvailability,
         sdk: SDKHostConfiguration,
         azureFoundryConfigProvider: @escaping @MainActor @Sendable ([String: String]) -> LLMProviderConfig?,
+        openAICompatibleConfigProvider: (@MainActor @Sendable ([String: String]) -> OpenAICompatibleLLMConfig?)? = nil,
         appleIntelligenceAvailable: @escaping AppleIntelligenceAvailabilityCheck = defaultAppleIntelligenceAvailable
     ) -> MergerFactory {
         { settings in
@@ -230,6 +250,16 @@ enum StageModelRouting {
                 }
                 return LLMTranscriptionMerger(
                     provider: AzureFoundryProvider(config: config, logger: sdk.logger),
+                    logger: sdk.logger
+                )
+            case .openAICompatible:
+                let config = openAICompatibleConfigProvider?(environment)
+                    ?? LLMAppConfig.openAICompatibleLLMConfig(environment: environment)
+                guard let config, config.isValid else {
+                    return nil
+                }
+                return LLMTranscriptionMerger(
+                    provider: OpenAICompatibleLLMProvider(config: config, logger: sdk.logger),
                     logger: sdk.logger
                 )
             case .appleIntelligence:
@@ -257,6 +287,7 @@ internal final class StageSpeechSessionFactory: SpeechSessionFactory, @unchecked
     let mergerFactory: StageModelRouting.MergerFactory?
     @MainActor private var cachedSettings: StageModelSettings?
     @MainActor private var cachedVolcengineConfig: VolcengineRealtimeTranscriptionConfig?
+    @MainActor private var cachedOpenAICompatibleConfig: OpenAICompatibleLLMConfig?
     @MainActor private var cachedSource: (any SpeechSessionSource)?
 
     @MainActor
@@ -286,6 +317,7 @@ internal final class StageSpeechSessionFactory: SpeechSessionFactory, @unchecked
             credentialStore: credentialStore,
             autoDetectLanguage: initial.autoDetectLanguage
         )
+        self.cachedOpenAICompatibleConfig = LLMAppConfig.openAICompatibleLLMConfig(environment: environment)
         self.cachedSource = StageModelRouting.prepareSession(
             settings: initial,
             environment: environment,
@@ -301,6 +333,7 @@ internal final class StageSpeechSessionFactory: SpeechSessionFactory, @unchecked
     func makeSource() async throws -> any SpeechSessionSource {
         let settings = await StageModelSettings.load(from: preferences)
         await LLMAppConfig.refreshVolcengineCredentialsCache(credentialStore: credentialStore)
+        await LLMAppConfig.refreshOpenAICompatibleCredentialsCache()
         return try await MainActor.run {
             try Task.checkCancellation()
             let latestVolcengine = LLMAppConfig.volcengineRealtimeTranscriptionConfig(
@@ -308,8 +341,10 @@ internal final class StageSpeechSessionFactory: SpeechSessionFactory, @unchecked
                 credentialStore: credentialStore,
                 autoDetectLanguage: settings.autoDetectLanguage
             )
+            let latestOpenAICompatible = LLMAppConfig.openAICompatibleLLMConfig(environment: environment)
             if cachedSettings == settings,
                cachedVolcengineConfig == latestVolcengine,
+               cachedOpenAICompatibleConfig == latestOpenAICompatible,
                let cachedSource {
                 beforeSession?(settings)
                 return cachedSource
@@ -326,6 +361,7 @@ internal final class StageSpeechSessionFactory: SpeechSessionFactory, @unchecked
             )
             cachedSettings = settings
             cachedVolcengineConfig = latestVolcengine
+            cachedOpenAICompatibleConfig = latestOpenAICompatible
             cachedSource = created
             return created
         }

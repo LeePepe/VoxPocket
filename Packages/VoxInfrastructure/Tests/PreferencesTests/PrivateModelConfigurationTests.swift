@@ -390,6 +390,158 @@ final class PrivateModelConfigurationTests: XCTestCase {
         XCTAssertEqual(finalLoaded, third)
     }
 
+    func testOpenAICompatiblePrivateConfigValidationLoopbackHTTPSAndOptionalAPIKey() async throws {
+        // 本机 loopback HTTP + 无 apiKey 放行
+        let loopbackData = try JSONSerialization.data(withJSONObject: [
+            "openAICompatible": [
+                "baseURL": "http://127.0.0.1:11434/v1",
+                "model": "qwen3:4b"
+            ]
+        ])
+        let loopbackURL = try makeFile(data: loopbackData)
+        defer { try? FileManager.default.removeItem(at: loopbackURL.deletingLastPathComponent()) }
+
+        let loopbackResult = try await DefaultPrivateModelConfigurationLoader(fileURL: loopbackURL).load(environment: [:])
+        XCTAssertTrue(loopbackResult.loadedPrivateFile)
+        XCTAssertEqual(loopbackResult.environmentValues["VOX_OPENAI_COMPATIBLE_BASE_URL"], "http://127.0.0.1:11434/v1")
+        XCTAssertEqual(loopbackResult.environmentValues["VOX_OPENAI_COMPATIBLE_MODEL"], "qwen3:4b")
+        XCTAssertNil(loopbackResult.environmentValues["VOX_OPENAI_COMPATIBLE_API_KEY"])
+
+        // 环境变量优先级覆盖私密文件
+        let overridden = try await DefaultPrivateModelConfigurationLoader(fileURL: loopbackURL).load(environment: [
+            "VOX_OPENAI_COMPATIBLE_BASE_URL": "https://gateway.example.invalid/v1",
+            "VOX_OPENAI_COMPATIBLE_MODEL": "qwen2.5:7b",
+            "VOX_OPENAI_COMPATIBLE_API_KEY": "env-secret-key"
+        ])
+        XCTAssertEqual(overridden.environmentValues["VOX_OPENAI_COMPATIBLE_BASE_URL"], "https://gateway.example.invalid/v1")
+        XCTAssertEqual(overridden.environmentValues["VOX_OPENAI_COMPATIBLE_MODEL"], "qwen2.5:7b")
+        XCTAssertEqual(overridden.environmentValues["VOX_OPENAI_COMPATIBLE_API_KEY"], "env-secret-key")
+        XCTAssertEqual(overridden.privateFileEnvironmentValues["VOX_OPENAI_COMPATIBLE_BASE_URL"], "http://127.0.0.1:11434/v1")
+
+        // 远端 HTTPS + apiKey 放行
+        let httpsData = try JSONSerialization.data(withJSONObject: [
+            "openAICompatible": [
+                "baseURL": "https://api.example.invalid/v1",
+                "model": "example-model",
+                "apiKey": "secret-gateway-key-9876"
+            ]
+        ])
+        let httpsConfig = try PrivateModelConfiguration.decode(httpsData)
+        let httpsDefaults = try httpsConfig.environmentDefaults()
+        XCTAssertEqual(httpsDefaults["VOX_OPENAI_COMPATIBLE_BASE_URL"], "https://api.example.invalid/v1")
+        XCTAssertEqual(httpsDefaults["VOX_OPENAI_COMPATIBLE_API_KEY"], "secret-gateway-key-9876")
+
+        // localhost 与 IPv6 ::1 均被识别为 loopback
+        XCTAssertTrue(OpenAICompatibleLLMCredentials(baseURL: "http://localhost:1234/v1", model: "qwen3:4b").isLoopbackEndpoint)
+        XCTAssertTrue(OpenAICompatibleLLMCredentials(baseURL: "http://[::1]:11434/v1", model: "qwen3:4b").isLoopbackEndpoint)
+        XCTAssertFalse(OpenAICompatibleLLMCredentials(baseURL: "https://api.example.invalid/v1", model: "qwen3:4b").isLoopbackEndpoint)
+
+        // 公网明文 HTTP、带 userinfo、带 query/fragment、空 model、非法 API Key 必须全部拒绝
+        let invalidPayloads: [[String: Any]] = [
+            ["openAICompatible": ["baseURL": "http://api.example.invalid/v1", "model": "qwen3:4b"]],
+            ["openAICompatible": ["baseURL": "http://192.168.1.10:11434/v1", "model": "qwen3:4b"]],
+            ["openAICompatible": ["baseURL": "https://user:pass@api.example.invalid/v1", "model": "qwen3:4b"]],
+            ["openAICompatible": ["baseURL": "http://127.0.0.1:11434/v1?secret=1", "model": "qwen3:4b"]],
+            ["openAICompatible": ["baseURL": "http://127.0.0.1:11434/v1#frag", "model": "qwen3:4b"]],
+            ["openAICompatible": ["baseURL": "http://127.0.0.1:11434/v1", "model": "   "]],
+            ["openAICompatible": ["baseURL": "http://127.0.0.1:11434/v1", "model": "qwen3:4b", "apiKey": "bad\nkey"]]
+        ]
+        for payload in invalidPayloads {
+            let data = try JSONSerialization.data(withJSONObject: payload)
+            let config = try PrivateModelConfiguration.decode(data)
+            XCTAssertThrowsError(try config.environmentDefaults()) { error in
+                XCTAssertEqual(error as? PrivateModelConfigurationError, .invalidFields)
+            }
+        }
+    }
+
+    func testOpenAICompatibleKeychainStoreSerialAsyncUpdateClearAndRedaction() async throws {
+        let backend = FakeKeychainItemBackend()
+        let store = KeychainOpenAICompatibleLLMCredentialStore(
+            service: "com.leepepe.voxpocket.openai-compat.fake",
+            backend: backend
+        )
+
+        // 无 API Key 的本机 Ollama 配置也可保存并标记为就绪
+        let noKey = OpenAICompatibleLLMCredentials(
+            baseURL: "http://127.0.0.1:11434/v1",
+            model: "qwen3:4b",
+            apiKey: ""
+        )
+        XCTAssertTrue(noKey.isComplete)
+        XCTAssertTrue(noKey.isLoopbackEndpoint)
+        XCTAssertFalse(noKey.hasAPIKey)
+        try await store.saveAsync(noKey)
+        XCTAssertEqual(backend.deleteCount, 0)
+        XCTAssertEqual(backend.addCount, 1)
+        XCTAssertTrue(backend.allCallsOffMainThread)
+        let loadedNoKey = await store.loadAsync()
+        XCTAssertEqual(loadedNoKey, noKey)
+
+        // 原地更新为带 API Key 的远端 HTTPS 配置；description / debugDescription / Mirror 严禁泄露密钥
+        let withKey = OpenAICompatibleLLMCredentials(
+            baseURL: "https://gateway.example.invalid/v1",
+            model: "qwen2.5:7b",
+            apiKey: "sk-super-secret-openai-compat-9999"
+        )
+        XCTAssertTrue(withKey.isComplete)
+        XCTAssertFalse(withKey.isLoopbackEndpoint)
+        XCTAssertTrue(withKey.hasAPIKey)
+        XCTAssertFalse(String(describing: withKey).contains("sk-super-secret-openai-compat-9999"))
+        XCTAssertFalse(String(reflecting: withKey).contains("sk-super-secret-openai-compat-9999"))
+
+        // 更新失败时不删除旧条目，原有配置完整保留
+        backend.setFailNextUpdate(true)
+        do {
+            try await store.saveAsync(withKey)
+            XCTFail("Expected storageFailure when update fails")
+        } catch let error as OpenAICompatibleLLMCredentialStoreError {
+            XCTAssertEqual(error, .storageFailure)
+        }
+        XCTAssertEqual(backend.deleteCount, 0)
+        XCTAssertEqual(store.load(), noKey)
+
+        // 恢复后原地 update 成功
+        backend.setFailNextUpdate(false)
+        try await store.saveAsync(withKey)
+        XCTAssertEqual(backend.deleteCount, 0)
+        XCTAssertEqual(backend.addCount, 1)
+        let loadedWithKey = await store.loadAsync()
+        XCTAssertEqual(loadedWithKey, withKey)
+        XCTAssertTrue(backend.allCallsOffMainThread)
+
+        // 显式 clear 才调用 delete
+        try await store.clearAsync()
+        XCTAssertEqual(backend.deleteCount, 1)
+        let afterClear = await store.loadAsync()
+        XCTAssertNil(afterClear)
+
+        // 非法公网 HTTP / 空 model 在 saveAsync 前即被拒绝
+        do {
+            try await store.saveAsync(OpenAICompatibleLLMCredentials(baseURL: "http://example.invalid/v1", model: "m"))
+            XCTFail("Expected invalidBaseURL")
+        } catch let error as OpenAICompatibleLLMCredentialStoreError {
+            XCTAssertEqual(error, .invalidBaseURL)
+        }
+        do {
+            try await store.saveAsync(OpenAICompatibleLLMCredentials(baseURL: "http://127.0.0.1:11434/v1", model: " "))
+            XCTFail("Expected invalidModel")
+        } catch let error as OpenAICompatibleLLMCredentialStoreError {
+            XCTAssertEqual(error, .invalidModel)
+        }
+    }
+
+    @MainActor
+    func testOpenAICompatibleKeychainLoadOnMainThreadNeverBlocks() {
+        let backend = FakeKeychainItemBackend()
+        let store = KeychainOpenAICompatibleLLMCredentialStore(
+            service: "com.leepepe.voxpocket.openai-compat.main-thread",
+            backend: backend
+        )
+        XCTAssertNil(store.load())
+        XCTAssertEqual(backend.copyMatchingCount, 0)
+    }
+
     private func expectFailure(_ url: URL, _ expected: PrivateModelConfigurationError) async {
         do {
             _ = try await DefaultPrivateModelConfigurationLoader(fileURL: url).load(environment: [:])

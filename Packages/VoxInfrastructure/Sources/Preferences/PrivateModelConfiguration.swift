@@ -14,7 +14,7 @@ public enum PrivateModelConfigurationError: String, Error, Sendable, LocalizedEr
     }
 }
 
-/// 仅映射允许的已配置云端模型字段（Azure / Volcengine）；不承载任意环境设置或文件路径。
+/// 仅映射允许的已配置模型字段（Azure / Volcengine / OpenAI-compatible）；不承载任意环境设置或文件路径。
 struct PrivateModelConfiguration: Decodable, Sendable {
     struct Azure: Decodable, Sendable {
         let endpoint: String
@@ -33,8 +33,15 @@ struct PrivateModelConfiguration: Decodable, Sendable {
         let endpoint: String?
     }
 
+    struct OpenAICompatiblePrivateConfig: Decodable, Sendable {
+        let baseURL: String
+        let model: String
+        let apiKey: String?
+    }
+
     let azure: Azure?
     let volcengine: Volcengine?
+    let openAICompatible: OpenAICompatiblePrivateConfig?
 
     static func decode(_ data: Data) throws -> PrivateModelConfiguration {
         do { return try JSONDecoder().decode(Self.self, from: data) }
@@ -42,7 +49,7 @@ struct PrivateModelConfiguration: Decodable, Sendable {
     }
 
     func environmentDefaults() throws -> [String: String] {
-        guard azure != nil || volcengine != nil else {
+        guard azure != nil || volcengine != nil || openAICompatible != nil else {
             throw PrivateModelConfigurationError.invalidFields
         }
         var defaults: [String: String] = [:]
@@ -51,6 +58,9 @@ struct PrivateModelConfiguration: Decodable, Sendable {
         }
         if let volcengine {
             defaults.merge(try volcengineDefaults(volcengine)) { _, new in new }
+        }
+        if let openAICompatible {
+            defaults.merge(try openAICompatibleDefaults(openAICompatible)) { _, new in new }
         }
         return defaults
     }
@@ -112,6 +122,25 @@ struct PrivateModelConfiguration: Decodable, Sendable {
                 throw PrivateModelConfigurationError.invalidFields
             }
             defaults["VOLCENGINE_SAUC_ENDPOINT"] = trimmed
+        }
+        return defaults
+    }
+
+    private func openAICompatibleDefaults(_ config: OpenAICompatiblePrivateConfig) throws -> [String: String] {
+        let baseURL = config.baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        let model = config.model.trimmingCharacters(in: .whitespacesAndNewlines)
+        let apiKey = config.apiKey?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard let validatedURL = OpenAICompatibleLLMCredentials.validatedBaseURL(baseURL),
+              OpenAICompatibleLLMCredentials.isValidModelIdentifier(model),
+              OpenAICompatibleLLMCredentials.isValidOptionalAPIKey(apiKey) else {
+            throw PrivateModelConfigurationError.invalidFields
+        }
+        var defaults: [String: String] = [
+            "VOX_OPENAI_COMPATIBLE_BASE_URL": validatedURL.absoluteString,
+            "VOX_OPENAI_COMPATIBLE_MODEL": model
+        ]
+        if !apiKey.isEmpty {
+            defaults["VOX_OPENAI_COMPATIBLE_API_KEY"] = apiKey
         }
         return defaults
     }

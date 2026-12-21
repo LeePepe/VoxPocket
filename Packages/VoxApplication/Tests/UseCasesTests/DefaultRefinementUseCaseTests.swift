@@ -4,6 +4,7 @@ import XCTest
 import Combine
 import VoxLLM
 import CoreModels
+import Persistence
 import VoxSpeech
 import VoxWorkflow
 import VoxKitBridge
@@ -58,17 +59,47 @@ final class DefaultRefinementUseCaseTests: XCTestCase {
         try await useCase.refineWithTranscription(transcription, customPrompt: "转写显式指令")
         XCTAssertEqual(runner.lastRefineRequest?.customPrompt, "转写显式指令")
     }
+
+    func testOpenAICompatibleProviderIsTreatedAsOffDeviceAndGatesDictionaryHintsOnCloudOptIn() async throws {
+        let runner = CapturingRefinementRunner(providerType: .openAICompatible)
+        let editing = CapturingEditingUseCase(initialText: "请测试自定义词表")
+        let dictionary = StubVoiceDictionaryUseCase(
+            entries: [.hotword(phrase: "VoxPocket", aliases: ["沃克斯"])],
+            cloudHotwordsEnabled: false
+        )
+        let useCase = DefaultRefinementUseCase(
+            runner: runner,
+            editing: editing,
+            dictionaryUseCase: dictionary
+        )
+
+        XCTAssertFalse(useCase.isExecutingOnDevice)
+        XCTAssertEqual(useCase.providerDisplayName, "OpenAI 兼容网关")
+
+        // 默认关闭云端词表热词开关时，即使是 OpenAI-compatible 网关也不得发送词表上下文（宪法 IV）
+        try await useCase.refine(customPrompt: nil)
+        XCTAssertNil(runner.lastRefineRequest?.context)
+
+        // 用户显式开启 opt-in 开关后才放行词表热词
+        await dictionary.setCloudHotwordsEnabled(true)
+        try await useCase.refine(customPrompt: nil)
+        XCTAssertEqual(runner.lastRefineRequest?.context?.matchedHotwords.map(\.phrase), ["VoxPocket"])
+    }
 }
 
 private final class CapturingRefinementRunner: RefineWorkflowRunning, @unchecked Sendable {
     var isConfigured: Bool { true }
     var activePreset: Preset { .default }
-    var currentProviderType: LLMProviderType? { .appleIntelligence }
+    let currentProviderType: LLMProviderType?
     var resolvedAnalysisRouting: [AnalysisStep: LLMProviderType] { [:] }
     var isContentAnalysisSkipped: Bool { true }
 
     private(set) var lastRefineRequest: RefinementRequest?
     private(set) var lastRefineStreamingRequest: RefinementRequest?
+
+    init(providerType: LLMProviderType? = .appleIntelligence) {
+        self.currentProviderType = providerType
+    }
 
     func refine(_ request: RefinementRequest) async throws -> RefinementResponse {
         lastRefineRequest = request
@@ -126,4 +157,26 @@ private final class CapturingEditingUseCase: EditingUseCase, @unchecked Sendable
     func clearVoiceAnchor() { voiceAnchorLocation = nil }
     func setVoiceZoneLocked(_ locked: Bool) { isVoiceZoneLocked = locked }
     func replaceVoiceZone(with text: String) throws { currentTextSubject.send(text) }
+}
+
+private actor StubVoiceDictionaryUseCase: VoiceDictionaryUseCase {
+    private var entries: [VoiceDictionaryEntry]
+    private var cloudHotwordsEnabled: Bool
+
+    init(entries: [VoiceDictionaryEntry], cloudHotwordsEnabled: Bool) {
+        self.entries = entries
+        self.cloudHotwordsEnabled = cloudHotwordsEnabled
+    }
+
+    func isLearningEnabled() async -> Bool { false }
+    func setLearningEnabled(_ enabled: Bool) async { _ = enabled }
+    func isCloudHotwordsEnabled() async -> Bool { cloudHotwordsEnabled }
+    func setCloudHotwordsEnabled(_ enabled: Bool) async { cloudHotwordsEnabled = enabled }
+    func listEntries() async -> [VoiceDictionaryEntry] { entries }
+    func clearAll() async { entries = [] }
+    func recordCorrection(source: String, replacement: String) async -> VoiceDictionaryEntry? { nil }
+    func undo(_ entry: VoiceDictionaryEntry) async { _ = entry }
+    func suppress(source: String) async { _ = source }
+    func topMatches(in text: String) async -> [VoiceDictionaryEntry] { [] }
+    func applyLocally(to text: String) async -> String { text }
 }

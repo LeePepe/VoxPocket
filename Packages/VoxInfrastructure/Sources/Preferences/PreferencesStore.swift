@@ -123,6 +123,7 @@ public enum PreferencesNotification {
     public static let userAIRunnerConfigDidChange = Notification.Name("vox.preferences.userAIRunnerConfigDidChange")
     public static let voiceDictionaryDidChange = Notification.Name("vox.preferences.voiceDictionaryDidChange")
     public static let volcengineCredentialsDidChange = Notification.Name("vox.preferences.volcengineCredentialsDidChange")
+    public static let openAICompatibleCredentialsDidChange = Notification.Name("vox.preferences.openAICompatibleCredentialsDidChange")
 }
 
 public protocol PreferencesStore: AnyObject, Sendable {

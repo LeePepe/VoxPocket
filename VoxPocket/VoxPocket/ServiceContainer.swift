@@ -87,6 +87,10 @@ public final class ServiceContainer: ObservableObject {
     /// 纯内存语音识别/精炼耗时环形缓冲（macOS 与 MenuBarExtra 共享，遵循宪法 IV 零文本红线）。
     public let pipelineTimingStore: PipelineTimingStore
     private var stageSettingsObserver: NSObjectProtocol?
+#if os(macOS)
+    private var llmProviderSettingsObserver: NSObjectProtocol?
+    private var openAICompatibleSettingsObserver: NSObjectProtocol?
+#endif
     private let primaryProviderLabelsBox: ProviderLabelBox
 #if os(macOS)
     private let quickProviderLabelsBox: ProviderLabelBox
@@ -264,7 +268,8 @@ public final class ServiceContainer: ObservableObject {
             hintsProvider: dictionaryHintsProvider
         )
         let primaryRefinementRunner = RefineWorkflowRunner(preset: initialPreset, configuration: workflowConfiguration,
-                                                           azureTextConfigured: availability.textConfigured)
+                                                           azureTextConfigured: availability.textConfigured,
+                                                           openAICompatibleConfigured: availability.openAICompatibleConfigured)
         refinementRunner = primaryRefinementRunner
         let initialLabels = Self.resolveProviderLabels(
             settings: LLMAppConfig.initialStageModelSettings,
@@ -273,7 +278,8 @@ public final class ServiceContainer: ObservableObject {
         )
         #if os(macOS)
         quickRefinementRunner = RefineWorkflowRunner(preset: initialPreset, configuration: workflowConfiguration,
-                                                     azureTextConfigured: availability.textConfigured)
+                                                     azureTextConfigured: availability.textConfigured,
+                                                     openAICompatibleConfigured: availability.openAICompatibleConfigured)
         #endif
         let primaryLabelsBox = ProviderLabelBox(initial: initialLabels)
         (transcriber, localModelLoadingObservable) = Self.makePrimaryTranscriber(
@@ -323,7 +329,8 @@ public final class ServiceContainer: ObservableObject {
                     hintsProvider: dictionaryHintsProvider
                 )
                 refinementRunner?.configure(preset: selected, configuration: sessionConfig,
-                                            azureTextConfigured: latestAvailability.textConfigured)
+                                            azureTextConfigured: latestAvailability.textConfigured,
+                                            openAICompatibleConfigured: latestAvailability.openAICompatibleConfigured)
                 primaryLabelsBox.update(Self.resolveProviderLabels(
                     settings: effectiveSettings,
                     preset: selected,
@@ -425,7 +432,8 @@ public final class ServiceContainer: ObservableObject {
                     hintsProvider: dictionaryHintsProvider
                 )
                 quickRefinementRunner?.configure(preset: selected, configuration: quickConfig,
-                                                 azureTextConfigured: latestAvailability.textConfigured)
+                                                 azureTextConfigured: latestAvailability.textConfigured,
+                                                 openAICompatibleConfigured: latestAvailability.openAICompatibleConfigured)
                 quickLabelsBox.update(Self.resolveProviderLabels(
                     settings: effectiveSettings,
                     preset: selected,
@@ -451,8 +459,7 @@ public final class ServiceContainer: ObservableObject {
             let primaryRefinement = refinementRunner
             watchCaptureAssembly = WatchCaptureAppAssembly(useCase: captureTodoUseCase, captureRepository: voiceCaptureRepository,
                 storageDirectory: storageDirectory, autoRefinementGate: gate, makeRefinement: {
-                    RefineWorkflowRunner(preset: primaryRefinement.activePreset, configuration: workflowConfiguration,
-                        azureTextConfigured: availability.textConfigured)
+                    primaryRefinement
                 }, refresh: { [weak self] in self?.reloadWorkspaceViewModel() })
         }
         #endif
@@ -468,13 +475,36 @@ public final class ServiceContainer: ObservableObject {
             forName: PreferencesNotification.stageModelsDidChange,
             object: nil,
             queue: .main
-        ) { _ in
-            Task {
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
                 let updated = await StageModelSettings.load(from: store)
                 gate.update(updated.refinementEnabled)
+                #if os(macOS)
+                self?.reconfigureRefinementRunners(environment: environment, settings: updated)
+                #endif
             }
         }
         #if os(macOS)
+        llmProviderSettingsObserver = notificationCenter.addObserver(
+            forName: PreferencesNotification.llmProviderDidChange,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                let updated = await StageModelSettings.load(from: store)
+                self?.reconfigureRefinementRunners(environment: environment, settings: updated)
+            }
+        }
+        openAICompatibleSettingsObserver = notificationCenter.addObserver(
+            forName: PreferencesNotification.openAICompatibleCredentialsDidChange,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                let updated = await StageModelSettings.load(from: store)
+                self?.reconfigureRefinementRunners(environment: environment, settings: updated)
+            }
+        }
         let captureDeviceSource: DeviceSource = .mac
         #else
         let captureDeviceSource: DeviceSource = .iPhone
@@ -486,6 +516,7 @@ public final class ServiceContainer: ObservableObject {
         let runner = refinementRunner
         var bindingRef: IOSPresetPreferenceBinding?
         let dictionaryHintsProvider = self.voiceDictionaryHintsProvider
+        let primaryLabelsBox = self.primaryProviderLabelsBox
         let binding = IOSPresetPreferenceBinding(batchConfigured: availability.batchConfigured,
             realtimeConfigured: realtimeConfigured,
             realtimeCredentialsConfigured: availability.realtimeCredentialsConfigured,
@@ -496,17 +527,30 @@ public final class ServiceContainer: ObservableObject {
             volcengineConfiguredProvider: {
                 LLMAppConfig.volcengineRealtimeTranscriptionConfig(environment: environment) != nil
             },
-            azureTextConfigured: availability.textConfigured, preferences: preferencesStore,
+            azureTextConfigured: availability.textConfigured,
+            openAICompatibleConfigured: availability.openAICompatibleConfigured,
+            openAICompatibleConfiguredProvider: {
+                LLMAppConfig.openAICompatibleLLMConfig(environment: environment) != nil
+            },
+            preferences: preferencesStore,
             notificationCenter: notificationCenter, logger: sdk.logger,
             onPresetChange: { preset in
+                let latestAvailability = StageModelRouting.availability(environment: environment)
+                let currentSettings = bindingRef?.currentSettings ?? LLMAppConfig.initialStageModelSettings
                 let config = Self.makeWorkflowConfiguration(
                     environment: environment,
-                    settings: bindingRef?.currentSettings,
+                    settings: currentSettings,
                     sdk: sdk,
                     hintsProvider: dictionaryHintsProvider
                 )
                 runner.configure(preset: preset, configuration: config,
-                                 azureTextConfigured: availability.textConfigured)
+                                 azureTextConfigured: latestAvailability.textConfigured,
+                                 openAICompatibleConfigured: latestAvailability.openAICompatibleConfigured)
+                primaryLabelsBox.update(Self.resolveProviderLabels(
+                    settings: currentSettings,
+                    preset: preset,
+                    availability: latestAvailability
+                ))
             })
         bindingRef = binding
         iosPresetPreferenceBinding = binding
@@ -544,6 +588,70 @@ public final class ServiceContainer: ObservableObject {
         logger.debug("Initialized")
     }
 
+    private func reconfigureRefinementRunners(
+        environment: [String: String],
+        settings: StageModelSettings
+    ) {
+        let latestAvailability = StageModelRouting.availability(environment: environment)
+        let realtimeReady = LLMAppConfig.realtimeTranscriptionConfig(
+            environment: environment, settings: settings
+        ) != nil
+        var effectiveSettings = settings
+        effectiveSettings.realtimeStreamModel = settings.effectiveRealtimeStreamModel(
+            gptDefault: latestAvailability.gptRealtimeDeployment,
+            maiDefault: latestAvailability.maiRealtimeDeployment,
+            volcengineConfigured: latestAvailability.volcengineConfigured
+        )
+        #if os(macOS)
+        let selected = StagePresetMapping.preset(
+            settings: effectiveSettings,
+            batchConfigured: latestAvailability.batchConfigured,
+            realtimeConfigured: realtimeReady,
+            azureTextConfigured: latestAvailability.textConfigured,
+            volcengineConfigured: latestAvailability.volcengineConfigured
+        )
+        #else
+        let selected = IOSPresetMapping.preset(
+            batchConfigured: latestAvailability.batchConfigured,
+            realtimeConfigured: realtimeReady,
+            volcengineConfigured: latestAvailability.volcengineConfigured,
+            azureTextConfigured: latestAvailability.textConfigured,
+            speech: settings.speech,
+            streamModel: effectiveSettings.realtimeStreamModel,
+            convergence: settings.convergence,
+            provider: LLMProviderType(rawValue: settings.refinement.rawValue) ?? .azureFoundry,
+            skipContentAnalysis: true
+        )
+        #endif
+        let sessionConfig = Self.makeWorkflowConfiguration(
+            environment: environment,
+            settings: effectiveSettings,
+            sdk: sdk,
+            hintsProvider: voiceDictionaryHintsProvider
+        )
+        let labels = Self.resolveProviderLabels(
+            settings: effectiveSettings,
+            preset: selected,
+            availability: latestAvailability
+        )
+        refinementRunner.configure(
+            preset: selected,
+            configuration: sessionConfig,
+            azureTextConfigured: latestAvailability.textConfigured,
+            openAICompatibleConfigured: latestAvailability.openAICompatibleConfigured
+        )
+        primaryProviderLabelsBox.update(labels)
+        #if os(macOS)
+        quickRefinementRunner.configure(
+            preset: selected,
+            configuration: sessionConfig,
+            azureTextConfigured: latestAvailability.textConfigured,
+            openAICompatibleConfigured: latestAvailability.openAICompatibleConfigured
+        )
+        quickProviderLabelsBox.update(labels)
+        #endif
+    }
+
     static func makeMergerFactory(
         environment: [String: String],
         availability: ModelSettingsAvailability,
@@ -555,6 +663,7 @@ public final class ServiceContainer: ObservableObject {
             availability: availability,
             sdk: sdk,
             azureFoundryConfigProvider: { env in Self.makeAzureFoundryConfig(environment: env) },
+            openAICompatibleConfigProvider: { env in LLMAppConfig.openAICompatibleLLMConfig(environment: env) },
             appleIntelligenceAvailable: appleIntelligenceAvailable
         )
     }
@@ -868,8 +977,10 @@ public final class ServiceContainer: ObservableObject {
             environment: environment,
             autoDetectLanguage: settings?.autoDetectLanguage ?? LLMAppConfig.initialStageModelSettings.autoDetectLanguage
         )
+        let openAICompatibleConfig = LLMAppConfig.openAICompatibleLLMConfig(environment: environment)
         return WorkflowExecutionConfiguration(
             azureFoundryConfig: makeAzureFoundryConfig(environment: environment),
+            openAICompatibleLLMConfig: openAICompatibleConfig,
             whisperConfig: LLMAppConfig.transcriptionConfig(environment: environment),
             realtimeConfig: realtimeConfig,
             volcengineRealtimeConfig: volcengineConfig,
@@ -913,6 +1024,16 @@ public final class ServiceContainer: ObservableObject {
                 apiKey = nil
                 baseURL = LLMAppConfig.azureEndpoint(environment: environment)
                 options["azure.api_version"] = LLMAppConfig.azureAPIVersion
+            }
+        case .openAICompatible:
+            if let compat = LLMAppConfig.openAICompatibleLLMConfig(environment: environment) {
+                modelIdentifier = compat.model
+                apiKey = compat.effectiveAPIKey
+                baseURL = compat.baseURL
+            } else {
+                modelIdentifier = ""
+                apiKey = nil
+                baseURL = nil
             }
         default:
             modelIdentifier = "apple-intelligence"
@@ -1563,6 +1684,44 @@ public final class ServiceContainer: ObservableObject {
         )
     }
 
+    static func makeOpenAICompatibleCredentialsActions(
+        environment: [String: String]? = nil,
+        credentialStore: (any OpenAICompatibleLLMCredentialStore)? = nil
+    ) -> OpenAICompatibleCredentialsActions {
+        let resolveEnvironment: @MainActor @Sendable () -> [String: String] = {
+            environment ?? LLMAppConfig.runtimeEnvironment
+        }
+        return OpenAICompatibleCredentialsActions(
+            save: { credentials in
+                try await LLMAppConfig.saveOpenAICompatibleCredentials(credentials, credentialStore: credentialStore)
+                return await MainActor.run {
+                    StageModelRouting.availability(
+                        environment: resolveEnvironment(),
+                        openAICompatibleCredentialStore: credentialStore
+                    )
+                }
+            },
+            clear: {
+                try await LLMAppConfig.clearOpenAICompatibleCredentials(credentialStore: credentialStore)
+                return await MainActor.run {
+                    StageModelRouting.availability(
+                        environment: resolveEnvironment(),
+                        openAICompatibleCredentialStore: credentialStore
+                    )
+                }
+            },
+            refreshAvailability: {
+                await LLMAppConfig.refreshOpenAICompatibleCredentialsCache(credentialStore: credentialStore)
+                return await MainActor.run {
+                    StageModelRouting.availability(
+                        environment: resolveEnvironment(),
+                        openAICompatibleCredentialStore: credentialStore
+                    )
+                }
+            }
+        )
+    }
+
     public func makeWorkspaceViewModel() -> VoxWorkspaceViewModel {
         #if os(iOS)
         let defaultMode: CaptureMode = .todo
@@ -1582,6 +1741,7 @@ public final class ServiceContainer: ObservableObject {
             defaultCaptureMode: defaultMode,
             modelSettingsAvailability: StageModelRouting.availability(environment: LLMAppConfig.runtimeEnvironment),
             volcengineCredentialsActions: Self.makeVolcengineCredentialsActions(),
+            openAICompatibleCredentialsActions: Self.makeOpenAICompatibleCredentialsActions(),
             onCopyTextToClipboard: copyHandler,
             recordingUseCase: recordingUseCase,
             transcriptionUseCase: transcriptionUseCase,
@@ -1678,12 +1838,21 @@ public final class ServiceContainer: ObservableObject {
             asr = "Apple Speech"
         }
         let llm: String
-        if preset.refine.nodes.contains(where: { $0.kind == NodeKindID.llmAzure }), availability.textConfigured {
+        if preset.refine.nodes.contains(where: { $0.kind == NodeKindID.llmOpenAICompatible }) {
+            llm = availability.openAICompatibleIsLoopback ? "本地网关" : "OpenAI 兼容"
+        } else if preset.refine.nodes.contains(where: { $0.kind == NodeKindID.llmAzure }), availability.textConfigured {
             llm = "Azure Foundry"
         } else if preset.refine.nodes.contains(where: { $0.kind == NodeKindID.llmApple }) {
             llm = "Apple Intelligence"
         } else {
-            llm = settings.refinement == .appleIntelligence ? "Apple Intelligence" : "Azure Foundry"
+            switch settings.refinement {
+            case .appleIntelligence:
+                llm = "Apple Intelligence"
+            case .azureFoundry:
+                llm = "Azure Foundry"
+            case .openAICompatible:
+                llm = availability.openAICompatibleIsLoopback ? "本地网关" : "OpenAI 兼容"
+            }
         }
         return (asr: asr, llm: llm)
     }

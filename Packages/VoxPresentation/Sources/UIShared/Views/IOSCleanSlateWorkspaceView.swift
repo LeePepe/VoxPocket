@@ -1448,7 +1448,8 @@ private struct IOSWorkspaceSettingsSheet: View {
         _providerSettings = StateObject(
             wrappedValue: LLMProviderSettingsViewModel(
                 availability: viewModel.modelSettingsAvailability,
-                volcengineActions: viewModel.volcengineCredentialsActions
+                volcengineActions: viewModel.volcengineCredentialsActions,
+                openAICompatibleActions: viewModel.openAICompatibleCredentialsActions
             )
         )
         let resolvedDictionary = viewModel.dictionaryUseCase ?? DefaultVoiceDictionaryUseCase(
@@ -1618,6 +1619,13 @@ private struct IOSWorkspaceSettingsSheet: View {
                     .disabled(!providerSettings.refinementEnabled && providerSettings.convergenceStrategy != .llmMerge)
                     .accessibilityIdentifier("vox.ios.settings.llmProvider")
 
+                    if providerSettings.selectedProvider == .openAICompatible {
+                        OpenAICompatibleSettingsSection(
+                            viewModel: providerSettings,
+                            identifierPrefix: "vox.ios.settings"
+                        )
+                    }
+
                     if providerSettings.hasTextWarning {
                         Label(providerSettings.textWarningMessage, systemImage: "exclamationmark.triangle")
                             .font(.footnote)
@@ -1694,6 +1702,9 @@ private struct IOSWorkspaceSettingsSheet: View {
                 Task { await providerSettings.load() }
             }
             .onReceive(NotificationCenter.default.publisher(for: PreferencesNotification.volcengineCredentialsDidChange)) { _ in
+                Task { await providerSettings.load() }
+            }
+            .onReceive(NotificationCenter.default.publisher(for: PreferencesNotification.openAICompatibleCredentialsDidChange)) { _ in
                 Task { await providerSettings.load() }
             }
         }

@@ -429,6 +429,81 @@ final class LLMProviderSettingsViewModelTests: XCTestCase {
             XCTAssertNil(credStore.load())
         }
     }
+
+    func testOpenAICompatibleProviderSaveWithoutKeyWithKeyValidationAndClear() async throws {
+        try await PreferenceFixture.withFreshSuite { fixture in
+            let defaults = try fixture.defaults()
+            let store = UserDefaultsPreferencesStore(defaults: defaults)
+            let credStore = InMemoryOpenAICompatibleLLMCredentialStore()
+            let actions = OpenAICompatibleCredentialsActions.backed(by: credStore) { stored in
+                ModelSettingsAvailability(
+                    batchConfigured: true,
+                    realtimeCredentialsConfigured: true,
+                    textConfigured: false,
+                    appleIntelligenceAvailable: false,
+                    openAICompatibleConfigured: stored?.isComplete == true,
+                    openAICompatibleIsLoopback: stored?.isLoopbackEndpoint == true,
+                    openAICompatibleCredentialSource: stored?.isComplete == true ? .keychain : .none,
+                    openAICompatibleBaseURL: stored?.baseURL ?? "",
+                    openAICompatibleModel: stored?.model ?? "",
+                    openAICompatibleHasAPIKey: stored?.hasAPIKey ?? false
+                )
+            }
+            let initialAvailability = await actions.refreshAvailability()
+            let model = LLMProviderSettingsViewModel(
+                preferences: store,
+                availability: initialAvailability,
+                openAICompatibleActions: actions
+            )
+            await model.load()
+            await model.updateProvider(.openAICompatible)
+            XCTAssertEqual(model.selectedProvider, .openAICompatible)
+            XCTAssertTrue(model.hasTextWarning)
+            XCTAssertTrue(model.textWarningMessage.contains("Base URL"))
+
+            // 公网明文 HTTP 实时校验失败且拒绝保存
+            model.openAICompatibleBaseURLDraft = "http://public.example.invalid/v1"
+            model.openAICompatibleModelDraft = "qwen3:4b"
+            XCTAssertNotNil(model.openAICompatibleBaseURLValidationError)
+            await model.saveOpenAICompatibleCredentials()
+            XCTAssertTrue(model.openAICompatibleStatusIsError)
+            XCTAssertFalse(model.availability.openAICompatibleConfigured)
+            XCTAssertTrue(model.hasTextWarning)
+
+            // 本机 loopback HTTP + 无 API Key 即可保存并就绪
+            model.openAICompatibleBaseURLDraft = "http://127.0.0.1:11434/v1"
+            model.openAICompatibleModelDraft = "qwen3:4b"
+            model.openAICompatibleAPIKeyDraft = ""
+            XCTAssertNil(model.openAICompatibleBaseURLValidationError)
+            await model.saveOpenAICompatibleCredentials()
+            XCTAssertFalse(model.openAICompatibleStatusIsError)
+            XCTAssertTrue(model.availability.openAICompatibleConfigured)
+            XCTAssertTrue(model.availability.openAICompatibleIsLoopback)
+            XCTAssertFalse(model.availability.openAICompatibleHasAPIKey)
+            XCTAssertFalse(model.hasTextWarning)
+            XCTAssertTrue(model.openAICompatibleConfigurationStatusText.contains("本机 loopback"))
+            XCTAssertTrue(model.openAICompatibleConfigurationStatusText.contains("无 API Key"))
+
+            // 带 API Key 的 HTTPS 配置保存后立即清空草稿，不泄露明文
+            model.openAICompatibleBaseURLDraft = "https://gateway.example.invalid/v1"
+            model.openAICompatibleModelDraft = "qwen2.5:7b"
+            model.openAICompatibleAPIKeyDraft = "sk-fixture-secret-key-42"
+            await model.saveOpenAICompatibleCredentials()
+            XCTAssertFalse(model.openAICompatibleStatusIsError)
+            XCTAssertTrue(model.openAICompatibleAPIKeyDraft.isEmpty)
+            XCTAssertTrue(model.availability.openAICompatibleConfigured)
+            XCTAssertFalse(model.availability.openAICompatibleIsLoopback)
+            XCTAssertTrue(model.availability.openAICompatibleHasAPIKey)
+            XCTAssertTrue(model.openAICompatibleConfigurationStatusText.contains("HTTPS"))
+            XCTAssertFalse(model.openAICompatibleConfigurationStatusText.contains("sk-fixture-secret-key-42"))
+
+            // 清除后立即回退未配置并触发文本告警
+            await model.clearOpenAICompatibleCredentials()
+            XCTAssertFalse(model.availability.openAICompatibleConfigured)
+            XCTAssertTrue(model.hasTextWarning)
+            XCTAssertNil(credStore.load())
+        }
+    }
 }
 
 @MainActor

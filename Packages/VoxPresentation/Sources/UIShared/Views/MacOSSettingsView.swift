@@ -112,6 +112,9 @@ public struct MacOSSettingsView: View {
         .onReceive(NotificationCenter.default.publisher(for: PreferencesNotification.volcengineCredentialsDidChange)) { _ in
             Task { await providerSettings.load() }
         }
+        .onReceive(NotificationCenter.default.publisher(for: PreferencesNotification.openAICompatibleCredentialsDidChange)) { _ in
+            Task { await providerSettings.load() }
+        }
     }
 
     private var settingsTabs: some View {
@@ -441,7 +444,7 @@ struct MacOSTextSettingsPane: View {
             refinementSection
             if let status = localModelLoadingStatus { MacOSLocalModelSettingsSection(status: status) }
             Section {
-                Text("模型选择自动保存，下次录音生效，不改变正在处理的录音。豆包 Seed-ASR 凭据加密存于设备本地 Keychain（不同步 iCloud），Azure 配置仍由受保护的本机配置管理。")
+                Text("模型选择自动保存，下次录音生效，不改变正在处理的录音。豆包 Seed-ASR 与 OpenAI 兼容网关的可选 API Key 均加密存于设备本地 Keychain（不同步 iCloud），Azure 配置仍由受保护的本机配置管理。")
                     .font(.callout).foregroundStyle(.secondary)
             } header: { Text("配置与数据") }
         }
@@ -540,11 +543,18 @@ struct MacOSTextSettingsPane: View {
                 Picker("精炼模型", selection: providerBinding) {
                     Text("Apple Intelligence").tag(LLMProviderSelection.appleIntelligence)
                     Text(viewModel.cloudModelLabel).tag(LLMProviderSelection.azureFoundry)
+                    Text(viewModel.openAICompatibleModelLabel).tag(LLMProviderSelection.openAICompatible)
                 }
                 .disabled(!viewModel.refinementEnabled && viewModel.convergenceStrategy != .llmMerge)
                 .accessibilityIdentifier("vox.settings.llmProvider")
-                Text("关闭后将直接输出转写终稿。开启时云端模型会接收对应阶段的文本。")
+                Text("关闭后将直接输出转写终稿。开启时非 Apple Intelligence 模型会接收对应阶段的文本。")
                     .font(.callout).foregroundStyle(.secondary)
+                if viewModel.selectedProvider == .openAICompatible {
+                    OpenAICompatibleSettingsSection(
+                        viewModel: viewModel,
+                        identifierPrefix: "vox.settings"
+                    )
+                }
                 if viewModel.hasTextWarning {
                     Label {
                         Text(viewModel.textWarningMessage)

@@ -459,6 +459,117 @@ struct RealtimeTranscriberConfigurationTests {
         let fallback = try await factory.makeSource()
         #expect(fallback is AppleSpeechTranscriber)
     }
+
+    @MainActor @Test func openAICompatibleCredentialPriorityAndLiveReloadWithoutAPIKey() throws {
+        let store = InMemoryOpenAICompatibleLLMCredentialStore()
+        let privateFileEnv: [String: String] = [
+            "VOX_OPENAI_COMPATIBLE_BASE_URL": "http://127.0.0.1:11434/v1",
+            "VOX_OPENAI_COMPATIBLE_MODEL": "file-model"
+        ]
+
+        // 仅 privateFile 时命中 .privateFile，无 API Key 依然有效
+        let fromFile = LLMAppConfig.resolvedOpenAICompatibleCredentials(
+            environment: [:],
+            privateFileEnvironment: privateFileEnv,
+            credentialStore: store
+        )
+        #expect(fromFile.source == .privateFile)
+        #expect(fromFile.credentials?.model == "file-model")
+        let fileConfig = LLMAppConfig.openAICompatibleLLMConfig(
+            environment: [:],
+            privateFileEnvironment: privateFileEnv,
+            credentialStore: store
+        )
+        #expect(fileConfig?.isValid == true)
+        #expect(fileConfig?.isLoopbackEndpoint == true)
+        #expect(fileConfig?.effectiveAPIKey == nil)
+
+        // Keychain 覆盖 privateFile
+        try store.save(OpenAICompatibleLLMCredentials(
+            baseURL: "http://localhost:1234/v1",
+            model: "keychain-model",
+            apiKey: ""
+        ))
+        let fromKeychain = LLMAppConfig.resolvedOpenAICompatibleCredentials(
+            environment: [:],
+            privateFileEnvironment: privateFileEnv,
+            credentialStore: store
+        )
+        #expect(fromKeychain.source == .keychain)
+        #expect(fromKeychain.credentials?.model == "keychain-model")
+        #expect(fromKeychain.credentials?.isLoopbackEndpoint == true)
+
+        // 环境变量最高优先级覆盖 Keychain 与 privateFile
+        let fromEnv = LLMAppConfig.resolvedOpenAICompatibleCredentials(
+            environment: [
+                "VOX_OPENAI_COMPATIBLE_BASE_URL": "https://gateway.example.invalid/v1",
+                "VOX_OPENAI_COMPATIBLE_MODEL": "env-model",
+                "VOX_OPENAI_COMPATIBLE_API_KEY": "env-secret-key"
+            ],
+            privateFileEnvironment: privateFileEnv,
+            credentialStore: store
+        )
+        #expect(fromEnv.source == .environment)
+        #expect(fromEnv.credentials?.model == "env-model")
+        #expect(fromEnv.credentials?.isLoopbackEndpoint == false)
+        #expect(fromEnv.credentials?.hasAPIKey == true)
+
+        // 非法公网明文 HTTP 环境变量不被接受
+        let rejected = LLMAppConfig.openAICompatibleLLMConfig(
+            environment: [
+                "VOX_OPENAI_COMPATIBLE_BASE_URL": "http://public.example.invalid/v1",
+                "VOX_OPENAI_COMPATIBLE_MODEL": "bad-model"
+            ],
+            privateFileEnvironment: [:],
+            credentialStore: InMemoryOpenAICompatibleLLMCredentialStore()
+        )
+        #expect(rejected == nil)
+
+        // StageModelRouting.availability 暴露非敏感状态，不含明文 API Key
+        let availability = StageModelRouting.availability(
+            environment: [:],
+            openAICompatibleCredentialStore: store
+        )
+        #expect(availability.openAICompatibleConfigured)
+        #expect(availability.openAICompatibleIsLoopback)
+        #expect(availability.openAICompatibleCredentialSource == .keychain)
+        #expect(availability.openAICompatibleModel == "keychain-model")
+    }
+
+    @MainActor @Test func openAICompatibleMergerFactoryCreatesMergerWhenConfiguredAndNilWhenMissing() {
+        let sdk = SDKHostConfiguration(
+            storageLocations: SDKHostConfiguration.storageLocations(),
+            logger: NoopVoxLogger(),
+            telemetry: NoopVoxTelemetry(),
+            credentials: SDKHostConfiguration.credentials(environment: [:])
+        )
+        let settings = StageModelSettings(
+            speech: .realtime,
+            convergence: .llmMerge,
+            refinement: .openAICompatible
+        )
+        let missingFactory = StageModelRouting.makeMergerFactory(
+            environment: [:],
+            availability: ModelSettingsAvailability(),
+            sdk: sdk,
+            azureFoundryConfigProvider: { _ in nil },
+            openAICompatibleConfigProvider: { _ in nil }
+        )
+        #expect(missingFactory(settings) == nil)
+
+        let validConfig = OpenAICompatibleLLMConfig(
+            baseURL: URL(string: "http://127.0.0.1:11434/v1")!,
+            model: "qwen3:4b"
+        )
+        let readyFactory = StageModelRouting.makeMergerFactory(
+            environment: [:],
+            availability: ModelSettingsAvailability(openAICompatibleConfigured: true, openAICompatibleIsLoopback: true),
+            sdk: sdk,
+            azureFoundryConfigProvider: { _ in nil },
+            openAICompatibleConfigProvider: { _ in validConfig }
+        )
+        #expect(readyFactory(settings) != nil)
+    }
 }
 
 private struct StubRoutingMerger: TranscriptionMerger {

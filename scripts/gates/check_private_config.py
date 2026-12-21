@@ -21,6 +21,9 @@ def main():
     volcengine = template.get("volcengine")
     if volcengine is not None and (volcengine.get("appID", "") != "" or volcengine.get("accessToken", "") != ""):
         sys.exit("Volcengine model configuration template must contain empty credential placeholders only.")
+    openai_compat = template.get("openAICompatible")
+    if openai_compat is not None and (openai_compat.get("apiKey") or "") != "":
+        sys.exit("OpenAI-compatible model configuration template must contain empty apiKey placeholder only.")
     if args.bundle:
         if not args.bundle.is_dir() or args.bundle.suffix != ".app":
             sys.exit("Expected an existing .app bundle.")

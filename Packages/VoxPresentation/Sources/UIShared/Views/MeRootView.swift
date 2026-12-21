@@ -189,6 +189,13 @@ struct LLMProviderCard: View {
                 .tint(Color.accentColor)
             }
 
+            if viewModel.selectedProvider == .openAICompatible {
+                OpenAICompatibleSettingsSection(
+                    viewModel: viewModel,
+                    identifierPrefix: "vox.me"
+                )
+            }
+
             Divider().overlay(Color.primary.opacity(0.12))
 
             HStack {

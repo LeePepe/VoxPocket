@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify app golden traces against the pinned VoxKit 0.2.1 trace contract."""
+"""Verify app golden traces against the pinned VoxKit 0.2.2 trace contract."""
 from __future__ import annotations
 
 import copy
@@ -13,8 +13,8 @@ from pathlib import Path
 import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
-VOXKIT_VERSION = "0.2.1"
-VOXKIT_SHA = "6c166772d57571062236429f638c7bd9de932778"
+VOXKIT_VERSION = "0.2.2"
+VOXKIT_SHA = "94e207e627e81967c521d998804eb89aa9cbca4a"
 FIXTURES = (
     "Tests/GoldenTraceTests/Fixtures/golden_a_llm.json",
     "Tests/GoldenTraceTests/Fixtures/golden_c_speech.json",
@@ -173,7 +173,7 @@ def main() -> int:
     except (OSError, ValueError, AssertionError, KeyError, TypeError, urllib.error.URLError) as error:
         print(f"❌ golden drift: {error}")
         return 1
-    print("✅ golden traces match pinned VoxKit 0.2.1 payloads, hashes, rows, and pipeline graphs")
+    print("✅ golden traces match pinned VoxKit 0.2.2 payloads, hashes, rows, and pipeline graphs")
     return 0
 
 
