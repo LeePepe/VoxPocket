@@ -1,6 +1,9 @@
 import Foundation
 import Synchronization
 import CoreModels
+#if os(macOS)
+import Security
+#endif
 
 /// Key-value store abstraction for `NSUbiquitousKeyValueStore` or in-memory test doubles.
 public protocol UbiquitousAIOrderKVStoring: AnyObject, Sendable {
@@ -71,24 +74,42 @@ public final class InMemoryUbiquitousAIOrderKVStore: UbiquitousAIOrderKVStoring,
 
 /// Production wrapper around `NSUbiquitousKeyValueStore.default`.
 public final class SystemUbiquitousAIOrderKVStore: UbiquitousAIOrderKVStoring, @unchecked Sendable {
+    // Sendable: NSLock & Mutex serialize mutable access; configuration closures and flags are immutable.
     private let lock = NSLock()
+    private let isEntitled: Bool
     private let availabilityCheck: @Sendable () -> Bool
     private var changeObserver: NSObjectProtocol?
     private let onExternalChangeMutex = Mutex<(@Sendable () -> Void)?>(nil)
 
-    public init(
+    public convenience init(
         availabilityCheck: @escaping @Sendable () -> Bool = {
             FileManager.default.ubiquityIdentityToken != nil
         }
     ) {
+        self.init(
+            availabilityCheck: availabilityCheck,
+            entitlementCheck: Self.hasRuntimeUbiquitousKVStoreEntitlement
+        )
+    }
+
+    init(
+        availabilityCheck: @escaping @Sendable () -> Bool = {
+            FileManager.default.ubiquityIdentityToken != nil
+        },
+        entitlementCheck: @Sendable () -> Bool
+    ) {
         self.availabilityCheck = availabilityCheck
-        self.changeObserver = NotificationCenter.default.addObserver(
-            forName: NSUbiquitousKeyValueStore.didChangeExternallyNotification,
-            object: NSUbiquitousKeyValueStore.default,
-            queue: nil
-        ) { [weak self] _ in
-            guard let callback = self?.onExternalChangeMutex.withLock({ $0 }) else { return }
-            callback()
+        let entitled = entitlementCheck()
+        self.isEntitled = entitled
+        if entitled {
+            self.changeObserver = NotificationCenter.default.addObserver(
+                forName: NSUbiquitousKeyValueStore.didChangeExternallyNotification,
+                object: NSUbiquitousKeyValueStore.default,
+                queue: nil
+            ) { [weak self] _ in
+                guard let callback = self?.onExternalChangeMutex.withLock({ $0 }) else { return }
+                callback()
+            }
         }
     }
 
@@ -103,22 +124,25 @@ public final class SystemUbiquitousAIOrderKVStore: UbiquitousAIOrderKVStoring, @
     }
 
     public var isCloudAvailable: Bool {
-        availabilityCheck()
+        isEntitled && availabilityCheck()
     }
 
     public func setData(_ data: Data, forKey key: String) {
+        guard isEntitled else { return }
         lock.lock()
         defer { lock.unlock() }
         NSUbiquitousKeyValueStore.default.set(data, forKey: key)
     }
 
     public func data(forKey key: String) -> Data? {
+        guard isEntitled else { return nil }
         lock.lock()
         defer { lock.unlock() }
         return NSUbiquitousKeyValueStore.default.data(forKey: key)
     }
 
     public func dictionaryRepresentation() -> [String: Any] {
+        guard isEntitled else { return [:] }
         lock.lock()
         defer { lock.unlock() }
         return NSUbiquitousKeyValueStore.default.dictionaryRepresentation
@@ -126,10 +150,48 @@ public final class SystemUbiquitousAIOrderKVStore: UbiquitousAIOrderKVStoring, @
 
     @discardableResult
     public func synchronize() -> Bool {
+        guard isEntitled else { return false }
         lock.lock()
         defer { lock.unlock() }
         guard availabilityCheck() else { return false }
         return NSUbiquitousKeyValueStore.default.synchronize()
+    }
+
+    public static func evaluateUbiquitousKVStoreEntitlement(_ rawValue: Any?) -> Bool {
+        guard let identifier = rawValue as? String else { return false }
+        return !identifier.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    public static func hasRuntimeUbiquitousKVStoreEntitlement() -> Bool {
+        let environment = ProcessInfo.processInfo.environment
+        let arguments = ProcessInfo.processInfo.arguments
+        if environment["XCTestConfigurationFilePath"] != nil
+            || environment["XCTestBundlePath"] != nil
+            || environment["XCTestSessionIdentifier"] != nil
+            || environment["VOXPOCKET_UI_TEST_HOST"] == "1"
+            || environment["VOX_DEMO_SEED"] == "1"
+            || environment["VOXPOCKET_DISABLE_CLOUDKIT"] == "1"
+            || arguments.contains("--vox-ui-test-host")
+            || arguments.contains("-UI_TESTING") {
+            return false
+        }
+        #if os(macOS)
+        guard let task = SecTaskCreateFromSelf(nil) else { return false }
+        let value = SecTaskCopyValueForEntitlement(
+            task,
+            "com.apple.developer.ubiquity-kvstore-identifier" as CFString,
+            nil
+        )
+        return evaluateUbiquitousKVStoreEntitlement(value)
+        #elseif targetEnvironment(simulator)
+        return false
+        #else
+        guard Bundle.main.bundleIdentifier != nil,
+              Bundle.main.bundleURL.pathExtension == "app" else {
+            return false
+        }
+        return true
+        #endif
     }
 }
 

@@ -3,7 +3,9 @@ import XCTest
 #if canImport(CloudKit)
 import CloudKit
 #endif
+import Synchronization
 @testable import Persistence
+@testable import PlatformAdapters
 
 final class VoiceDictionarySharedVocabularyTests: XCTestCase {
     func testLegacyPayloadDecodesWithBackwardCompatibleDefaults() async throws {
@@ -228,7 +230,129 @@ final class VoiceDictionarySharedVocabularyTests: XCTestCase {
         ]
         XCTAssertThrowsError(try CloudKitVoiceDictionaryTransport.validateSaveResults(saveResults))
     }
+
+    func testEvaluateCloudKitEntitlementsRequiresMatchingServiceAndContainer() {
+        let container = CloudKitVoiceDictionaryTransport.defaultContainerIdentifier
+
+        XCTAssertFalse(
+            CloudKitVoiceDictionaryTransport.evaluateCloudKitEntitlements(
+                servicesEntitlement: nil,
+                containersEntitlement: nil,
+                containerIdentifier: container
+            )
+        )
+        XCTAssertFalse(
+            CloudKitVoiceDictionaryTransport.evaluateCloudKitEntitlements(
+                servicesEntitlement: ["CloudKit"],
+                containersEntitlement: ["iCloud.com.example.other"],
+                containerIdentifier: container
+            )
+        )
+        XCTAssertFalse(
+            CloudKitVoiceDictionaryTransport.evaluateCloudKitEntitlements(
+                servicesEntitlement: ["KeyValue"],
+                containersEntitlement: [container],
+                containerIdentifier: container
+            )
+        )
+        XCTAssertFalse(
+            CloudKitVoiceDictionaryTransport.evaluateCloudKitEntitlements(
+                servicesEntitlement: ["CloudDocuments"],
+                containersEntitlement: [container],
+                containerIdentifier: container
+            )
+        )
+        XCTAssertFalse(
+            CloudKitVoiceDictionaryTransport.evaluateCloudKitEntitlements(
+                servicesEntitlement: ["CloudKit"],
+                containersEntitlement: [container],
+                containerIdentifier: "   "
+            )
+        )
+        XCTAssertTrue(
+            CloudKitVoiceDictionaryTransport.evaluateCloudKitEntitlements(
+                servicesEntitlement: ["CloudKit", "CloudDocuments"],
+                containersEntitlement: [container],
+                containerIdentifier: container
+            )
+        )
+        XCTAssertTrue(
+            CloudKitVoiceDictionaryTransport.evaluateCloudKitEntitlements(
+                servicesEntitlement: ["CloudKit"],
+                containersEntitlement: [container],
+                containerIdentifier: container
+            )
+        )
+        XCTAssertTrue(
+            CloudKitVoiceDictionaryTransport.evaluateCloudKitEntitlements(
+                servicesEntitlement: "*",
+                containersEntitlement: nil,
+                developmentContainersEntitlement: [container],
+                containerIdentifier: container
+            )
+        )
+    }
+
+    func testUnentitledTransportNeverInstantiatesCKContainerInProductionEnvironment() async throws {
+        let containerTouches = Mutex(0)
+        let transport = CloudKitVoiceDictionaryTransport(
+            containerIdentifier: CloudKitVoiceDictionaryTransport.defaultContainerIdentifier,
+            entitlementCheck: { _ in false },
+            environmentProvider: { [:] },
+            argumentsProvider: { ["/Applications/VoxPocket.app/Contents/MacOS/VoxPocket"] },
+            containerProvider: {
+                containerTouches.withLock { $0 += 1 }
+                XCTFail("Unentitled host must never instantiate CKContainer")
+                fatalError("Unreachable")
+            },
+            databaseProvider: {
+                containerTouches.withLock { $0 += 1 }
+                XCTFail("Unentitled host must never instantiate CKDatabase")
+                fatalError("Unreachable")
+            }
+        )
+
+        let available = await transport.isAccountAvailable()
+        XCTAssertFalse(available)
+
+        let fetched = try await transport.fetchAllEntries()
+        XCTAssertTrue(fetched.isEmpty)
+
+        let sample = VoiceDictionaryEntry.hotword(phrase: "VoxPocket", aliases: [], origin: .manual)
+        try await transport.saveEntries([sample])
+        XCTAssertEqual(containerTouches.withLock { $0 }, 0)
+
+        let store = VoiceDictionaryStore(fileURL: nil)
+        _ = await store.addHotword(phrase: "LocalOnlyTerm", aliases: [])
+        let syncService = CloudKitVoiceDictionarySyncService(store: store, transport: transport)
+        let status = await syncService.syncNow(syncEnabled: true, includeAutoLearned: true)
+        if case .unavailable = status {
+            // Expected fallback without SIGTRAP
+        } else {
+            XCTFail("Expected .unavailable when CloudKit entitlement is absent, got \(status)")
+        }
+        let entries = await store.entries()
+        XCTAssertEqual(entries.map(\.canonicalPhrase), ["LocalOnlyTerm"])
+    }
     #endif
+
+    func testUnentitledUbiquitousKVStoreShortCircuitsWithoutTouchingSystemStore() {
+        XCTAssertFalse(SystemUbiquitousAIOrderKVStore.evaluateUbiquitousKVStoreEntitlement(nil))
+        XCTAssertFalse(SystemUbiquitousAIOrderKVStore.evaluateUbiquitousKVStoreEntitlement("  "))
+        XCTAssertTrue(
+            SystemUbiquitousAIOrderKVStore.evaluateUbiquitousKVStoreEntitlement("4Z8GG667QD.com.leepepe.voxpocket")
+        )
+
+        let kvStore = SystemUbiquitousAIOrderKVStore(
+            availabilityCheck: { true },
+            entitlementCheck: { false }
+        )
+        XCTAssertFalse(kvStore.isCloudAvailable)
+        kvStore.setData(Data([0x01, 0x02]), forKey: "vox.icloud.ai.order.test")
+        XCTAssertNil(kvStore.data(forKey: "vox.icloud.ai.order.test"))
+        XCTAssertTrue(kvStore.dictionaryRepresentation().isEmpty)
+        XCTAssertFalse(kvStore.synchronize())
+    }
 }
 
 private actor MockCloudSyncTransport: VoiceDictionaryCloudSyncTransport {
