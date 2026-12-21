@@ -3,6 +3,9 @@ import Synchronization
 #if canImport(CloudKit)
 import CloudKit
 #endif
+#if os(macOS)
+import Security
+#endif
 
 /// CloudKit 私有库词表同步状态（仅含非敏感状态与数量，绝不含任何词条正文）。
 public enum VoiceDictionarySyncStatus: Equatable, Sendable {
@@ -58,22 +61,48 @@ public struct NoopVoiceDictionaryCloudSyncTransport: VoiceDictionaryCloudSyncTra
 ///
 /// 隐私边界（宪法 IV）：仅写入用户个人 Apple ID Private DB，绝不打印或上报任何词条正文。
 public final class CloudKitVoiceDictionaryTransport: VoiceDictionaryCloudSyncTransport, @unchecked Sendable {
-    // Sendable: CKContainer & CKDatabase are thread-safe Apple system types; containerIdentifier is immutable.
+    // Sendable: CKContainer & CKDatabase are thread-safe Apple system types; all stored properties are immutable.
     public static let defaultContainerIdentifier = "iCloud.com.leepepe.voxpocket"
     public static let recordType = "VoxDictionaryEntry"
 
     private let containerIdentifier: String
     private let databaseProvider: @Sendable () -> CKDatabase
     private let containerProvider: @Sendable () -> CKContainer
+    private let entitlementCheck: @Sendable (String) -> Bool
+    private let environmentProvider: @Sendable () -> [String: String]
+    private let argumentsProvider: @Sendable () -> [String]
 
-    public init(containerIdentifier: String = CloudKitVoiceDictionaryTransport.defaultContainerIdentifier) {
+    public convenience init(containerIdentifier: String = CloudKitVoiceDictionaryTransport.defaultContainerIdentifier) {
+        self.init(
+            containerIdentifier: containerIdentifier,
+            entitlementCheck: { identifier in
+                Self.hasRuntimeCloudKitEntitlement(containerIdentifier: identifier)
+            },
+            environmentProvider: { ProcessInfo.processInfo.environment },
+            argumentsProvider: { ProcessInfo.processInfo.arguments },
+            containerProvider: { CKContainer(identifier: containerIdentifier) },
+            databaseProvider: { CKContainer(identifier: containerIdentifier).privateCloudDatabase }
+        )
+    }
+
+    init(
+        containerIdentifier: String = CloudKitVoiceDictionaryTransport.defaultContainerIdentifier,
+        entitlementCheck: @escaping @Sendable (String) -> Bool,
+        environmentProvider: @escaping @Sendable () -> [String: String] = { ProcessInfo.processInfo.environment },
+        argumentsProvider: @escaping @Sendable () -> [String] = { ProcessInfo.processInfo.arguments },
+        containerProvider: @escaping @Sendable () -> CKContainer,
+        databaseProvider: @escaping @Sendable () -> CKDatabase
+    ) {
         self.containerIdentifier = containerIdentifier
-        self.containerProvider = { CKContainer(identifier: containerIdentifier) }
-        self.databaseProvider = { CKContainer(identifier: containerIdentifier).privateCloudDatabase }
+        self.entitlementCheck = entitlementCheck
+        self.environmentProvider = environmentProvider
+        self.argumentsProvider = argumentsProvider
+        self.containerProvider = containerProvider
+        self.databaseProvider = databaseProvider
     }
 
     public func isAccountAvailable() async -> Bool {
-        guard !Self.isTestOrDisabledHost() else { return false }
+        guard canAccessCloudKit() else { return false }
         do {
             let status = try await containerProvider().accountStatus()
             return status == .available
@@ -83,7 +112,7 @@ public final class CloudKitVoiceDictionaryTransport: VoiceDictionaryCloudSyncTra
     }
 
     public func fetchAllEntries() async throws -> [VoiceDictionaryEntry] {
-        guard !Self.isTestOrDisabledHost() else { return [] }
+        guard canAccessCloudKit() else { return [] }
         let database = databaseProvider()
         let query = CKQuery(recordType: Self.recordType, predicate: NSPredicate(value: true))
         var entries: [VoiceDictionaryEntry] = []
@@ -106,7 +135,7 @@ public final class CloudKitVoiceDictionaryTransport: VoiceDictionaryCloudSyncTra
     }
 
     public func saveEntries(_ entries: [VoiceDictionaryEntry]) async throws {
-        guard !Self.isTestOrDisabledHost(), !entries.isEmpty else { return }
+        guard canAccessCloudKit(), !entries.isEmpty else { return }
         let database = databaseProvider()
         // 按每批 100 条执行冲突感知写入：先按 ID 拉取现有 server record 以携带 recordChangeTag，
         // 若服务器版本已更新于本地，跳过覆盖交由下次同步 LWW 合并；同时逐条检查 saveResults 绝不吞错。
@@ -231,6 +260,90 @@ public final class CloudKitVoiceDictionaryTransport: VoiceDictionaryCloudSyncTra
         }
         return false
     }
+
+    /// 校验代码签名 Entitlements 字典值是否声明了目标 CloudKit 容器权限。
+    public static func evaluateCloudKitEntitlements(
+        servicesEntitlement: Any?,
+        containersEntitlement: Any?,
+        developmentContainersEntitlement: Any? = nil,
+        containerIdentifier: String
+    ) -> Bool {
+        let trimmedContainer = containerIdentifier.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedContainer.isEmpty else { return false }
+
+        let services = extractEntitlementStrings(from: servicesEntitlement)
+        let hasCloudKitService = services.contains {
+            $0 == "CloudKit" || $0 == "CloudDocuments" || $0 == "*"
+        }
+        guard hasCloudKitService else { return false }
+
+        let containers = extractEntitlementStrings(from: containersEntitlement)
+            + extractEntitlementStrings(from: developmentContainersEntitlement)
+        return containers.contains(trimmedContainer) || containers.contains("*")
+    }
+
+    /// 检查当前宿主进程是否持有目标 CloudKit 容器签名权限，防止无签名或 ad-hoc 构建触发 `CKContainer` SIGTRAP。
+    public static func hasRuntimeCloudKitEntitlement(
+        containerIdentifier: String = CloudKitVoiceDictionaryTransport.defaultContainerIdentifier
+    ) -> Bool {
+        let trimmedContainer = containerIdentifier.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedContainer.isEmpty else { return false }
+        #if os(macOS)
+        guard let task = SecTaskCreateFromSelf(nil) else { return false }
+        let services = SecTaskCopyValueForEntitlement(
+            task,
+            "com.apple.developer.icloud-services" as CFString,
+            nil
+        )
+        let containers = SecTaskCopyValueForEntitlement(
+            task,
+            "com.apple.developer.icloud-container-identifiers" as CFString,
+            nil
+        )
+        let devContainers = SecTaskCopyValueForEntitlement(
+            task,
+            "com.apple.developer.icloud-container-development-container-identifiers" as CFString,
+            nil
+        )
+        return evaluateCloudKitEntitlements(
+            servicesEntitlement: services,
+            containersEntitlement: containers,
+            developmentContainersEntitlement: devContainers,
+            containerIdentifier: trimmedContainer
+        )
+        #elseif targetEnvironment(simulator)
+        return false
+        #else
+        guard Bundle.main.bundleIdentifier != nil,
+              Bundle.main.bundleURL.pathExtension == "app" else {
+            return false
+        }
+        return true
+        #endif
+    }
+
+    private func canAccessCloudKit() -> Bool {
+        guard !Self.isTestOrDisabledHost(
+            environment: environmentProvider(),
+            arguments: argumentsProvider()
+        ) else {
+            return false
+        }
+        return entitlementCheck(containerIdentifier)
+    }
+
+    private static func extractEntitlementStrings(from rawValue: Any?) -> [String] {
+        if let strings = rawValue as? [String] {
+            return strings
+        }
+        if let array = rawValue as? [Any] {
+            return array.compactMap { $0 as? String }
+        }
+        if let single = rawValue as? String {
+            return [single]
+        }
+        return []
+    }
 }
 #endif
 
@@ -263,9 +376,11 @@ public actor CloudKitVoiceDictionarySyncService: VoiceDictionarySyncServing {
 
     public static func makeDefault(store: any VoiceDictionaryRepository) -> CloudKitVoiceDictionarySyncService {
         #if canImport(CloudKit)
-        let transport: any VoiceDictionaryCloudSyncTransport = CloudKitVoiceDictionaryTransport.isTestOrDisabledHost()
-            ? NoopVoiceDictionaryCloudSyncTransport()
-            : CloudKitVoiceDictionaryTransport()
+        let canUseCloudKit = !CloudKitVoiceDictionaryTransport.isTestOrDisabledHost()
+            && CloudKitVoiceDictionaryTransport.hasRuntimeCloudKitEntitlement()
+        let transport: any VoiceDictionaryCloudSyncTransport = canUseCloudKit
+            ? CloudKitVoiceDictionaryTransport()
+            : NoopVoiceDictionaryCloudSyncTransport()
         #else
         let transport: any VoiceDictionaryCloudSyncTransport = NoopVoiceDictionaryCloudSyncTransport()
         #endif
