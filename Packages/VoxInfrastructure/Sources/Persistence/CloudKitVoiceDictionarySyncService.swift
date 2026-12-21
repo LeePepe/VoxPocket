@@ -273,7 +273,7 @@ public final class CloudKitVoiceDictionaryTransport: VoiceDictionaryCloudSyncTra
 
         let services = extractEntitlementStrings(from: servicesEntitlement)
         let hasCloudKitService = services.contains {
-            $0 == "CloudKit" || $0 == "CloudDocuments" || $0 == "*"
+            $0 == "CloudKit" || $0 == "*"
         }
         guard hasCloudKitService else { return false }
 

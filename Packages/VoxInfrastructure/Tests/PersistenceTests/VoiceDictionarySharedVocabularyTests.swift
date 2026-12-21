@@ -257,9 +257,23 @@ final class VoiceDictionarySharedVocabularyTests: XCTestCase {
         )
         XCTAssertFalse(
             CloudKitVoiceDictionaryTransport.evaluateCloudKitEntitlements(
+                servicesEntitlement: ["CloudDocuments"],
+                containersEntitlement: [container],
+                containerIdentifier: container
+            )
+        )
+        XCTAssertFalse(
+            CloudKitVoiceDictionaryTransport.evaluateCloudKitEntitlements(
                 servicesEntitlement: ["CloudKit"],
                 containersEntitlement: [container],
                 containerIdentifier: "   "
+            )
+        )
+        XCTAssertTrue(
+            CloudKitVoiceDictionaryTransport.evaluateCloudKitEntitlements(
+                servicesEntitlement: ["CloudKit", "CloudDocuments"],
+                containersEntitlement: [container],
+                containerIdentifier: container
             )
         )
         XCTAssertTrue(
