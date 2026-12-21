@@ -39,6 +39,10 @@ public final class DefaultStreamingInputCoordinator: StreamingInputCoordinator, 
         var snapshot = ""
         var result: String?
         var windows = StreamingRefinementWindows()
+        /// 当前会话已完成的窗口精炼耗时累计（毫秒）；跳过或失败时不计入。
+        var sessionRefinementDurationMs: Int?
+        /// 最近一次 `stopStreaming()` 结算出的 LLM 精炼耗时（毫秒），供上层耗时记录读取。
+        var lastRefinementDurationMs: Int?
     }
 
     private let state = Mutex(State())
@@ -48,6 +52,10 @@ public final class DefaultStreamingInputCoordinator: StreamingInputCoordinator, 
 
     public var refinedVoiceTextPublisher: AnyPublisher<String, Never> {
         refinedVoiceTextSubject.eraseToAnyPublisher()
+    }
+
+    public var lastRefinementDurationMs: Int? {
+        state.withLock { $0.lastRefinementDurationMs }
     }
 
     public init(
@@ -73,6 +81,8 @@ public final class DefaultStreamingInputCoordinator: StreamingInputCoordinator, 
         guard state.withLock({ s in
             guard s.phase == .idle else { return false }
             s.phase = .starting(id)
+            s.sessionRefinementDurationMs = nil
+            s.lastRefinementDurationMs = nil
             return true
         }) else { return }
         let subscription = transcriptionUseCase.snapshotPublisher.sink { [weak self] snapshot in
@@ -127,6 +137,7 @@ public final class DefaultStreamingInputCoordinator: StreamingInputCoordinator, 
             guard s.phase == .stopping(id) else { return nil }
             s.generation += 1
             s.work = nil
+            s.lastRefinementDurationMs = finished ? s.sessionRefinementDurationMs : nil
             return finished ? (s.result ?? s.snapshot) : s.snapshot
         }) else { return }
         if !finished {
@@ -153,6 +164,8 @@ public final class DefaultStreamingInputCoordinator: StreamingInputCoordinator, 
             // Revoke a pending stop's ownership before waking its waiter.
             s.phase = .stopping(id)
             s.generation += 1
+            s.sessionRefinementDurationMs = nil
+            s.lastRefinementDurationMs = nil
             defer { s.subscription = nil; s.work = nil }
             return (s.subscription, s.work)
         }) else { return }
@@ -175,7 +188,8 @@ public final class DefaultStreamingInputCoordinator: StreamingInputCoordinator, 
             transcriptionUseCase.snapshotGateActive = false
             state.withLock { s in
                 guard s.phase == .stopping(id) else { return }
-                s = State(generation: s.generation)
+                let lastDuration = s.lastRefinementDurationMs
+                s = State(generation: s.generation, lastRefinementDurationMs: lastDuration)
             }
         }
     }
@@ -228,12 +242,17 @@ public final class DefaultStreamingInputCoordinator: StreamingInputCoordinator, 
         var lastPublished: String?
         do {
             while isCurrent(generation), let window = windows.next(in: snapshot) {
+                let windowStart = ContinuousClock.now
                 let result = try await refine(window, windows: windows, generation: generation)
                 guard isCurrent(generation) else { return }
+                let elapsedMs = Self.durationMilliseconds(windowStart.duration(to: .now))
                 lastPublished = result.partial
                 windows.complete(window, refined: result.text)
                 state.withLock { s in
-                    if s.generation == generation { s.windows = windows }
+                    if s.generation == generation {
+                        s.windows = windows
+                        s.sessionRefinementDurationMs = (s.sessionRefinementDurationMs ?? 0) + elapsedMs
+                    }
                 }
                 if !window.freezes { break }
             }
@@ -307,5 +326,11 @@ public final class DefaultStreamingInputCoordinator: StreamingInputCoordinator, 
         guard let anchor = editingUseCase.voiceAnchorLocation else { return false }
         let currentText = editingUseCase.currentText as NSString
         return currentText.substring(from: min(anchor, currentText.length)) == text
+    }
+
+    private static func durationMilliseconds(_ duration: Duration) -> Int {
+        let (seconds, attoseconds) = duration.components
+        let ms = Double(seconds) * 1000.0 + Double(attoseconds) / 1e15
+        return max(0, Int(ms.rounded()))
     }
 }

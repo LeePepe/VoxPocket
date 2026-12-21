@@ -66,6 +66,17 @@ extension DefaultRefinementUseCase: RefinementUseCase {
         runner.currentProviderType == .appleIntelligence
     }
 
+    public var providerDisplayName: String? {
+        switch runner.currentProviderType {
+        case .azureFoundry:
+            return "Azure Foundry"
+        case .appleIntelligence:
+            return "Apple Intelligence"
+        case .none:
+            return nil
+        }
+    }
+
     public func refine(customPrompt: String?) async throws {
         let text = editingUseCase.currentText
         guard !text.isEmpty else { return }

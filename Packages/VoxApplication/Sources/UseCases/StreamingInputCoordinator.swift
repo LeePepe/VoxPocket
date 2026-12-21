@@ -25,8 +25,12 @@ public protocol StreamingInputCoordinator: AnyObject, Sendable {
 
     /// Waits for retired refinement consumers; cancellation alone does not join them.
     func waitForCleanup() async
+
+    /// 最近一次流式会话实际执行的 LLM 精炼耗时（毫秒）；若未触发精炼、被跳过、失败或取消则为 `nil`。
+    var lastRefinementDurationMs: Int? { get }
 }
 
 public extension StreamingInputCoordinator {
     func waitForCleanup() async {}
+    var lastRefinementDurationMs: Int? { nil }
 }

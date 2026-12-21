@@ -48,6 +48,8 @@ public final class QuickRecordingViewModel: ObservableObject {
     private let cueCompletion: any QuickRecordingCueCompleting
     private let deadlineScheduler: any QuickRecordingDeadlineScheduling
     private let releaseTimeout: Duration
+    private let timingStore: PipelineTimingStore?
+    private let providerLabelsProvider: (@MainActor @Sendable () -> (asr: String?, llm: String?))?
     private var frontmostApplication: FocusedApplicationIdentity?
     private var pressTimeContext: FocusedContextSnapshot?
     private let requiresFocusedApplicationValidation: Bool
@@ -60,7 +62,11 @@ public final class QuickRecordingViewModel: ObservableObject {
 
     private var sessionStartTime: Date?
     private var recordingStopTime: Date?
+    private var recordingStopInstant: ContinuousClock.Instant?
     private var transcriptionEndTime: Date?
+    private var currentSessionAsrDurationMs: Int?
+    private var currentSessionRefinementDurationMs: Int?
+    private var hasRecordedTimingForSession: Bool = false
 
     // MARK: - Published 状态
 
@@ -229,7 +235,9 @@ public final class QuickRecordingViewModel: ObservableObject {
         cueCompletion: any QuickRecordingCueCompleting = NoopQuickRecordingCueCompletion(),
         frontmostApplication: FocusedApplicationIdentity? = nil,
         deadlineScheduler: any QuickRecordingDeadlineScheduling = ContinuousQuickRecordingDeadlineScheduler(),
-        releaseTimeout: Duration = QuickRecordingReleaseLifecycle.recognitionTimeout
+        releaseTimeout: Duration = QuickRecordingReleaseLifecycle.recognitionTimeout,
+        timingStore: PipelineTimingStore? = nil,
+        providerLabelsProvider: (@MainActor @Sendable () -> (asr: String?, llm: String?))? = nil
     ) {
         self.recordingUseCase = recordingUseCase
         self.transcriptionUseCase = transcriptionUseCase
@@ -246,6 +254,8 @@ public final class QuickRecordingViewModel: ObservableObject {
         self.cueCompletion = cueCompletion
         self.deadlineScheduler = deadlineScheduler
         self.releaseTimeout = releaseTimeout
+        self.timingStore = timingStore
+        self.providerLabelsProvider = providerLabelsProvider
         self.frontmostApplication = frontmostApplication
         self.requiresFocusedApplicationValidation = accessibilityService != nil
 
@@ -438,6 +448,11 @@ public final class QuickRecordingViewModel: ObservableObject {
         isStreamingRefining = false
         sessionStartTime = nil
         recordingStopTime = nil
+        recordingStopInstant = nil
+        transcriptionEndTime = nil
+        currentSessionAsrDurationMs = nil
+        currentSessionRefinementDurationMs = nil
+        hasRecordedTimingForSession = false
         transcriptionUseCase.clearLiveText()
     }
 
@@ -481,6 +496,7 @@ public final class QuickRecordingViewModel: ObservableObject {
         let sessionID = muteSessionID
         isProcessing = true
         recordingStopTime = Date()
+        recordingStopInstant = ContinuousClock.now
         do {
             if let releasePreparationError {
                 await abortUnverifiedRelease()
@@ -565,10 +581,22 @@ public final class QuickRecordingViewModel: ObservableObject {
                 recorderStatus = .refining
             }
             if let coordinator = streamingCoordinator {
+                let stopStreamStart = ContinuousClock.now
                 await coordinator.stopStreaming()
                 try Task.checkCancellation()
                 guard generation == sessionGeneration, !releaseDeadlineExpired,
                       !isGenerationRevoked(sessionGeneration) else { return }
+                if autoRefinementGate.isEnabled {
+                    if let coordinatorMs = coordinator.lastRefinementDurationMs {
+                        currentSessionRefinementDurationMs = coordinatorMs
+                    } else if !refinedText.isEmpty, refinedText != rawTranscription {
+                        currentSessionRefinementDurationMs = Self.durationMilliseconds(stopStreamStart.duration(to: .now))
+                    } else {
+                        currentSessionRefinementDurationMs = nil
+                    }
+                } else {
+                    currentSessionRefinementDurationMs = nil
+                }
                 await completeWithText(ensureSentenceTerminator(refinedText.isEmpty ? rawTranscription : refinedText), generation: generation)
             } else {
                 try await transcriptionUseCase.commitCurrentTranscription()
@@ -576,6 +604,7 @@ public final class QuickRecordingViewModel: ObservableObject {
                 guard generation == sessionGeneration, !hasCompletedOutput, !releaseDeadlineExpired,
                       !isGenerationRevoked(sessionGeneration) else { return }
                 if !autoRefinementGate.isEnabled {
+                    currentSessionRefinementDurationMs = nil
                     let locallyCorrected = await dictionaryUseCase?.applyLocally(to: rawTranscription) ?? rawTranscription
                     guard !Task.isCancelled, generation == sessionGeneration, !hasCompletedOutput,
                           !releaseDeadlineExpired, !isGenerationRevoked(sessionGeneration) else { return }
@@ -602,6 +631,11 @@ public final class QuickRecordingViewModel: ObservableObject {
     private func recordTranscriptionCompletion() {
         let now = Date()
         transcriptionEndTime = now
+        if let stopInstant = recordingStopInstant {
+            currentSessionAsrDurationMs = Self.durationMilliseconds(stopInstant.duration(to: .now))
+        } else if let stopTime = recordingStopTime {
+            currentSessionAsrDurationMs = max(0, Int((now.timeIntervalSince(stopTime) * 1000).rounded()))
+        }
         liveTranscription = rawTranscription
         logger.log(.debug, "Recording stopped", context: ["transcription_length": rawTranscription.count])
         if let start = sessionStartTime {
@@ -726,7 +760,7 @@ public final class QuickRecordingViewModel: ObservableObject {
     }
 
     private func performRefinement(generation: UInt64) {
-        let refinementStart = Date()
+        let refinementStart = ContinuousClock.now
         let metadata = TranscriptionMetadata(
             type: .final,
             confidence: nil,
@@ -755,6 +789,7 @@ public final class QuickRecordingViewModel: ObservableObject {
 
                 if !Task.isCancelled {
                     guard self.sessionGeneration == generation else { return }
+                    let refinementMs = Self.durationMilliseconds(refinementStart.duration(to: .now))
                     var reconciler = StreamingTextReconciler()
                     let currentRefinedText = reconciler.finalize(
                         snapshot: self.rawTranscription,
@@ -764,7 +799,7 @@ public final class QuickRecordingViewModel: ObservableObject {
                     let locallyCorrected = await self.dictionaryUseCase?.applyLocally(to: currentRefinedText) ?? currentRefinedText
                     guard !Task.isCancelled, self.sessionGeneration == generation else { return }
                     let outputText = self.ensureSentenceTerminator(locallyCorrected)
-                    let refinementMs = Int(Date().timeIntervalSince(refinementStart) * 1000)
+                    self.currentSessionRefinementDurationMs = refinementMs
                     self.logger.log(.debug, "Refinement completed", context: [
                         "raw_length": self.rawTranscription.count,
                         "refined_length": self.refinedText.count,
@@ -785,6 +820,7 @@ public final class QuickRecordingViewModel: ObservableObject {
             } catch {
                 guard !Task.isCancelled, !self.hasCompletedOutput, self.sessionGeneration == generation else { return }
                 // 优化失败，使用本地词典修正后的原始转录
+                self.currentSessionRefinementDurationMs = nil
                 let locallyCorrectedRaw = await self.dictionaryUseCase?.applyLocally(to: self.rawTranscription) ?? self.rawTranscription
                 let outputText = self.ensureSentenceTerminator(locallyCorrectedRaw)
                 self.logger.log(.debug, "Refinement failed, fallback to raw transcription", context: [
@@ -842,6 +878,7 @@ public final class QuickRecordingViewModel: ObservableObject {
         ])
         refinedText = text
         recorderStatus = .done
+        recordPipelineTimingOnce()
 
         let sessionID = muteSessionID
         if releaseCompletionTask == nil {
@@ -994,6 +1031,7 @@ public final class QuickRecordingViewModel: ObservableObject {
             notifyRecognitionEnded()
             recordTranscriptionCompletion()
         }
+        currentSessionRefinementDurationMs = nil
         // Watchdog 复用正常的 focus guard、copy/paste、保存和完成回调路径。
         await completeWithText(ensureSentenceTerminator(raw), generation: generation)
     }
@@ -1043,6 +1081,28 @@ public final class QuickRecordingViewModel: ObservableObject {
         recorderStatus = .idle
         isProcessing = false
         onNoResult?()
+    }
+
+    private func recordPipelineTimingOnce() {
+        guard !hasRecordedTimingForSession, let timingStore else { return }
+        hasRecordedTimingForSession = true
+        let labels = providerLabelsProvider?()
+        let llmLabel = currentSessionRefinementDurationMs != nil
+            ? (labels?.llm ?? refinementUseCase.providerDisplayName)
+            : nil
+        timingStore.record(PipelineTimingRecord(
+            entryPoint: .quickRecording,
+            asrDurationMs: currentSessionAsrDurationMs,
+            refinementDurationMs: currentSessionRefinementDurationMs,
+            asrProviderLabel: labels?.asr,
+            llmProviderLabel: llmLabel
+        ))
+    }
+
+    private static func durationMilliseconds(_ duration: Duration) -> Int {
+        let (seconds, attoseconds) = duration.components
+        let ms = Double(seconds) * 1000.0 + Double(attoseconds) / 1e15
+        return max(0, Int(ms.rounded()))
     }
 
 }

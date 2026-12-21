@@ -99,10 +99,14 @@ public protocol RefinementUseCase: AnyObject, Sendable {
 
     /// Whether the currently executing refinement provider runs strictly on-device.
     var isExecutingOnDevice: Bool { get }
+
+    /// 非敏感的当前 LLM 提供商展示简称（如 "Azure Foundry" / "Apple Intelligence"）。
+    var providerDisplayName: String? { get }
 }
 
 public extension RefinementUseCase {
     var isExecutingOnDevice: Bool { false }
+    var providerDisplayName: String? { isExecutingOnDevice ? "Apple Intelligence" : nil }
 
     func refineStreaming(
         customPrompt: String?,

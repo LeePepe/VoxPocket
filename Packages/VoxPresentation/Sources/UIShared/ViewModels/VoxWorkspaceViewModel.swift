@@ -15,6 +15,8 @@ public final class VoxWorkspaceViewModel: ObservableObject, VoxWorkspaceViewStat
     private let editingUseCase: (any EditingUseCase)?
     private let refinementUseCase: (any RefinementUseCase)?
     private let autoRefinementGate: AutoRefinementGate
+    private let timingStore: PipelineTimingStore?
+    private let providerLabelsProvider: (@MainActor @Sendable () -> (asr: String?, llm: String?))?
     public let dictionaryUseCase: (any VoiceDictionaryUseCase)?
     public let modelSettingsAvailability: ModelSettingsAvailability
     public let volcengineCredentialsActions: VolcengineCredentialsActions?
@@ -72,7 +74,9 @@ public final class VoxWorkspaceViewModel: ObservableObject, VoxWorkspaceViewStat
         editingUseCase: (any EditingUseCase)? = nil,
         refinementUseCase: (any RefinementUseCase)? = nil,
         autoRefinementGate: AutoRefinementGate = AutoRefinementGate(enabled: true),
-        dictionaryUseCase: (any VoiceDictionaryUseCase)? = nil
+        dictionaryUseCase: (any VoiceDictionaryUseCase)? = nil,
+        timingStore: PipelineTimingStore? = nil,
+        providerLabelsProvider: (@MainActor @Sendable () -> (asr: String?, llm: String?))? = nil
     ) {
         self.useCase = useCase
         self.projectBindings = projectBindings
@@ -89,6 +93,8 @@ public final class VoxWorkspaceViewModel: ObservableObject, VoxWorkspaceViewStat
         self.refinementUseCase = refinementUseCase
         self.autoRefinementGate = autoRefinementGate
         self.dictionaryUseCase = dictionaryUseCase
+        self.timingStore = timingStore
+        self.providerLabelsProvider = providerLabelsProvider
         bindRecordingTelemetry()
         reloadTask = Task { [weak self] in
             await self?.loadPreferredCaptureDestination(defaultMode: defaultCaptureMode)
@@ -395,6 +401,7 @@ public final class VoxWorkspaceViewModel: ObservableObject, VoxWorkspaceViewStat
             ]
         )
         let stoppedDuration = recordingUseCase?.state.duration ?? durationSeconds
+        let asrStart = ContinuousClock.now
         if !isDemoRecordingEnabled, let recordingUseCase {
             do {
                 try await recordingUseCase.stopRecording()
@@ -413,6 +420,7 @@ public final class VoxWorkspaceViewModel: ObservableObject, VoxWorkspaceViewStat
                 return
             }
         }
+        let asrDurationMs = Self.durationMilliseconds(asrStart.duration(to: .now))
         do {
             let recorded = try await captureRecorder?(mode)
             let fallbackRaw = (isDemoRecordingEnabled ? liveTranscription : editingUseCase?.currentText ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -441,21 +449,24 @@ public final class VoxWorkspaceViewModel: ObservableObject, VoxWorkspaceViewStat
             liveActivityTrailingFlushTask?.cancel()
             liveActivityTrailingFlushTask = nil
             liveActivityThrottler.reset()
-            captureState = .refining(mode: mode)
-            let refiningCharCount = VoxLiveActivityUpdateThrottler.nonWhitespaceCharacterCount(of: raw)
-            NotificationCenter.default.post(
-                name: Notification.Name("vox.liveActivity.phaseUpdated"),
-                object: nil,
-                userInfo: [
-                    "phase": "refining",
-                    "mode": mode.rawValue,
-                    "title": "AI 润色中…",
-                    "characterCount": refiningCharCount,
-                    "hex": "#9480E6"
-                ]
-            )
+            var refinementDurationMs: Int? = nil
             if refined.isEmpty, autoRefinementGate.isEnabled, let refinementUseCase, refinementUseCase.isConfigured {
+                captureState = .refining(mode: mode)
+                let refiningCharCount = VoxLiveActivityUpdateThrottler.nonWhitespaceCharacterCount(of: raw)
+                NotificationCenter.default.post(
+                    name: Notification.Name("vox.liveActivity.phaseUpdated"),
+                    object: nil,
+                    userInfo: [
+                        "phase": "refining",
+                        "mode": mode.rawValue,
+                        "title": "AI 润色中…",
+                        "characterCount": refiningCharCount,
+                        "hex": "#9480E6"
+                    ]
+                )
+                let refineStart = ContinuousClock.now
                 try await refinementUseCase.refine(customPrompt: nil)
+                refinementDurationMs = Self.durationMilliseconds(refineStart.duration(to: .now))
                 if let current = editingUseCase?.currentText, !current.isEmpty {
                     refined = current
                 }
@@ -481,6 +492,10 @@ public final class VoxWorkspaceViewModel: ObservableObject, VoxWorkspaceViewStat
                     durationSeconds: duration,
                     deviceSource: deviceSource
                 )
+                recordWorkspacePipelineTiming(
+                    asrDurationMs: asrDurationMs,
+                    refinementDurationMs: refinementDurationMs
+                )
                 latestCompletedText = (refined.isEmpty ? raw : refined).trimmingCharacters(in: .whitespacesAndNewlines)
                 lastCopiedBannerText = "已补充至待办 · \(appended.title)"
                 NotificationCenter.default.post(
@@ -503,6 +518,10 @@ public final class VoxWorkspaceViewModel: ObservableObject, VoxWorkspaceViewStat
             }
             let outcome = try await useCase.recordCompletedCapture(mode: mode, rawTranscript: raw, refinedText: refined, localAudioFileName: audio, durationSeconds: duration, deviceSource: deviceSource)
             await reload()
+            recordWorkspacePipelineTiming(
+                asrDurationMs: asrDurationMs,
+                refinementDurationMs: refinementDurationMs
+            )
             let finalCopyText = (outcome.capture.refinedText.isEmpty ? outcome.capture.rawTranscript : outcome.capture.refinedText).trimmingCharacters(in: .whitespacesAndNewlines)
             if mode == .text {
                 if !finalCopyText.isEmpty {
@@ -1244,4 +1263,25 @@ public final class VoxWorkspaceViewModel: ObservableObject, VoxWorkspaceViewStat
         return statusMatches && priorityMatches && tagMatches && projectMatches && searchMatches
     }
     private func ordered(_ lhs: Date, _ rhs: Date) -> Bool { sortOrder == .newestFirst ? lhs > rhs : lhs < rhs }
+
+    private func recordWorkspacePipelineTiming(asrDurationMs: Int?, refinementDurationMs: Int?) {
+        guard let timingStore else { return }
+        let labels = providerLabelsProvider?()
+        let llmLabel = refinementDurationMs != nil
+            ? (labels?.llm ?? refinementUseCase?.providerDisplayName)
+            : nil
+        timingStore.record(PipelineTimingRecord(
+            entryPoint: .workspace,
+            asrDurationMs: asrDurationMs,
+            refinementDurationMs: refinementDurationMs,
+            asrProviderLabel: labels?.asr,
+            llmProviderLabel: llmLabel
+        ))
+    }
+
+    private static func durationMilliseconds(_ duration: Duration) -> Int {
+        let (seconds, attoseconds) = duration.components
+        let ms = Double(seconds) * 1000.0 + Double(attoseconds) / 1e15
+        return max(0, Int(ms.rounded()))
+    }
 }
