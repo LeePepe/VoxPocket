@@ -84,7 +84,13 @@ public final class ServiceContainer: ObservableObject {
     public let localModelLoadingObservable: (any ModelLoadingObservable)?
     public let refinementRunner: RefineWorkflowRunner
     public let autoRefinementGate: AutoRefinementGate
+    /// 纯内存语音识别/精炼耗时环形缓冲（macOS 与 MenuBarExtra 共享，遵循宪法 IV 零文本红线）。
+    public let pipelineTimingStore: PipelineTimingStore
     private var stageSettingsObserver: NSObjectProtocol?
+    private let primaryProviderLabelsBox: ProviderLabelBox
+#if os(macOS)
+    private let quickProviderLabelsBox: ProviderLabelBox
+#endif
 
     // MARK: - Use Cases
 
@@ -218,6 +224,11 @@ public final class ServiceContainer: ObservableObject {
         let availability = StageModelRouting.availability(environment: environment)
         let gate = AutoRefinementGate(enabled: LLMAppConfig.initialStageModelSettings.refinementEnabled)
         autoRefinementGate = gate
+        #if os(macOS)
+        pipelineTimingStore = AppPipelineTimingBridge.sharedStore
+        #else
+        pipelineTimingStore = PipelineTimingStore()
+        #endif
         let mergerFactory = Self.makeMergerFactory(environment: environment, availability: availability, sdk: sdk)
         #if os(macOS)
         let initialPreset = StagePresetMapping.preset(settings: LLMAppConfig.initialStageModelSettings,
@@ -255,10 +266,16 @@ public final class ServiceContainer: ObservableObject {
         let primaryRefinementRunner = RefineWorkflowRunner(preset: initialPreset, configuration: workflowConfiguration,
                                                            azureTextConfigured: availability.textConfigured)
         refinementRunner = primaryRefinementRunner
+        let initialLabels = Self.resolveProviderLabels(
+            settings: LLMAppConfig.initialStageModelSettings,
+            preset: initialPreset,
+            availability: availability
+        )
         #if os(macOS)
         quickRefinementRunner = RefineWorkflowRunner(preset: initialPreset, configuration: workflowConfiguration,
                                                      azureTextConfigured: availability.textConfigured)
         #endif
+        let primaryLabelsBox = ProviderLabelBox(initial: initialLabels)
         (transcriber, localModelLoadingObservable) = Self.makePrimaryTranscriber(
             environment: environment,
             preferences: preferencesStore,
@@ -267,7 +284,7 @@ public final class ServiceContainer: ObservableObject {
             hintsProvider: dictionaryHintsProvider,
             onDeviceHintsProvider: dictionaryHintsProvider.onDeviceView(),
             mergerFactory: mergerFactory
-        ) { [weak refinementRunner, gate] settings in
+        ) { [weak refinementRunner, gate, primaryLabelsBox] settings in
                 gate.update(settings.refinementEnabled)
                 let latestAvailability = StageModelRouting.availability(environment: environment)
                 let realtimeReady = LLMAppConfig.realtimeTranscriptionConfig(
@@ -307,7 +324,13 @@ public final class ServiceContainer: ObservableObject {
                 )
                 refinementRunner?.configure(preset: selected, configuration: sessionConfig,
                                             azureTextConfigured: latestAvailability.textConfigured)
+                primaryLabelsBox.update(Self.resolveProviderLabels(
+                    settings: effectiveSettings,
+                    preset: selected,
+                    availability: latestAvailability
+                ))
             }
+        self.primaryProviderLabelsBox = primaryLabelsBox
 #if os(macOS)
         clipboardService = MacOSClipboardService.shared; accessibilityService = MacOSAccessibilityService.shared
         hotkeyService = MacOSGlobalHotkeyService.shared; claudeInboxService = MacOSClaudeInboxService.shared
@@ -371,6 +394,7 @@ public final class ServiceContainer: ObservableObject {
         }
         deepLinkRouter = DefaultDeepLinkRouter()
 #if os(macOS)
+        let quickLabelsBox = ProviderLabelBox(initial: initialLabels)
         quickTranscriber = Self.makeQuickTranscriber(
             environment: environment,
             preferences: preferencesStore,
@@ -379,7 +403,7 @@ public final class ServiceContainer: ObservableObject {
             hintsProvider: dictionaryHintsProvider,
             onDeviceHintsProvider: dictionaryHintsProvider.onDeviceView(),
             mergerFactory: mergerFactory
-        ) { [weak quickRefinementRunner, gate] settings in
+        ) { [weak quickRefinementRunner, gate, quickLabelsBox] settings in
                 gate.update(settings.refinementEnabled)
                 let latestAvailability = StageModelRouting.availability(environment: environment)
                 var effectiveSettings = settings
@@ -402,7 +426,13 @@ public final class ServiceContainer: ObservableObject {
                 )
                 quickRefinementRunner?.configure(preset: selected, configuration: quickConfig,
                                                  azureTextConfigured: latestAvailability.textConfigured)
+                quickLabelsBox.update(Self.resolveProviderLabels(
+                    settings: effectiveSettings,
+                    preset: selected,
+                    availability: latestAvailability
+                ))
             }; quickEditingUseCase = DefaultEditingUseCase()
+        self.quickProviderLabelsBox = quickLabelsBox
         quickRecordingUseCase = DefaultRecordingUseCase(coordinator: quickTranscriber, telemetry: telemetryService); quickTranscriptionUseCase = DefaultTranscriptionUseCase(coordinator: quickTranscriber, editing: quickEditingUseCase, telemetry: telemetryService); quickRefinementUseCase = DefaultRefinementUseCase(runner: quickRefinementRunner, editing: quickEditingUseCase, telemetry: telemetryService, dictionaryUseCase: dictionaryUseCase)
         postPasteObservationUseCase = DefaultPostPasteEditObservationUseCase(
             accessibility: accessibilityService, dictionary: dictionaryUseCase
@@ -1545,6 +1575,7 @@ public final class ServiceContainer: ObservableObject {
             MacOSClipboardService.shared.copy(text)
         }
         #endif
+        let primaryLabelsBox = self.primaryProviderLabelsBox
         return VoxWorkspaceViewModel(
             useCase: voiceCaptureAndTodoUseCase,
             preferencesStore: preferencesStore,
@@ -1557,14 +1588,17 @@ public final class ServiceContainer: ObservableObject {
             editingUseCase: editingUseCase,
             refinementUseCase: refinementUseCase,
             autoRefinementGate: autoRefinementGate,
-            dictionaryUseCase: voiceDictionaryUseCase
+            dictionaryUseCase: voiceDictionaryUseCase,
+            timingStore: pipelineTimingStore,
+            providerLabelsProvider: { primaryLabelsBox.current }
         )
     }
 
     /// 创建快速录音的 ViewModel（使用独立服务栈，不影响主编辑器状态）
 #if os(macOS)
     public func makeQuickRecordingViewModel() -> QuickRecordingViewModel {
-        QuickRecordingViewModel(
+        let quickLabelsBox = self.quickProviderLabelsBox
+        return QuickRecordingViewModel(
             recordingUseCase: quickRecordingUseCase,
             transcriptionUseCase: quickTranscriptionUseCase,
             refinementUseCase: quickRefinementUseCase,
@@ -1575,7 +1609,9 @@ public final class ServiceContainer: ObservableObject {
             accessibilityService: accessibilityService,
             dictionaryUseCase: voiceDictionaryUseCase,
             postPasteObservation: postPasteObservationUseCase,
-            muteGuard: systemAudioMuteGuard
+            muteGuard: systemAudioMuteGuard,
+            timingStore: pipelineTimingStore,
+            providerLabelsProvider: { quickLabelsBox.current }
         )
     }
 #endif
@@ -1621,6 +1657,48 @@ public final class ServiceContainer: ObservableObject {
 
     func waitForPendingProductTelemetryRecordingCompletion() async {
         await pendingProductTelemetryRecordingCompletion?.value
+    }
+
+    /// 将当前会话的路由设置解析为非敏感的 ASR / LLM 提供商展示简称（严禁包含任何 URL 或凭据）。
+    static func resolveProviderLabels(
+        settings: StageModelSettings,
+        preset: Preset,
+        availability: ModelSettingsAvailability
+    ) -> (asr: String, llm: String) {
+        let asr: String
+        if preset.speech.nodes.contains(where: { $0.kind == .speechVolcengineRealtime }) {
+            asr = "豆包 Seed-ASR"
+        } else if preset.speech.nodes.contains(where: { $0.kind == .speechAzureRealtime }) {
+            asr = "Azure Realtime"
+        } else if preset.speech.nodes.contains(where: { $0.kind == .speechAzureBatch }) {
+            asr = "Azure Batch"
+        } else if settings.localASR == .whisperKit {
+            asr = "WhisperKit"
+        } else {
+            asr = "Apple Speech"
+        }
+        let llm: String
+        if preset.refine.nodes.contains(where: { $0.kind == NodeKindID.llmAzure }), availability.textConfigured {
+            llm = "Azure Foundry"
+        } else if preset.refine.nodes.contains(where: { $0.kind == NodeKindID.llmApple }) {
+            llm = "Apple Intelligence"
+        } else {
+            llm = settings.refinement == .appleIntelligence ? "Apple Intelligence" : "Azure Foundry"
+        }
+        return (asr: asr, llm: llm)
+    }
+
+    @MainActor
+    private final class ProviderLabelBox {
+        private(set) var current: (asr: String?, llm: String?)
+
+        init(initial: (asr: String, llm: String)) {
+            current = (initial.asr, initial.llm)
+        }
+
+        func update(_ next: (asr: String, llm: String)) {
+            current = (next.asr, next.llm)
+        }
     }
 
     func waitForPendingProductTelemetrySessionCompletion() async {

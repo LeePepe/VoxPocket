@@ -46,6 +46,30 @@ final class AutoRefinementGateTests: XCTestCase {
         XCTAssertEqual(refinement.refineTextCallCount, 0)
         XCTAssertEqual(editing.currentText, "原始转写内容")
         XCTAssertEqual(received.last, "原始转写内容")
+        XCTAssertNil(coordinator.lastRefinementDurationMs)
+    }
+
+    func testStreamingCoordinatorRecordsRefinementDurationWhenGateEnabled() async {
+        let editing = DefaultEditingUseCase()
+        let transcription = GateMockTranscriptionUseCase()
+        let refinement = CountingGateRefinementUseCase(delay: .milliseconds(25))
+        let gate = AutoRefinementGate(enabled: true)
+        let coordinator = DefaultStreamingInputCoordinator(
+            editing: editing,
+            transcription: transcription,
+            refinement: refinement,
+            autoRefinementGate: gate
+        )
+
+        await coordinator.startStreaming()
+        transcription.emit("待精炼文本")
+        try? await Task.sleep(for: .milliseconds(5))
+        await coordinator.stopStreaming()
+        await coordinator.waitForCleanup()
+
+        XCTAssertEqual(refinement.refineTextCallCount, 1)
+        XCTAssertNotNil(coordinator.lastRefinementDurationMs)
+        XCTAssertGreaterThanOrEqual(coordinator.lastRefinementDurationMs ?? -1, 15)
     }
 }
 
@@ -65,6 +89,12 @@ private final class GateMockTranscriptionUseCase: TranscriptionUseCase, @uncheck
 
 private final class CountingGateRefinementUseCase: RefinementUseCase, @unchecked Sendable {
     private let calls = Mutex(0)
+    private let delay: Duration?
+
+    init(delay: Duration? = nil) {
+        self.delay = delay
+    }
+
     var refineTextCallCount: Int { calls.withLock { $0 } }
     var state: RefinementState { .idle }
     var statePublisher: AnyPublisher<RefinementState, Never> { Just(.idle).eraseToAnyPublisher() }
@@ -80,9 +110,15 @@ private final class CountingGateRefinementUseCase: RefinementUseCase, @unchecked
     }
     func refineText(_ text: String, customPrompt: String?) -> AsyncThrowingStream<RefinementEvent, Error> {
         calls.withLock { $0 += 1 }
+        let delay = self.delay
         return AsyncThrowingStream { continuation in
-            continuation.yield(.chunk("refined:\(text)"))
-            continuation.finish()
+            Task {
+                if let delay {
+                    try? await Task.sleep(for: delay)
+                }
+                continuation.yield(.chunk("refined:\(text)"))
+                continuation.finish()
+            }
         }
     }
     func cancel() {}

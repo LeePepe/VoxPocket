@@ -10,14 +10,30 @@ def main():
     with tempfile.TemporaryDirectory(prefix="vox-menu-scene-") as temporary:
         directory = Path(temporary)
         scenes = directory / "MacOSAppScenes.swift"
-        # 同次编译使用真实 SPM 菜单源码，无需链接完整模型/存储依赖。
-        scenes.write_text((root / "VoxPocket/VoxPocket/MacOSAppScenes.swift")
-                          .read_text().replace("import PlatformUI\n", ""))
+        # 同次编译使用真实 SPM 菜单源码与纯耗时模型，无需链接完整模型/存储依赖。
+        scenes_text = (root / "VoxPocket/VoxPocket/MacOSAppScenes.swift").read_text()
+        for module in ("CoreModels", "PlatformUI", "UIShared"):
+            scenes_text = scenes_text.replace(f"import {module}\n", "")
+        scenes.write_text(scenes_text)
+        menu_bar_content = directory / "VoxMenuBarContent.swift"
+        menu_bar_content.write_text(
+            (root / "Packages/VoxPresentation/Sources/PlatformUI/VoxMenuBarContent.swift")
+            .read_text()
+            .replace("import CoreModels\n", "")
+        )
+        timing_store = directory / "PipelineTimingStore.swift"
+        timing_store.write_text(
+            (root / "Packages/VoxPresentation/Sources/UIShared/Models/PipelineTimingStore.swift")
+            .read_text()
+            .replace("import CoreModels\n", "")
+        )
         binary = directory / "menu-scene-probe"
         subprocess.run([
             "swiftc", "-parse-as-library", "-swift-version", "6",
             str(scenes),
-            str(root / "Packages/VoxPresentation/Sources/PlatformUI/VoxMenuBarContent.swift"),
+            str(menu_bar_content),
+            str(timing_store),
+            str(root / "Packages/VoxDomain/Sources/CoreModels/PipelineTimingRecord.swift"),
             str(root / "VoxPocket/VoxPocket/AppStartup.swift"),
             str(root / "VoxPocket/VoxPocket/AppStartupView.swift"),
             str(root / "scripts/tests/menu_bar_launch_probe.swift"),
