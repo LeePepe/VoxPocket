@@ -8,6 +8,169 @@ cd "$REPO_ROOT"
 
 export PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"
 
+DEFAULT_DEVELOPMENT_TEAM="4Z8GG667QD"
+
+select_local_sign_identity() {
+  local explicit="${VOXPOCKET_LOCAL_SIGN_IDENTITY:-}"
+  local preferred_team="${VOXPOCKET_DEVELOPMENT_TEAM:-$DEFAULT_DEVELOPMENT_TEAM}"
+  local identities_output="${VOXPOCKET_CODESIGN_IDENTITIES_OVERRIDE:-}"
+  local cert_subjects_override="${VOXPOCKET_CERT_SUBJECTS_OVERRIDE:-}"
+
+  if [ -n "$explicit" ]; then
+    printf '%s\n' "$explicit"
+    return 0
+  fi
+
+  if [ -z "$identities_output" ]; then
+    identities_output="$(security find-identity -v -p codesigning 2>/dev/null || true)"
+  fi
+
+  if [ -z "$identities_output" ]; then
+    printf '%s\n' "-"
+    return 0
+  fi
+
+  python3 - "$preferred_team" "$identities_output" "$cert_subjects_override" <<'PY'
+import re
+import subprocess
+import sys
+
+preferred_team = sys.argv[1].strip()
+identities_output = sys.argv[2]
+subjects_override = sys.argv[3]
+
+candidates = []
+seen = set()
+for line in identities_output.splitlines():
+    match = re.search(r'\b([0-9A-F]{40})\s+"([^"]+)"', line)
+    if not match:
+        continue
+    sha1, name = match.group(1), match.group(2)
+    if sha1 in seen:
+        continue
+    seen.add(sha1)
+    candidates.append((sha1, name))
+
+if not candidates:
+    print("-")
+    sys.exit(0)
+
+# Only pick locally-runnable identities (Developer ID Application or Apple Development).
+# Never auto-pick Apple Distribution without an embedded provisioning profile because
+# macOS AMFI / taskgated can reject profileless distribution-signed apps at launch.
+runnable = [
+    (sha1, name) for sha1, name in candidates
+    if name.startswith("Developer ID Application:") or name.startswith("Apple Development:")
+]
+if not runnable:
+    print("-")
+    sys.exit(0)
+
+subjects_by_sha1 = {}
+if subjects_override:
+    for line in subjects_override.splitlines():
+        if "=" not in line:
+            continue
+        sha1, subj = line.split("=", 1)
+        subjects_by_sha1[sha1.strip().upper()] = subj.strip()
+else:
+    try:
+        pem_dump = subprocess.check_output(
+            ["security", "find-certificate", "-a", "-Z", "-p"],
+            stderr=subprocess.DEVNULL,
+            text=True,
+        )
+        for block in re.split(r"(?=SHA-256 hash:)", pem_dump):
+            m_sha1 = re.search(r"SHA-1 hash:\s*([0-9A-F]{40})", block)
+            if not m_sha1:
+                continue
+            sha1 = m_sha1.group(1)
+            if sha1 not in seen:
+                continue
+            m_pem = re.search(
+                r"(-----BEGIN CERTIFICATE-----.*?-----END CERTIFICATE-----)",
+                block,
+                re.S,
+            )
+            if not m_pem:
+                continue
+            subj = subprocess.check_output(
+                ["openssl", "x509", "-noout", "-subject"],
+                input=m_pem.group(1),
+                stderr=subprocess.DEVNULL,
+                text=True,
+            ).strip()
+            subjects_by_sha1[sha1] = subj
+    except Exception:
+        pass
+
+def extract_ou(sha1: str, name: str) -> str:
+    subj = subjects_by_sha1.get(sha1, "")
+    m_ou = re.search(r"(?:^|[,/\s])OU\s*=\s*([^,/]+)", subj)
+    if m_ou:
+        return m_ou.group(1).strip()
+    m_paren = re.search(r"\(([A-Z0-9]{10})\)\s*$", name)
+    return m_paren.group(1) if m_paren else ""
+
+def is_corporate_cert(sha1: str, name: str) -> bool:
+    combined = f"{name} {subjects_by_sha1.get(sha1, '')}".casefold()
+    # Avoid enterprise/corporate identities (e.g. Corp / Inc. / Ltd. / Co., Ltd.)
+    # when selecting a personal local-install development certificate.
+    return bool(re.search(r"\b(corporation|corp\.?|inc\.?|ltd\.?|llc)\b", combined))
+
+def priority(item: tuple[str, str]) -> tuple[int, int, int, str]:
+    sha1, name = item
+    is_dev_id = name.startswith("Developer ID Application:")
+    ou = extract_ou(sha1, name)
+    matches_team = bool(preferred_team) and ou == preferred_team
+    corporate = is_corporate_cert(sha1, name)
+    # Tier 0: Developer ID Application matching preferred team
+    # Tier 1: Apple Development matching preferred team
+    # Tier 2: Non-corporate Developer ID Application
+    # Tier 3: Non-corporate Apple Development
+    # Tier 4: Any remaining Developer ID Application
+    # Tier 5: Any remaining Apple Development
+    if is_dev_id and matches_team:
+        tier = 0
+    elif (not is_dev_id) and matches_team:
+        tier = 1
+    elif is_dev_id and not corporate:
+        tier = 2
+    elif (not is_dev_id) and not corporate:
+        tier = 3
+    elif is_dev_id:
+        tier = 4
+    else:
+        tier = 5
+    return (tier, 0 if is_dev_id else 1, 1 if corporate else 0, sha1)
+
+best_sha1, _ = sorted(runnable, key=priority)[0]
+print(best_sha1)
+PY
+}
+
+write_local_entitlements() {
+  local output_path="$1"
+  cat > "$output_path" <<'PLIST'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>com.apple.security.app-sandbox</key>
+	<true/>
+	<key>com.apple.security.device.audio-input</key>
+	<true/>
+	<key>com.apple.security.network.client</key>
+	<true/>
+	<key>com.apple.security.automation.apple-events</key>
+	<true/>
+	<key>com.apple.security.files.user-selected.read-only</key>
+	<true/>
+</dict>
+</plist>
+PLIST
+}
+
 promote_staged_bundle() {
   local stage="$1"
   local app_dst="$2"
@@ -110,6 +273,46 @@ if [ "${1:-}" = "--self-test" ]; then
   fi
   [ "$(cat "$destination/marker")" = 'old rollback bundle' ] || { echo 'Rollback failed to restore original bundle' >&2; exit 1; }
 
+  # Signing identity selection self-tests (deterministic, no keychain mutation)
+  local_ident="$(
+    VOXPOCKET_LOCAL_SIGN_IDENTITY="CUSTOM_TEST_IDENTITY" \
+      select_local_sign_identity
+  )"
+  [ "$local_ident" = "CUSTOM_TEST_IDENTITY" ] || { echo "Explicit sign identity override failed: $local_ident" >&2; exit 1; }
+
+  sample_identities=$'  1) AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA "Apple Development: Dev Corp (CORP123456)"\n  2) BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB "Apple Development: Owner Dev (PERS123456)"\n  3) CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC "Apple Distribution: Owner Dist (4Z8GG667QD)"\n  4) DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD "Developer ID Application: Owner DevID (4Z8GG667QD)"\n     4 valid identities found'
+  sample_subjects=$'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=subject=CN=Apple Development: Dev Corp, OU=CORPTEAM01, O=Example Corporation, C=US\nBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB=subject=CN=Apple Development: Owner Dev, OU=4Z8GG667QD, O=Owner, C=US\nCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC=subject=CN=Apple Distribution: Owner Dist, OU=4Z8GG667QD, O=Owner, C=US\nDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD=subject=CN=Developer ID Application: Owner DevID, OU=4Z8GG667QD, O=Owner, C=US'
+
+  local_ident="$(
+    VOXPOCKET_LOCAL_SIGN_IDENTITY="" \
+    VOXPOCKET_CODESIGN_IDENTITIES_OVERRIDE="$sample_identities" \
+    VOXPOCKET_CERT_SUBJECTS_OVERRIDE="$sample_subjects" \
+      select_local_sign_identity
+  )"
+  [ "$local_ident" = "DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD" ] || { echo "Expected team Developer ID Application, got: $local_ident" >&2; exit 1; }
+
+  sample_no_devid=$'  1) AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA "Apple Development: Dev Corp (CORP123456)"\n  2) BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB "Apple Development: Owner Dev (PERS123456)"\n  3) CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC "Apple Distribution: Owner Dist (4Z8GG667QD)"\n     3 valid identities found'
+  local_ident="$(
+    VOXPOCKET_LOCAL_SIGN_IDENTITY="" \
+    VOXPOCKET_CODESIGN_IDENTITIES_OVERRIDE="$sample_no_devid" \
+    VOXPOCKET_CERT_SUBJECTS_OVERRIDE="$sample_subjects" \
+      select_local_sign_identity
+  )"
+  [ "$local_ident" = "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB" ] || { echo "Expected team Apple Development over corporate/distribution, got: $local_ident" >&2; exit 1; }
+
+  sample_dist_only=$'  1) CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC "Apple Distribution: Owner Dist (4Z8GG667QD)"\n     1 valid identities found'
+  local_ident="$(
+    VOXPOCKET_LOCAL_SIGN_IDENTITY="" \
+    VOXPOCKET_CODESIGN_IDENTITIES_OVERRIDE="$sample_dist_only" \
+    VOXPOCKET_CERT_SUBJECTS_OVERRIDE="$sample_subjects" \
+      select_local_sign_identity
+  )"
+  [ "$local_ident" = "-" ] || { echo "Distribution-only keychain must fall back to ad-hoc to prevent AMFI crash, got: $local_ident" >&2; exit 1; }
+
+  ent_default="$SELF_TEST_ROOT/ent-default.plist"
+  write_local_entitlements "$ent_default"
+  grep -q "com.apple.security.app-sandbox" "$ent_default" || { echo "Local entitlements must enforce app-sandbox" >&2; exit 1; }
+
   echo '[install-fixed] synthetic installer self-test passed'
   exit 0
 fi
@@ -167,26 +370,16 @@ fi
 
 python3 "$REPO_ROOT/scripts/gates/check_private_config.py" --bundle "$APP_SRC"
 
-cat > "$ENTITLEMENTS_TMP" <<'PLIST'
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-	<key>com.apple.security.app-sandbox</key>
-	<true/>
-	<key>com.apple.security.device.audio-input</key>
-	<true/>
-	<key>com.apple.security.network.client</key>
-	<true/>
-	<key>com.apple.security.automation.apple-events</key>
-	<true/>
-	<key>com.apple.security.files.user-selected.read-only</key>
-	<true/>
-</dict>
-</plist>
-PLIST
+write_local_entitlements "$ENTITLEMENTS_TMP"
 
-echo "[install-fixed] signing VoxPocket.app (inside-out ad-hoc with sandbox + audio entitlements)"
+SIGN_IDENTITY="$(select_local_sign_identity)"
+
+if [ "$SIGN_IDENTITY" = "-" ]; then
+  echo "[install-fixed] WARNING: no local Developer ID Application / Apple Development signing identity found; falling back to ad-hoc '-' (TCC permissions may re-prompt across rebuilds; set VOXPOCKET_LOCAL_SIGN_IDENTITY to pin a stable local cert)"
+else
+  echo "[install-fixed] signing VoxPocket.app with stable local identity $SIGN_IDENTITY (sandbox)"
+fi
+
 p1_list="$(mktemp)"
 find "$APP_SRC/Contents" -type f \( -perm +111 -o -name "*.dylib" \) \
   ! -path "$APP_SRC/Contents/MacOS/VoxPocket" \
@@ -196,7 +389,7 @@ while IFS= read -r -d '' leaf; do
   filetype="$(/usr/bin/file -b "$leaf")"
   case "$filetype" in
     *Mach-O*)
-      codesign --force --sign - --entitlements "$ENTITLEMENTS_TMP" "$leaf"
+      codesign --force --sign "$SIGN_IDENTITY" --entitlements "$ENTITLEMENTS_TMP" "$leaf"
       ;;
   esac
 done < "$p1_list"
@@ -208,11 +401,11 @@ find "$APP_SRC/Contents" -depth -type d \
   -print0 > "$p2_list"
 
 while IFS= read -r -d '' bundle; do
-  codesign --force --sign - --entitlements "$ENTITLEMENTS_TMP" "$bundle"
+  codesign --force --sign "$SIGN_IDENTITY" --entitlements "$ENTITLEMENTS_TMP" "$bundle"
 done < "$p2_list"
 rm -f "$p2_list"
 
-codesign --force --sign - --entitlements "$ENTITLEMENTS_TMP" "$APP_SRC"
+codesign --force --sign "$SIGN_IDENTITY" --entitlements "$ENTITLEMENTS_TMP" "$APP_SRC"
 codesign --verify --deep --strict "$APP_SRC"
 
 if [ "${VOXPOCKET_BUILD_ONLY:-0}" = "1" ]; then

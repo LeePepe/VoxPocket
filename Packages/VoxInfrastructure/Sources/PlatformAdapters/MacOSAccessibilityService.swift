@@ -171,6 +171,21 @@ public final class MacOSAccessibilityService: AccessibilityService, @unchecked S
         await readFocusedContextOffMain(matching: nil)
     }
 
+    public func isFocusedElementSecureInput() async -> Bool {
+        guard AXIsProcessTrusted() else { return false }
+        guard let application = await MainActor.run(body: { self.focusedApplicationIdentity() }),
+              let pid = application.processID else { return false }
+        return await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
+            axReadQueue.async {
+                guard let element = self.focusedUIElement(expectedPID: pid) else {
+                    continuation.resume(returning: false)
+                    return
+                }
+                continuation.resume(returning: self.classify(element) == .secure)
+            }
+        }
+    }
+
     public func focusedContextSnapshot(matching target: FocusedContextSnapshot) async -> FocusedContextSnapshot? {
         guard target.elementIdentity != nil else { return nil }
         return await readFocusedContextOffMain(matching: target)
