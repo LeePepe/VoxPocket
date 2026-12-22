@@ -679,14 +679,15 @@ final class QuickRecordingViewModelTests: XCTestCase {
     }
 
     func testReleaseDeadlineWithInvalidContextCopiesAndCompletesWithoutPaste() async {
-        let application = FocusedApplicationIdentity(bundleID: "example.editor", appName: "Editor")
+        let application = FocusedApplicationIdentity(bundleID: "example.editor", appName: "Editor", processID: 101)
+        let otherApplication = FocusedApplicationIdentity(bundleID: "example.other", appName: "Other", processID: 202)
         let recording = FakeRecordingUseCase()
         let releaseGate = AsyncTestGate()
         recording.onReleaseComplete = { await releaseGate.suspend() }
         let transcription = FakeTranscriptionUseCase()
         let scheduler = FakeQuickRecordingDeadlineScheduler()
         let clipboard = FakeClipboardService()
-        let accessibility = FakeAccessibilityService(application: application, context: nil)
+        let accessibility = FakeAccessibilityService(application: otherApplication, context: nil)
         let viewModel = QuickRecordingViewModel(
             recordingUseCase: recording,
             transcriptionUseCase: transcription,
@@ -892,10 +893,12 @@ final class QuickRecordingViewModelTests: XCTestCase {
     }
 
     func testAutoPasteIsSkippedWhenFocusedContextIsUnavailable() async {
-        let application = FocusedApplicationIdentity(bundleID: "example.editor", appName: "Editor")
+        let application = FocusedApplicationIdentity(bundleID: "example.editor", appName: "Editor", processID: 301)
         let recording = FakeRecordingUseCase()
         let transcription = FakeTranscriptionUseCase()
-        let accessibility = FakeAccessibilityService(application: application, context: nil)
+        // When the focused element is a secure/password input (so no AX snapshot is captured),
+        // automatic paste must still be blocked while preserving copy & save.
+        let accessibility = FakeAccessibilityService(application: application, context: nil, isSecureInput: true)
         let clipboard = FakeClipboardService()
         recording.onStop = { transcription.sendFinalText("alpha") }
         let viewModel = QuickRecordingViewModel(
@@ -917,6 +920,72 @@ final class QuickRecordingViewModelTests: XCTestCase {
         XCTAssertEqual(clipboard.copiedText, "alpha。")
         XCTAssertEqual(clipboard.postedPasteCount, 0)
         XCTAssertFalse(accessibility.observationStarted)
+        XCTAssertEqual(accessibility.directSnapshotCallCount, 0)
+    }
+
+    func testAutoPasteProceedsWhenPressTimeContextIsUnavailableButFrontmostAppPIDMatches() async {
+        let terminalApp = FocusedApplicationIdentity(bundleID: "com.example.terminal", appName: "Terminal", processID: 4242)
+        let recording = FakeRecordingUseCase()
+        let transcription = FakeTranscriptionUseCase()
+        let accessibility = FakeAccessibilityService(application: terminalApp, context: nil, isSecureInput: false)
+        let clipboard = FakeClipboardService()
+        let dictionary = FakeVoiceDictionaryUseCase()
+        let backend = FakePostPasteObserverBackend()
+        let observation = DefaultPostPasteEditObservationUseCase(
+            accessibility: accessibility, dictionary: dictionary,
+            backend: backend, scheduler: ManualPostPasteScheduler()
+        )
+        recording.onStop = { transcription.sendFinalText("hello terminal") }
+        let viewModel = QuickRecordingViewModel(
+            recordingUseCase: recording,
+            transcriptionUseCase: transcription,
+            refinementUseCase: FakeRefinementUseCase(streamedChunks: ["hello terminal"]),
+            clipboardService: clipboard,
+            accessibilityService: accessibility,
+            dictionaryUseCase: dictionary,
+            postPasteObservation: observation,
+            frontmostApplication: terminalApp
+        )
+        viewModel.setPressTimeApplication(terminalApp, context: nil)
+        let completed = AsyncTestSignal()
+        viewModel.onComplete = { _ in completed.signal() }
+        await viewModel.startRecording()
+        recording.recognizeApple("eligible")
+        await viewModel.stopRecording()
+        await completed.wait()
+
+        XCTAssertEqual(clipboard.copiedText, "hello terminal。")
+        XCTAssertEqual(clipboard.postedPasteCount, 1)
+        XCTAssertFalse(backend.started)
+        XCTAssertEqual(accessibility.directSnapshotCallCount, 0)
+    }
+
+    func testAutoPasteIsSkippedWhenFrontmostAppPIDChangesWithoutPressTimeContext() async {
+        let pressApp = FocusedApplicationIdentity(bundleID: "com.example.terminal", appName: "Terminal", processID: 5001)
+        let switchedApp = FocusedApplicationIdentity(bundleID: "com.example.browser", appName: "Browser", processID: 5002)
+        let recording = FakeRecordingUseCase()
+        let transcription = FakeTranscriptionUseCase()
+        let accessibility = FakeAccessibilityService(application: pressApp, context: nil, isSecureInput: false)
+        let clipboard = FakeClipboardService(beforePostHook: { accessibility.setApplication(switchedApp) })
+        recording.onStop = { transcription.sendFinalText("do not leak") }
+        let viewModel = QuickRecordingViewModel(
+            recordingUseCase: recording,
+            transcriptionUseCase: transcription,
+            refinementUseCase: FakeRefinementUseCase(streamedChunks: ["do not leak"]),
+            clipboardService: clipboard,
+            accessibilityService: accessibility,
+            frontmostApplication: pressApp
+        )
+        viewModel.setPressTimeApplication(pressApp, context: nil)
+        let completed = AsyncTestSignal()
+        viewModel.onComplete = { _ in completed.signal() }
+        await viewModel.startRecording()
+        recording.recognizeApple("eligible")
+        await viewModel.stopRecording()
+        await completed.wait()
+
+        XCTAssertEqual(clipboard.copiedText, "do not leak。")
+        XCTAssertEqual(clipboard.postedPasteCount, 0)
         XCTAssertEqual(accessibility.directSnapshotCallCount, 0)
     }
 
@@ -1288,7 +1357,7 @@ final class QuickRecordingViewModelTests: XCTestCase {
     }
 
     func testMissingPressTimeTargetSkipsAutomaticPasteWhilePreservingCopyAndSave() async {
-        let app = FocusedApplicationIdentity(bundleID: "com.example.editor", appName: "Editor")
+        let app = FocusedApplicationIdentity(bundleID: "com.example.editor", appName: "Editor", processID: 7001)
         let accessibility = FakeAccessibilityService(application: app, context: nil)
         let recording = FakeRecordingUseCase()
         let transcription = FakeTranscriptionUseCase()
@@ -1304,7 +1373,8 @@ final class QuickRecordingViewModelTests: XCTestCase {
         )
         var saved: [String] = []
         viewModel.onComplete = { saved.append($0) }
-        viewModel.setPressTimeApplication(app, context: nil)
+        // No press-time application captured at all -> skip automatic paste while preserving copy & save.
+        viewModel.setPressTimeApplication(nil, context: nil)
 
         await viewModel.startRecording()
         recording.recognizeApple("eligible")
@@ -2021,6 +2091,7 @@ private final class FakeAccessibilityService: AccessibilityService, @unchecked S
     private struct State {
         var application: FocusedApplicationIdentity
         var context: FocusedContextSnapshot?
+        var isSecureInput: Bool
         var directSnapshotCallCount = 0
         var observedRead: XCTestExpectation?
         var observationStarted = false
@@ -2034,9 +2105,10 @@ private final class FakeAccessibilityService: AccessibilityService, @unchecked S
     init(
         application: FocusedApplicationIdentity,
         context: FocusedContextSnapshot? = nil,
+        isSecureInput: Bool = false,
         events: TestEventRecorder? = nil
     ) {
-        state = Mutex(State(application: application, context: context))
+        state = Mutex(State(application: application, context: context, isSecureInput: isSecureInput))
         self.events = events
     }
 
@@ -2053,6 +2125,7 @@ private final class FakeAccessibilityService: AccessibilityService, @unchecked S
     func getSelectedTextFromFocusedElement() async throws -> String? { nil }
     func replaceSelectedTextInFocusedElement(_ text: String) async throws { _ = text }
     func focusedApplicationIdentity() -> FocusedApplicationIdentity? { state.withLock { $0.application } }
+    func isFocusedElementSecureInput() async -> Bool { state.withLock { $0.isSecureInput } }
     func focusedContextSnapshot() async -> FocusedContextSnapshot? {
         let context = state.withLock {
             $0.directSnapshotCallCount += 1

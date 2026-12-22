@@ -76,10 +76,24 @@ public final class MacOSClipboardService: ClipboardService, @unchecked Sendable 
 
         let env = ProcessInfo.processInfo.environment
         let isRunningTests = env["XCTestConfigurationFilePath"] != nil || env["XCTestSessionIdentifier"] != nil
-        if !isRunningTests && !AXIsProcessTrusted() {
-            let promptKey = "AXTrustedCheckOptionPrompt" as CFString
-            let options = [promptKey: kCFBooleanTrue!] as CFDictionary
-            _ = AXIsProcessTrustedWithOptions(options)
+        if !isRunningTests {
+            let axTrusted = AXIsProcessTrusted()
+            let postAccess = CGPreflightPostEventAccess()
+            if !axTrusted || !postAccess {
+                if !axTrusted {
+                    let promptKey = "AXTrustedCheckOptionPrompt" as CFString
+                    let options = [promptKey: kCFBooleanTrue!] as CFDictionary
+                    _ = AXIsProcessTrustedWithOptions(options)
+                }
+                if !postAccess {
+                    _ = CGRequestPostEventAccess()
+                }
+                logger.log(.debug, "Paste blocked pending Accessibility / PostEvent permission", context: [
+                    "ax_trusted": axTrusted,
+                    "post_event_access": postAccess
+                ])
+                return false
+            }
         }
 
         // 若用户刚松开 Space 但手指尚未完全离开 Option/Shift/Control，在发出任何按键前异步等待物理修饰键释放，避免合成出 Cmd+Option+V

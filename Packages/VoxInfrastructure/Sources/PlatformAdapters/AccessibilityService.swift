@@ -127,6 +127,9 @@ public protocol AccessibilityService: AnyObject, Sendable {
     /// Captures only bounded non-secure focused context using parameterized ranges.
     func focusedContextSnapshot() async -> FocusedContextSnapshot?
 
+    /// Returns true only when AX can definitively identify the currently focused element as a secure/password input.
+    func isFocusedElementSecureInput() async -> Bool
+
     #if os(macOS)
     /// Reads only while the original process and AX element are still focused and non-secure.
     func focusedContextSnapshot(matching target: FocusedContextSnapshot) async -> FocusedContextSnapshot?
@@ -137,6 +140,8 @@ public extension AccessibilityService {
     func focusedApplicationIdentity() -> FocusedApplicationIdentity? { nil }
 
     func focusedContextSnapshot() async -> FocusedContextSnapshot? { nil }
+
+    func isFocusedElementSecureInput() async -> Bool { false }
 }
 
 #if os(macOS)

@@ -932,9 +932,10 @@ public final class QuickRecordingViewModel: ObservableObject {
                   !isGenerationRevoked(sessionGeneration),
                   !Task.isCancelled,
                   let frontmostApplication,
-                  let target = observationTarget,
-                  target.application == frontmostApplication,
                   accessibilityService?.focusedApplicationIdentity() == frontmostApplication else {
+                return
+            }
+            if let target = observationTarget, target.application != frontmostApplication {
                 return
             }
         } else {
@@ -946,14 +947,28 @@ public final class QuickRecordingViewModel: ObservableObject {
                 beforePost: { @MainActor [weak self] in
                     guard let self, self.pasteAllowed, !self.isDiscardingRelease, !self.isGenerationRevoked(self.sessionGeneration) else { return false }
                     guard self.requiresFocusedApplicationValidation else { return true }
-                    guard let target = observationTarget,
-                          self.frontmostApplication != nil,
+                    guard self.frontmostApplication != nil,
                           self.accessibilityService?.focusedApplicationIdentity() == self.frontmostApplication else {
                         return false
                     }
-                    guard let currentContext = await self.accessibilityService?.focusedContextSnapshot(),
-                          currentContext == target,
-                          self.pasteAllowed,
+                    // When press-time AX text snapshot was captured (standard AppKit text fields),
+                    // verify the focused element and selection did not change before posting Cmd+V.
+                    // When pressTimeContext is nil (terminals, Electron/web inputs, or before AX permission
+                    // is granted), allow paste as long as the frontmost app PID did not switch and the
+                    // current focused element is not a secure/password input.
+                    if let target = observationTarget {
+                        guard let currentContext = await self.accessibilityService?.focusedContextSnapshot(),
+                              currentContext == target,
+                              self.pasteAllowed,
+                              !self.isDiscardingRelease,
+                              !self.isGenerationRevoked(self.sessionGeneration),
+                              self.accessibilityService?.focusedApplicationIdentity() == self.frontmostApplication else {
+                            return false
+                        }
+                    } else if await self.accessibilityService?.isFocusedElementSecureInput() == true {
+                        return false
+                    }
+                    guard self.pasteAllowed,
                           !self.isDiscardingRelease,
                           !self.isGenerationRevoked(self.sessionGeneration),
                           self.accessibilityService?.focusedApplicationIdentity() == self.frontmostApplication else {
@@ -964,8 +979,7 @@ public final class QuickRecordingViewModel: ObservableObject {
                 finalCheck: { @MainActor [weak self] in
                     guard let self, self.pasteAllowed, !self.isDiscardingRelease, !self.isGenerationRevoked(self.sessionGeneration) else { return false }
                     guard self.requiresFocusedApplicationValidation else { return true }
-                    return observationTarget != nil
-                        && self.frontmostApplication != nil
+                    return self.frontmostApplication != nil
                         && self.accessibilityService?.focusedApplicationIdentity() == self.frontmostApplication
                 }
             )
@@ -975,7 +989,8 @@ public final class QuickRecordingViewModel: ObservableObject {
             }
             logger.log(.debug, "Pasted refined text", context: [
                 "text_length": text.count,
-                "text_changed_from_raw": text != rawTranscription
+                "text_changed_from_raw": text != rawTranscription,
+                "posted_paste": didPostPaste
             ])
         } catch {
             logger.log(.debug, "Paste simulation failed", context: [

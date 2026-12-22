@@ -53,6 +53,13 @@ final class FocusedContextSnapshotReaderTests: XCTestCase {
         XCTAssertEqual(operationsCalled, ["classify"])
     }
 
+    func testNonTextRolesAreNotClassifiedAsSecureSoTerminalAndWebInputsRemainPasteable() {
+        XCTAssertEqual(FocusedContextSnapshotReader.classify(role: "AXWebArea", subrole: nil), .other)
+        XCTAssertEqual(FocusedContextSnapshotReader.classify(role: "AXGroup", subrole: "AXContentList"), .other)
+        XCTAssertNotEqual(FocusedContextSnapshotReader.classify(role: "AXWebArea", subrole: nil), .secure)
+        XCTAssertNotEqual(FocusedContextSnapshotReader.classify(role: nil, subrole: nil), .secure)
+    }
+
     func testParameterizedRangesAndReturnedStringsRespectCharacterCaps() throws {
         var requestedRanges: [(Int, Int)] = []
         let oversizedValue = String(repeating: "x", count: 1_201)

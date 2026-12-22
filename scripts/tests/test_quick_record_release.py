@@ -45,6 +45,10 @@ def main():
                             str(source), "-o", str(binary)], check=True, timeout=60)
             subprocess.run([str(binary)], check=True, timeout=15)
 
+    # Verify local installer bundle promotion + stable signing identity selector self-tests.
+    installer = root / "scripts/dev/install-fixed-build.sh"
+    subprocess.run(["bash", str(installer), "--self-test"], check=True, timeout=30)
+
 
 if __name__ == "__main__":
     main()
