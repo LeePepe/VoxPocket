@@ -276,12 +276,14 @@ public final class ServiceContainer: ObservableObject {
             preset: initialPreset,
             availability: availability
         )
+        pipelineTimingStore.updateActiveProviderLabels(asr: initialLabels.asr, llm: initialLabels.llm)
         #if os(macOS)
         quickRefinementRunner = RefineWorkflowRunner(preset: initialPreset, configuration: workflowConfiguration,
                                                      azureTextConfigured: availability.textConfigured,
                                                      openAICompatibleConfigured: availability.openAICompatibleConfigured)
         #endif
         let primaryLabelsBox = ProviderLabelBox(initial: initialLabels)
+        let timingStoreRef = pipelineTimingStore
         (transcriber, localModelLoadingObservable) = Self.makePrimaryTranscriber(
             environment: environment,
             preferences: preferencesStore,
@@ -290,7 +292,7 @@ public final class ServiceContainer: ObservableObject {
             hintsProvider: dictionaryHintsProvider,
             onDeviceHintsProvider: dictionaryHintsProvider.onDeviceView(),
             mergerFactory: mergerFactory
-        ) { [weak refinementRunner, gate, primaryLabelsBox] settings in
+        ) { [weak refinementRunner, gate, primaryLabelsBox, timingStoreRef] settings in
                 gate.update(settings.refinementEnabled)
                 let latestAvailability = StageModelRouting.availability(environment: environment)
                 let realtimeReady = LLMAppConfig.realtimeTranscriptionConfig(
@@ -331,11 +333,13 @@ public final class ServiceContainer: ObservableObject {
                 refinementRunner?.configure(preset: selected, configuration: sessionConfig,
                                             azureTextConfigured: latestAvailability.textConfigured,
                                             openAICompatibleConfigured: latestAvailability.openAICompatibleConfigured)
-                primaryLabelsBox.update(Self.resolveProviderLabels(
+                let resolved = Self.resolveProviderLabels(
                     settings: effectiveSettings,
                     preset: selected,
                     availability: latestAvailability
-                ))
+                )
+                primaryLabelsBox.update(resolved)
+                timingStoreRef.updateActiveProviderLabels(asr: resolved.asr, llm: resolved.llm)
             }
         self.primaryProviderLabelsBox = primaryLabelsBox
 #if os(macOS)
@@ -410,7 +414,7 @@ public final class ServiceContainer: ObservableObject {
             hintsProvider: dictionaryHintsProvider,
             onDeviceHintsProvider: dictionaryHintsProvider.onDeviceView(),
             mergerFactory: mergerFactory
-        ) { [weak quickRefinementRunner, gate, quickLabelsBox] settings in
+        ) { [weak quickRefinementRunner, gate, quickLabelsBox, timingStoreRef] settings in
                 gate.update(settings.refinementEnabled)
                 let latestAvailability = StageModelRouting.availability(environment: environment)
                 var effectiveSettings = settings
@@ -434,11 +438,13 @@ public final class ServiceContainer: ObservableObject {
                 quickRefinementRunner?.configure(preset: selected, configuration: quickConfig,
                                                  azureTextConfigured: latestAvailability.textConfigured,
                                                  openAICompatibleConfigured: latestAvailability.openAICompatibleConfigured)
-                quickLabelsBox.update(Self.resolveProviderLabels(
+                let resolved = Self.resolveProviderLabels(
                     settings: effectiveSettings,
                     preset: selected,
                     availability: latestAvailability
-                ))
+                )
+                quickLabelsBox.update(resolved)
+                timingStoreRef.updateActiveProviderLabels(asr: resolved.asr, llm: resolved.llm)
             }; quickEditingUseCase = DefaultEditingUseCase()
         self.quickProviderLabelsBox = quickLabelsBox
         quickRecordingUseCase = DefaultRecordingUseCase(coordinator: quickTranscriber, telemetry: telemetryService); quickTranscriptionUseCase = DefaultTranscriptionUseCase(coordinator: quickTranscriber, editing: quickEditingUseCase, telemetry: telemetryService); quickRefinementUseCase = DefaultRefinementUseCase(runner: quickRefinementRunner, editing: quickEditingUseCase, telemetry: telemetryService, dictionaryUseCase: dictionaryUseCase)
@@ -641,6 +647,7 @@ public final class ServiceContainer: ObservableObject {
             openAICompatibleConfigured: latestAvailability.openAICompatibleConfigured
         )
         primaryProviderLabelsBox.update(labels)
+        pipelineTimingStore.updateActiveProviderLabels(asr: labels.asr, llm: labels.llm)
         #if os(macOS)
         quickRefinementRunner.configure(
             preset: selected,

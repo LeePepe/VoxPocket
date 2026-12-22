@@ -66,9 +66,10 @@ final class VoxPocketUITests: XCTestCase {
         XCTAssertTrue(app.voxMenuBarItem.waitForExistence(timeout: 10))
         XCTAssertFalse(app.windows["VoxPocket"].isHittable)
         app.voxMenuBarItem.click()
-        XCTAssertFalse(app.menuItems["打开主窗口…"].exists)
-        XCTAssertTrue(app.menuItems["设置…"].waitForExistence(timeout: 3))
-        XCTAssertTrue(app.menuItems["退出 VoxPocket"].exists)
+        // `.menuBarExtraStyle(.window)` Popover 内按钮通过辅助标识校验，同时保留核心控制中心与操作项。
+        XCTAssertTrue(app.buttons["vox.menu.autoRefine"].waitForExistence(timeout: 3))
+        XCTAssertTrue(app.buttons["vox.menu.settings"].waitForExistence(timeout: 3))
+        XCTAssertTrue(app.buttons["vox.menu.quit"].exists)
     }
 
     @MainActor
@@ -77,7 +78,7 @@ final class VoxPocketUITests: XCTestCase {
         app.launch()
         XCTAssertTrue(app.voxMenuBarItem.waitForExistence(timeout: 10))
         app.voxMenuBarItem.click()
-        let settings = app.menuItems["设置…"]
+        let settings = app.buttons["vox.menu.settings"]
         XCTAssertTrue(settings.waitForExistence(timeout: 3))
         settings.click()
         XCTAssertTrue(app.buttons["vox.settings.recordDirectToTextHotkey"].waitForExistence(timeout: 8))

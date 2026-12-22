@@ -21,6 +21,18 @@ def main():
             .read_text()
             .replace("import CoreModels\n", "")
         )
+        menu_bar_chart_model = directory / "VoxMenuBarTimingChartModel.swift"
+        menu_bar_chart_model.write_text(
+            (root / "Packages/VoxPresentation/Sources/PlatformUI/VoxMenuBarTimingChartModel.swift")
+            .read_text()
+            .replace("import CoreModels\n", "")
+        )
+        menu_bar_chart_view = directory / "VoxMenuBarDualLineChartView.swift"
+        menu_bar_chart_view.write_text(
+            (root / "Packages/VoxPresentation/Sources/PlatformUI/VoxMenuBarDualLineChartView.swift")
+            .read_text()
+            .replace("import CoreModels\n", "")
+        )
         timing_store = directory / "PipelineTimingStore.swift"
         timing_store.write_text(
             (root / "Packages/VoxPresentation/Sources/UIShared/Models/PipelineTimingStore.swift")
@@ -32,6 +44,8 @@ def main():
             "swiftc", "-parse-as-library", "-swift-version", "6",
             str(scenes),
             str(menu_bar_content),
+            str(menu_bar_chart_model),
+            str(menu_bar_chart_view),
             str(timing_store),
             str(root / "Packages/VoxDomain/Sources/CoreModels/PipelineTimingRecord.swift"),
             str(root / "VoxPocket/VoxPocket/AppStartup.swift"),

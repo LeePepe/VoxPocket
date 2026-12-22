@@ -132,6 +132,7 @@ let package = Package(
             dependencies: [
                 "PlatformUI",
                 "UIShared",
+                .product(name: "CoreModels", package: "VoxDomain"),
             ]
         ),
         .testTarget(
