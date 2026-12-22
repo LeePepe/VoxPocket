@@ -43,4 +43,58 @@ final class StreamingTextReconcilerTests: XCTestCase {
         XCTAssertEqual(reconciler.finalize(snapshot: raw, refined: refined), raw)
         XCTAssertEqual(reconciler.finalize(snapshot: "different", refined: "different"), raw)
     }
+
+    func testShortSentenceCollapsingToPurePunctuationFallsBackToRaw() {
+        let cases: [(raw: String, collapsed: String)] = [
+            ("今天天气真好", "。"),
+            ("今天天气真好。", "。"),
+            ("Hello world", "."),
+            ("测试一下123", "！？…   \n"),
+        ]
+
+        for (raw, collapsed) in cases {
+            var reconciler = StreamingTextReconciler()
+            XCTAssertTrue(
+                StreamingTextReconciler.isExtremeDivergence(raw: raw, refined: collapsed),
+                "Expected pure-punctuation collapse to trigger fallback for raw=\(raw)"
+            )
+            XCTAssertEqual(reconciler.reduce(snapshot: raw, refined: collapsed), raw)
+            XCTAssertTrue(reconciler.shouldUseRawFallback)
+            XCTAssertEqual(reconciler.finalize(snapshot: raw, refined: collapsed), raw)
+
+            var windows = StreamingRefinementWindows()
+            windows.begin(raw, at: .now)
+            let window = windows.next(in: raw)
+            XCTAssertNotNil(window)
+            if let window {
+                windows.complete(window, refined: collapsed)
+            }
+            XCTAssertTrue(windows.diverged)
+            XCTAssertEqual(windows.result(for: raw), raw)
+        }
+    }
+
+    func testNormalShortSentenceRefinementIsPreserved() {
+        var reconciler = StreamingTextReconciler()
+        let raw = "今天天气真好"
+        let refined = "今天天气真好。"
+
+        XCTAssertFalse(StreamingTextReconciler.isExtremeDivergence(raw: raw, refined: refined))
+        XCTAssertEqual(reconciler.reduce(snapshot: raw, refined: refined), refined)
+        XCTAssertFalse(reconciler.shouldUseRawFallback)
+        XCTAssertEqual(reconciler.finalize(snapshot: raw, refined: refined), refined)
+
+        // 当原文与精炼结果均仅含标点时，不误判为崩溃
+        XCTAssertFalse(StreamingTextReconciler.isExtremeDivergence(raw: "...", refined: "。"))
+
+        var windows = StreamingRefinementWindows()
+        windows.begin(raw, at: .now)
+        let window = windows.next(in: raw)
+        XCTAssertNotNil(window)
+        if let window {
+            windows.complete(window, refined: refined)
+        }
+        XCTAssertFalse(windows.diverged)
+        XCTAssertEqual(windows.result(for: raw), refined)
+    }
 }

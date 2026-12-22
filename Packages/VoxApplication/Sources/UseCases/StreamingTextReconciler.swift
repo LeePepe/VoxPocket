@@ -192,7 +192,15 @@ public struct StreamingTextReconciler: Sendable {
         return counts
     }
 
+    static func containsSubstantiveContent(_ text: String) -> Bool {
+        text.contains { $0.isLetter || $0.isNumber }
+    }
+
     static func isExtremeDivergence(raw: String, refined: String) -> Bool {
+        // 防御异常流式精炼将含实质内容的句子坍缩为纯标点或空白（如仅剩单个“。”）。
+        if containsSubstantiveContent(raw), !containsSubstantiveContent(refined) {
+            return true
+        }
         let rawCount = raw.count
         let refinedCount = refined.count
         let difference = abs(rawCount - refinedCount)
