@@ -151,26 +151,7 @@ PY
 
 write_local_entitlements() {
   local output_path="$1"
-  local no_sandbox="${VOXPOCKET_LOCAL_NO_SANDBOX:-0}"
-  if [ "$no_sandbox" = "1" ]; then
-    cat > "$output_path" <<'PLIST'
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-	<key>com.apple.security.device.audio-input</key>
-	<true/>
-	<key>com.apple.security.network.client</key>
-	<true/>
-	<key>com.apple.security.automation.apple-events</key>
-	<true/>
-	<key>com.apple.security.files.user-selected.read-only</key>
-	<true/>
-</dict>
-</plist>
-PLIST
-  else
-    cat > "$output_path" <<'PLIST'
+  cat > "$output_path" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -188,7 +169,6 @@ PLIST
 </dict>
 </plist>
 PLIST
-  fi
 }
 
 promote_staged_bundle() {
@@ -330,15 +310,8 @@ if [ "${1:-}" = "--self-test" ]; then
   [ "$local_ident" = "-" ] || { echo "Distribution-only keychain must fall back to ad-hoc to prevent AMFI crash, got: $local_ident" >&2; exit 1; }
 
   ent_default="$SELF_TEST_ROOT/ent-default.plist"
-  VOXPOCKET_LOCAL_NO_SANDBOX=0 write_local_entitlements "$ent_default"
-  grep -q "com.apple.security.app-sandbox" "$ent_default" || { echo "Default entitlements must keep app-sandbox" >&2; exit 1; }
-
-  ent_nosandbox="$SELF_TEST_ROOT/ent-nosandbox.plist"
-  VOXPOCKET_LOCAL_NO_SANDBOX=1 write_local_entitlements "$ent_nosandbox"
-  if grep -q "com.apple.security.app-sandbox" "$ent_nosandbox"; then
-    echo "VOXPOCKET_LOCAL_NO_SANDBOX=1 must omit app-sandbox" >&2
-    exit 1
-  fi
+  write_local_entitlements "$ent_default"
+  grep -q "com.apple.security.app-sandbox" "$ent_default" || { echo "Local entitlements must enforce app-sandbox" >&2; exit 1; }
 
   echo '[install-fixed] synthetic installer self-test passed'
   exit 0
@@ -400,15 +373,11 @@ python3 "$REPO_ROOT/scripts/gates/check_private_config.py" --bundle "$APP_SRC"
 write_local_entitlements "$ENTITLEMENTS_TMP"
 
 SIGN_IDENTITY="$(select_local_sign_identity)"
-SANDBOX_MODE="sandbox"
-if [ "${VOXPOCKET_LOCAL_NO_SANDBOX:-0}" = "1" ]; then
-  SANDBOX_MODE="no-sandbox"
-fi
 
 if [ "$SIGN_IDENTITY" = "-" ]; then
   echo "[install-fixed] WARNING: no local Developer ID Application / Apple Development signing identity found; falling back to ad-hoc '-' (TCC permissions may re-prompt across rebuilds; set VOXPOCKET_LOCAL_SIGN_IDENTITY to pin a stable local cert)"
 else
-  echo "[install-fixed] signing VoxPocket.app with stable local identity $SIGN_IDENTITY ($SANDBOX_MODE)"
+  echo "[install-fixed] signing VoxPocket.app with stable local identity $SIGN_IDENTITY (sandbox)"
 fi
 
 p1_list="$(mktemp)"
