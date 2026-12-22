@@ -33,7 +33,7 @@ Last-Reviewed: 2026-12-20
 
 ## 依赖
 - **仓库内**:`VoxDomain`(CoreModels/TextHistory)。
-- **外部**:`LokiKit` 与 `VoxKit`(`LeePepe/VoxKit`, exact `0.2.2`)(`LeePepe/shared-telemetry`,SwiftPM 远程依赖 `exact: "0.2.0"`,遥测/日志)。
+- **外部**:`LokiKit` 与 `VoxKit`(`LeePepe/VoxKit`, exact `0.2.3`)(`LeePepe/shared-telemetry`,SwiftPM 远程依赖 `exact: "0.2.0"`,遥测/日志)。
   LokiKit 与 VoxKit 不进 `depends_on`(它不在本仓库,防腐脚本只校验本地 layer)。
 
 ## 约束 / 红线投影

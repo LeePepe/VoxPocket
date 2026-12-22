@@ -32,7 +32,7 @@ let package = Package(
     ],
     dependencies: [
         .package(path: "../VoxDomain"),
-        .package(url: "https://github.com/LeePepe/VoxKit.git", exact: "0.2.2"),
+        .package(url: "https://github.com/LeePepe/VoxKit.git", exact: "0.2.3"),
         // LokiKit from the immutable shared-telemetry v0.2.0 release; tag integrity is checked by scripts/ci/fetch-external-deps.sh.
         .package(url: "https://github.com/LeePepe/shared-telemetry.git", exact: "0.2.0"),
     ],
