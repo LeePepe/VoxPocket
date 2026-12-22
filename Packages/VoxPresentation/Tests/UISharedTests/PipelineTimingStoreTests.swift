@@ -38,6 +38,20 @@ final class PipelineTimingStoreTests: XCTestCase {
         XCTAssertTrue(store.recentRecords.isEmpty)
     }
 
+    func testActiveProviderLabelsSanitizeWhitespaceWithoutLeakingEmptyStrings() {
+        let store = PipelineTimingStore()
+        XCTAssertNil(store.activeASRLabel)
+        XCTAssertNil(store.activeLLMLabel)
+
+        store.updateActiveProviderLabels(asr: "  豆包 Seed-ASR  ", llm: " 本地网关 ")
+        XCTAssertEqual(store.activeASRLabel, "豆包 Seed-ASR")
+        XCTAssertEqual(store.activeLLMLabel, "本地网关")
+
+        store.updateActiveProviderLabels(asr: "   ", llm: nil)
+        XCTAssertNil(store.activeASRLabel)
+        XCTAssertNil(store.activeLLMLabel)
+    }
+
     func testWorkspaceViewModelRecordsExactSingleTimingWithAutoRefinementEnabled() async throws {
         let timingStore = PipelineTimingStore()
         let useCase = TimingFakeCaptureAndTodoUseCase()

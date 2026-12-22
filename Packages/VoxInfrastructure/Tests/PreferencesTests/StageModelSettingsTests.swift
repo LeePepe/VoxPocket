@@ -70,4 +70,32 @@ final class StageModelSettingsTests: XCTestCase {
             XCTAssertFalse(StageModelSettings.validDeploymentOverride(bad))
         }
     }
+
+    func testPreferredDisplayLabelsAndSynchronousDefaultsLoadStayNonSensitive() async {
+        let suite = "StageModelSettingsTests.DisplayLabels.\(UUID())"
+        defer { UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite) }
+
+        let initial = StageModelSettings.loadSynchronously(from: UserDefaults(suiteName: suite)!)
+        XCTAssertTrue(initial.refinementEnabled)
+        XCTAssertEqual(initial.preferredDisplayLabels.asr, "实时语音识别")
+        XCTAssertEqual(initial.preferredDisplayLabels.llm, "Azure Foundry")
+
+        let store = UserDefaultsPreferencesStore(defaults: UserDefaults(suiteName: suite)!)
+        await store.setValue(false, for: .refinementEnabled)
+        await store.setValue(RealtimeStreamModelKind.volcengineSeedASR.rawValue, for: .realtimeStreamModel)
+        await store.setValue(TextModelSelection.openAICompatible.rawValue, for: .llmProvider)
+
+        let updated = StageModelSettings.loadSynchronously(from: UserDefaults(suiteName: suite)!)
+        XCTAssertFalse(updated.refinementEnabled)
+        XCTAssertEqual(updated.preferredDisplayLabels.asr, "豆包 Seed-ASR")
+        XCTAssertEqual(updated.preferredDisplayLabels.llm, "本地网关")
+
+        await store.setValue(ConvergenceStrategy.localOnly.rawValue, for: .convergenceStrategy)
+        await store.setValue(LocalASRSelection.whisperKit.rawValue, for: .localASRModel)
+        await store.setValue(TextModelSelection.appleIntelligence.rawValue, for: .llmProvider)
+
+        let local = StageModelSettings.loadSynchronously(from: UserDefaults(suiteName: suite)!)
+        XCTAssertEqual(local.preferredDisplayLabels.asr, "WhisperKit")
+        XCTAssertEqual(local.preferredDisplayLabels.llm, "Apple Intelligence")
+    }
 }

@@ -168,4 +168,36 @@ final class PipelineTimingLabelResolutionTests: XCTestCase {
         XCTAssertEqual(remoteLabels.llm, "OpenAI 兼容")
         XCTAssertFalse(remoteLabels.llm.contains("gateway.example.invalid"))
     }
+
+    #if os(macOS)
+    func testMenuBarPreferencesBridgeTogglesAutoRefinementAndPostsStageNotification() async throws {
+        let suiteName = "MenuBarPreferencesBridgeTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let center = NotificationCenter()
+
+        let bridge = AppMenuBarPreferencesBridge(defaults: defaults, notificationCenter: center)
+        XCTAssertTrue(bridge.isAutoRefinementEnabled)
+
+        let notified = expectation(forNotification: PreferencesNotification.stageModelsDidChange, object: nil, notificationCenter: center)
+        bridge.setAutoRefinementEnabled(false)
+        await fulfillment(of: [notified], timeout: 2)
+
+        XCTAssertFalse(bridge.isAutoRefinementEnabled)
+        let store = UserDefaultsPreferencesStore(defaults: defaults)
+        let persisted: Bool? = await store.getValue(for: .refinementEnabled)
+        XCTAssertEqual(persisted, false)
+
+        // 外部（设置页）写回偏好并广播通知时，MenuBar 桥接同步刷新。
+        await store.setValue(true, for: .refinementEnabled)
+        await store.setValue(RealtimeStreamModelKind.volcengineSeedASR.rawValue, for: .realtimeStreamModel)
+        await store.setValue(TextModelSelection.openAICompatible.rawValue, for: .llmProvider)
+        center.post(name: PreferencesNotification.stageModelsDidChange, object: nil)
+        try await Task.sleep(for: .milliseconds(50))
+
+        XCTAssertTrue(bridge.isAutoRefinementEnabled)
+        XCTAssertEqual(bridge.fallbackASRLabel, "豆包 Seed-ASR")
+        XCTAssertEqual(bridge.fallbackLLMLabel, "本地网关")
+    }
+    #endif
 }
