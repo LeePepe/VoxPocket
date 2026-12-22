@@ -4,6 +4,7 @@ import Combine
 import CoreModels
 import Foundation
 import PlatformUI
+import Preferences
 import SwiftUI
 import UIShared
 
@@ -41,22 +42,11 @@ enum AppPipelineTimingBridge {
     static let sharedStore = PipelineTimingStore()
 }
 
-/// 轻量菜单栏偏好桥接：直接读写 `UserDefaults` 中的 `llm.refinementEnabled` 与非敏感链路偏好，
+/// 轻量菜单栏偏好接线桥：订阅 `Preferences` 包解析的非敏感模型设置，并转发自动精炼开关写回，
 /// 绝不提前触发 `ServiceContainer.shared` 初始化；配置就绪后与设置页通过通知双向同步。
 @MainActor
 final class AppMenuBarPreferencesBridge: ObservableObject {
     static let shared = AppMenuBarPreferencesBridge()
-
-    private static let refinementEnabledKey = "llm.refinementEnabled"
-    private static let speechModelKey = "model.speech"
-    private static let localASRModelKey = "model.localASR"
-    private static let convergenceStrategyKey = "model.convergence"
-    private static let realtimeStreamModelKey = "model.realtimeStreamModel"
-    private static let llmProviderKey = "llm.provider"
-
-    private static let stageModelsDidChangeNotification = Notification.Name("vox.preferences.stageModelsDidChange")
-    private static let llmProviderDidChangeNotification = Notification.Name("vox.preferences.llmProviderDidChange")
-    private static let openAICompatibleCredentialsDidChangeNotification = Notification.Name("vox.preferences.openAICompatibleCredentialsDidChange")
 
     @Published private(set) var isAutoRefinementEnabled: Bool
     @Published private(set) var fallbackASRLabel: String?
@@ -72,15 +62,16 @@ final class AppMenuBarPreferencesBridge: ObservableObject {
     ) {
         self.defaults = defaults
         self.notificationCenter = notificationCenter
-        self.isAutoRefinementEnabled = Self.decode(Bool.self, forKey: Self.refinementEnabledKey, defaults: defaults) ?? true
-        let initialLabels = Self.resolveFallbackProviderLabels(defaults: defaults)
+        let initial = StageModelSettings.loadSynchronously(from: defaults)
+        self.isAutoRefinementEnabled = initial.refinementEnabled
+        let initialLabels = initial.preferredDisplayLabels
         self.fallbackASRLabel = initialLabels.asr
         self.fallbackLLMLabel = initialLabels.llm
 
         let names = [
-            Self.stageModelsDidChangeNotification,
-            Self.llmProviderDidChangeNotification,
-            Self.openAICompatibleCredentialsDidChangeNotification,
+            PreferencesNotification.stageModelsDidChange,
+            PreferencesNotification.llmProviderDidChange,
+            PreferencesNotification.openAICompatibleCredentialsDidChange,
         ]
         for name in names {
             let token = notificationCenter.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
@@ -96,65 +87,23 @@ final class AppMenuBarPreferencesBridge: ObservableObject {
         guard isAutoRefinementEnabled != enabled else { return }
         isAutoRefinementEnabled = enabled
         if let data = try? JSONEncoder().encode(enabled) {
-            defaults.set(data, forKey: Self.refinementEnabledKey)
+            defaults.set(data, forKey: PreferencesKey.refinementEnabled.rawValue)
         }
-        notificationCenter.post(name: Self.stageModelsDidChangeNotification, object: nil)
+        notificationCenter.post(name: PreferencesNotification.stageModelsDidChange, object: nil)
     }
 
     func reloadFromDefaults() {
-        let nextEnabled = Self.decode(Bool.self, forKey: Self.refinementEnabledKey, defaults: defaults) ?? true
-        if isAutoRefinementEnabled != nextEnabled {
-            isAutoRefinementEnabled = nextEnabled
+        let current = StageModelSettings.loadSynchronously(from: defaults)
+        if isAutoRefinementEnabled != current.refinementEnabled {
+            isAutoRefinementEnabled = current.refinementEnabled
         }
-        let labels = Self.resolveFallbackProviderLabels(defaults: defaults)
+        let labels = current.preferredDisplayLabels
         if fallbackASRLabel != labels.asr {
             fallbackASRLabel = labels.asr
         }
         if fallbackLLMLabel != labels.llm {
             fallbackLLMLabel = labels.llm
         }
-    }
-
-    private static func decode<T: Decodable>(_ type: T.Type, forKey key: String, defaults: UserDefaults) -> T? {
-        guard let data = defaults.data(forKey: key) else { return nil }
-        return try? JSONDecoder().decode(type, from: data)
-    }
-
-    /// 仅基于非敏感枚举 rawValue 解析兜底简称，绝不读取任何 URL、端口、Keychain 或环境变量。
-    static func resolveFallbackProviderLabels(defaults: UserDefaults) -> (asr: String, llm: String) {
-        let speech = decode(String.self, forKey: speechModelKey, defaults: defaults) ?? "realtime"
-        let localASR = decode(String.self, forKey: localASRModelKey, defaults: defaults) ?? "appleSpeech"
-        let convergence = decode(String.self, forKey: convergenceStrategyKey, defaults: defaults) ?? "cloudOnly"
-        let streamModel = decode(String.self, forKey: realtimeStreamModelKey, defaults: defaults)
-        let llmProvider = decode(String.self, forKey: llmProviderKey, defaults: defaults) ?? "azureFoundry"
-
-        let asrLabel: String
-        if convergence == "localOnly" || speech == "appleSpeech" {
-            asrLabel = localASR == "whisperKit" ? "WhisperKit" : "Apple Speech"
-        } else if speech == "batch" {
-            asrLabel = "Azure Batch"
-        } else {
-            switch streamModel {
-            case "volcengineSeedASR":
-                asrLabel = "豆包 Seed-ASR"
-            case "gptRealtime", "maiTranscribe2":
-                asrLabel = "Azure Realtime"
-            default:
-                asrLabel = "实时语音识别"
-            }
-        }
-
-        let llmLabel: String
-        switch llmProvider {
-        case "appleIntelligence":
-            llmLabel = "Apple Intelligence"
-        case "openAICompatible":
-            llmLabel = "本地网关"
-        default:
-            llmLabel = "Azure Foundry"
-        }
-
-        return (asr: asrLabel, llm: llmLabel)
     }
 }
 

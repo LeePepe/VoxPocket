@@ -169,6 +169,68 @@ public struct StageModelSettings: Equatable, Sendable {
                          && !value.contains("\n") && !value.contains("\r"))
     }
 
+    /// 仅基于非敏感枚举选择生成菜单栏等轻量展示所需的提供商简称（绝不接触 URL、端口或凭据）。
+    public var preferredDisplayLabels: (asr: String, llm: String) {
+        let asrLabel: String
+        if convergence == .localOnly || speech == .appleSpeech {
+            asrLabel = localASR == .whisperKit ? "WhisperKit" : "Apple Speech"
+        } else if speech == .batch {
+            asrLabel = "Azure Batch"
+        } else if hasExplicitRealtimeStreamModel {
+            switch realtimeStreamModel {
+            case .volcengineSeedASR:
+                asrLabel = "豆包 Seed-ASR"
+            case .gptRealtime, .maiTranscribe2:
+                asrLabel = "Azure Realtime"
+            }
+        } else {
+            asrLabel = "实时语音识别"
+        }
+
+        let llmLabel: String
+        switch refinement {
+        case .appleIntelligence:
+            llmLabel = "Apple Intelligence"
+        case .openAICompatible:
+            llmLabel = "本地网关"
+        case .azureFoundry:
+            llmLabel = "Azure Foundry"
+        }
+
+        return (asr: asrLabel, llm: llmLabel)
+    }
+
+    /// 同步从 `UserDefaults` 读取 `StageModelSettings`（供菜单栏启动前零服务副作用初始化使用）。
+    public static func loadSynchronously(from defaults: UserDefaults = .standard) -> Self {
+        let decoder = JSONDecoder()
+        func decodeString(_ key: PreferencesKey) -> String? {
+            guard let data = defaults.data(forKey: key.rawValue) else { return nil }
+            return try? decoder.decode(String.self, from: data)
+        }
+        func decodeBool(_ key: PreferencesKey) -> Bool? {
+            guard let data = defaults.data(forKey: key.rawValue) else { return nil }
+            return try? decoder.decode(Bool.self, from: data)
+        }
+        let gpt = sanitizedDeployment(decodeString(.gptRealtimeDeployment) ?? "")
+        let mai = sanitizedDeployment(decodeString(.maiRealtimeDeployment) ?? "")
+        let streamModel = decodeString(.realtimeStreamModel).flatMap(RealtimeStreamModelKind.init(rawValue:))
+        return Self(
+            speech: decodeString(.speechModel).flatMap(SpeechModelSelection.init(rawValue:)) ?? .realtime,
+            localASR: decodeString(.localASRModel).flatMap(LocalASRSelection.init(rawValue:)) ?? .appleSpeech,
+            convergence: decodeString(.convergenceStrategy).flatMap(ConvergenceStrategy.init(rawValue:)) ?? .cloudOnly,
+            intent: decodeString(.intentModel).flatMap(TextModelSelection.init(rawValue:)) ?? .appleIntelligence,
+            tone: decodeString(.toneModel).flatMap(TextModelSelection.init(rawValue:)) ?? .appleIntelligence,
+            refinement: decodeString(.llmProvider).flatMap(TextModelSelection.init(rawValue:)) ?? .azureFoundry,
+            refinementEnabled: decodeBool(.refinementEnabled) ?? true,
+            skipAnalysis: true,
+            realtimeDeployment: sanitizedDeployment(decodeString(.realtimeDeployment) ?? ""),
+            realtimeStreamModel: streamModel,
+            gptRealtimeDeployment: gpt,
+            maiRealtimeDeployment: mai,
+            autoDetectLanguage: decodeBool(.speechAutoDetectLanguageEnabled) ?? true
+        )
+    }
+
     private static func sanitizedDeployment(_ value: String) -> String {
         let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
         return validDeploymentOverride(trimmed) ? trimmed : ""
