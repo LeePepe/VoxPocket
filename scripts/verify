@@ -49,10 +49,21 @@ resolve_ios_destination() {
 }
 
 isolated_xcodebuild() {
+    local lock_pool="xcode"
+    local lock_slots="2"
+    if [ "${1:-}" = "--lock-pool" ]; then
+        lock_pool="$2"
+        lock_slots="$3"
+        shift 3
+    fi
     if [ -n "${RUNNER_TEMP:-}" ] || [ "${CI:-}" = "true" ]; then
         set -- -derivedDataPath "${DERIVED_DATA_PATH:-${RUNNER_TEMP:-/tmp}/DerivedData}" "$@"
     fi
-    xcodebuild "$@"
+    if command -v ci-heavy-lock >/dev/null 2>&1; then
+        ci-heavy-lock --pool "$lock_pool" --slots "$lock_slots" -- xcodebuild "$@"
+    else
+        xcodebuild "$@"
+    fi
 }
 
 mode="changed"
@@ -72,12 +83,17 @@ esac
 case "$mode" in
     app-unit-tests|app-unit-tests-ios)
         destination='platform=macOS'
+        lock_pool='xcode'
+        lock_slots='2'
         if [ "$mode" = "app-unit-tests-ios" ]; then
             destination="$(resolve_ios_destination)"
+            lock_pool='sim'
+            lock_slots='1'
         fi
         fetch_deps
         (cd VoxPocket && xcodegen generate --spec project.yml)
-        isolated_xcodebuild test -project VoxPocket/VoxPocket.xcodeproj -scheme VoxPocket \
+        isolated_xcodebuild --lock-pool "$lock_pool" "$lock_slots" \
+            test -project VoxPocket/VoxPocket.xcodeproj -scheme VoxPocket \
             -only-testing:VoxPocketTests -destination "$destination" \
             CODE_SIGN_IDENTITY="" CODE_SIGNING_REQUIRED=NO CODE_SIGNING_ALLOWED=NO
         exit 0 ;;

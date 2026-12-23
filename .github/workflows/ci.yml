@@ -28,10 +28,11 @@ env:
 
 jobs:
   quality:
-    # shared-ci v0.8.0; same full SHA as the AGENTS.md protocol pointer.
-    uses: LeePepe/shared-ci/.github/workflows/quality.yml@b97433c8185ac6c7a00c981eaaff5fed2d243e9d
+    # shared-ci; same full SHA as the AGENTS.md protocol pointer.
+    uses: LeePepe/shared-ci/.github/workflows/quality.yml@25177317fce216e4471980d0f375a67de05b4148
     with:
-      runs-on: self-hosted
+      runs-on: xcode-heavy
+      meta-runs-on: ci-light
       setup-command: export PATH="/opt/homebrew/bin:/usr/local/bin:$PATH" && scripts/ci/fetch-external-deps.sh && (command -v gitleaks >/dev/null 2>&1 || brew install gitleaks)
       verify-command: export PATH="/opt/homebrew/bin:/usr/local/bin:$PATH" && scripts/verify --all
       contract-audit: true
@@ -41,7 +42,7 @@ jobs:
   spm:
     name: SPM ${{ matrix.package }}
     if: ${{ github.event.pull_request == null || github.event.pull_request.head.repo.full_name == github.repository }}
-    runs-on: [self-hosted, macOS, ARM64]
+    runs-on: [self-hosted, ci-light]
     strategy:
       fail-fast: false
       matrix:
@@ -73,7 +74,7 @@ jobs:
   app:
     name: App target
     if: ${{ github.event.pull_request == null || github.event.pull_request.head.repo.full_name == github.repository }}
-    runs-on: [self-hosted, macOS, ARM64]
+    runs-on: [self-hosted, sim-heavy]
     steps:
       - name: Configure Homebrew PATH
         run: |
@@ -109,7 +110,11 @@ jobs:
         working-directory: repo
         run: |
           set -o pipefail
-          xcodebuild -project VoxPocket/VoxPocket.xcodeproj -scheme VoxPocket \
+          lock=()
+          if command -v ci-heavy-lock >/dev/null 2>&1; then
+            lock=(ci-heavy-lock --pool xcode --slots 2 --)
+          fi
+          "${lock[@]}" xcodebuild -project VoxPocket/VoxPocket.xcodeproj -scheme VoxPocket \
             -destination 'platform=macOS' \
             -derivedDataPath "$RUNNER_TEMP/DerivedData" \
             -only-testing:VoxPocketTests \
@@ -119,7 +124,11 @@ jobs:
         working-directory: repo
         run: |
           set -o pipefail
-          xcodebuild -project VoxPocket/VoxPocket.xcodeproj -scheme VoxPocket \
+          lock=()
+          if command -v ci-heavy-lock >/dev/null 2>&1; then
+            lock=(ci-heavy-lock --pool xcode --slots 2 --)
+          fi
+          "${lock[@]}" xcodebuild -project VoxPocket/VoxPocket.xcodeproj -scheme VoxPocket \
             -destination 'platform=macOS' \
             -derivedDataPath "$RUNNER_TEMP/DerivedData" \
             CODE_SIGN_IDENTITY="" CODE_SIGNING_REQUIRED=NO CODE_SIGNING_ALLOWED=NO \
@@ -127,13 +136,22 @@ jobs:
       - name: App shell regressions (startup, menu bar, quick record, realtime, logging)
         working-directory: repo
         timeout-minutes: 15
-        run: scripts/verify --layer VoxPocketApp
+        run: |
+          if command -v ci-heavy-lock >/dev/null 2>&1; then
+            ci-heavy-lock --pool xcode --slots 2 -- scripts/verify --layer VoxPocketApp
+          else
+            scripts/verify --layer VoxPocketApp
+          fi
       # iOS generic build stays required: iOS compile debt used to hide until release.
       - name: Build app — iOS (no signing)
         working-directory: repo
         run: |
           set -o pipefail
-          xcodebuild -project VoxPocket/VoxPocket.xcodeproj -scheme VoxPocket \
+          lock=()
+          if command -v ci-heavy-lock >/dev/null 2>&1; then
+            lock=(ci-heavy-lock --pool xcode --slots 2 --)
+          fi
+          "${lock[@]}" xcodebuild -project VoxPocket/VoxPocket.xcodeproj -scheme VoxPocket \
             -destination 'generic/platform=iOS' \
             -derivedDataPath "$RUNNER_TEMP/DerivedData" \
             CODE_SIGN_IDENTITY="" CODE_SIGNING_REQUIRED=NO CODE_SIGNING_ALLOWED=NO \
@@ -150,7 +168,7 @@ jobs:
   ios:
     name: iOS simulator
     if: ${{ github.event.pull_request == null || github.event.pull_request.head.repo.full_name == github.repository }}
-    runs-on: [self-hosted, macOS, ARM64]
+    runs-on: [self-hosted, sim-heavy]
     timeout-minutes: 30
     continue-on-error: true
     steps:
@@ -173,7 +191,12 @@ jobs:
         working-directory: repo
         env:
           IOS_LOG_DIR: ${{ runner.temp }}/ios-simulator
-        run: scripts/ci/ios-simulator.sh
+        run: |
+          if command -v ci-heavy-lock >/dev/null 2>&1; then
+            ci-heavy-lock --pool sim --slots 1 -- scripts/ci/ios-simulator.sh
+          else
+            scripts/ci/ios-simulator.sh
+          fi
       - name: Clean temporary build artifacts
         if: always()
         run: |
@@ -182,7 +205,7 @@ jobs:
   app-unit-tests:
     name: App unit tests
     if: ${{ github.event.pull_request == null || github.event.pull_request.head.repo.full_name == github.repository }}
-    runs-on: [self-hosted, macOS, ARM64]
+    runs-on: [self-hosted, sim-heavy]
     timeout-minutes: 30
     steps:
       - name: Configure Homebrew PATH
@@ -212,7 +235,7 @@ jobs:
   app-unit-tests-ios:
     name: App unit tests (iOS)
     if: ${{ github.event.pull_request == null || github.event.pull_request.head.repo.full_name == github.repository }}
-    runs-on: [self-hosted, macOS, ARM64]
+    runs-on: [self-hosted, sim-heavy]
     timeout-minutes: 30
     steps:
       - name: Configure Homebrew PATH
@@ -242,8 +265,12 @@ jobs:
   # ---- REQUIRED: lint + policy (same entry as the local hook) ----
   policy:
     name: Lint & policy
-    runs-on: ubuntu-latest
+    if: ${{ github.event.pull_request == null || github.event.pull_request.head.repo.full_name == github.repository }}
+    runs-on: [self-hosted, ci-light]
     steps:
+      - name: Configure Homebrew PATH
+        run: |
+          printf '%s\n' '/opt/homebrew/bin' '/usr/local/bin' >> "$GITHUB_PATH"
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           fetch-depth: 0
@@ -251,24 +278,13 @@ jobs:
         run: |
           python3 -c 'import sys; sys.exit(0 if sys.version_info >= (3, 11) else 1)'
           python3 --version
-          command -v zsh >/dev/null 2>&1 || (sudo apt-get update && sudo apt-get install -y --no-install-recommends zsh)
+          command -v zsh >/dev/null 2>&1
           zsh --version
-      - name: Install gitleaks
+      - name: Ensure gitleaks
         run: |
           set -euo pipefail
-          if ! command -v gitleaks >/dev/null 2>&1; then
-            GITLEAKS_VERSION="8.30.1"
-            GITLEAKS_SHA256="551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb"
-            ARCHIVE="gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
-            TMP_DIR="$(mktemp -d)"
-            trap 'rm -rf "$TMP_DIR"' EXIT
-            curl -fsSL "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/${ARCHIVE}" -o "$TMP_DIR/$ARCHIVE"
-            echo "${GITLEAKS_SHA256}  ${TMP_DIR}/${ARCHIVE}" | sha256sum -c -
-            tar -xzf "$TMP_DIR/$ARCHIVE" -C "$TMP_DIR" gitleaks
-            install -m 0755 "$TMP_DIR/gitleaks" "$RUNNER_TEMP/gitleaks"
-            echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
-          fi
-          "$RUNNER_TEMP/gitleaks" version 2>/dev/null || gitleaks version
+          command -v gitleaks >/dev/null 2>&1 || brew install gitleaks
+          gitleaks version
       - name: Repository policy (contract audit, workflow-lint, frontmatter, test weakening, privacy, secrets)
         env:
           # Undeclared removed/weakened tests fail against the PR base; the guard reads the

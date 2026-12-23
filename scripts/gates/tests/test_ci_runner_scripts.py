@@ -212,6 +212,33 @@ class SimulatorVerificationTests(RunnerFixture):
         build, = self.read_calls()
         self.assert_option(build, "-derivedDataPath", "/tmp/DerivedData")
 
+    def test_macos_app_unit_tests_wrap_xcodebuild_with_ci_heavy_lock_when_available(self):
+        self.tool("ci-heavy-lock", '#!/usr/bin/env python3\nimport json, os, subprocess, sys\n'
+                  'with open(os.environ["TEST_CALLS"], "a") as log:\n'
+                  '    print(json.dumps(["ci-heavy-lock", *sys.argv[1:]]), file=log)\n'
+                  'sep = sys.argv.index("--")\n'
+                  'raise SystemExit(subprocess.call(sys.argv[sep + 1:]))\n')
+        self.run_script("scripts/verify", "--app-unit-tests")
+        lock, build = self.read_calls()
+        self.assertEqual(lock[:6], ["ci-heavy-lock", "--pool", "xcode", "--slots", "2", "--"])
+        self.assertEqual(lock[6], "xcodebuild")
+        self.assertEqual(build[0], "xcodebuild")
+        self.assert_option(build, "-destination", "platform=macOS")
+
+    def test_ios_app_unit_tests_wrap_xcodebuild_with_sim_lock_when_available(self):
+        self.mock_devices([{"name": "iPhone 17", "udid": "preferred"}])
+        self.tool("ci-heavy-lock", '#!/usr/bin/env python3\nimport json, os, subprocess, sys\n'
+                  'with open(os.environ["TEST_CALLS"], "a") as log:\n'
+                  '    print(json.dumps(["ci-heavy-lock", *sys.argv[1:]]), file=log)\n'
+                  'sep = sys.argv.index("--")\n'
+                  'raise SystemExit(subprocess.call(sys.argv[sep + 1:]))\n')
+        self.run_script("scripts/verify", "--app-unit-tests-ios")
+        query, lock, build = self.read_calls()
+        self.assertEqual(query, ["xcrun"])
+        self.assertEqual(lock[:6], ["ci-heavy-lock", "--pool", "sim", "--slots", "1", "--"])
+        self.assertEqual(lock[6], "xcodebuild")
+        self.assert_option(build, "-destination", "platform=iOS Simulator,id=preferred")
+
     def test_simulator_lane_uses_isolated_derived_data_and_logs(self):
         self.mock_devices([{"name": "iPhone 17 Pro", "udid": "first"},
                            {"name": "iPhone 17", "udid": "preferred"}])
