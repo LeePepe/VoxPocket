@@ -169,6 +169,120 @@ final class QuickRecordingTimingTests: XCTestCase {
         XCTAssertEqual(record.asrProviderLabel, "Azure Batch")
         XCTAssertEqual(record.llmProviderLabel, "Apple Intelligence")
     }
+
+    func testCompleteWithTextPastesBeforePublishingTimingStoreAndDoneStatus() async throws {
+        let timingStore = PipelineTimingStore()
+        let recording = QuickTimingFakeRecordingUseCase()
+        let transcription = QuickTimingFakeTranscriptionUseCase()
+        let refinement = QuickTimingFakeRefinementUseCase(
+            refineDelay: .milliseconds(25),
+            refinedOutput: "优先粘贴再更新界面。",
+            providerDisplayName: "Azure Foundry"
+        )
+        let eventOrder = TestEventRecorder()
+        let clipboard = QuickTimingOrderRecordingClipboardService(eventOrder: eventOrder)
+        let viewModel = QuickRecordingViewModel(
+            recordingUseCase: recording,
+            transcriptionUseCase: transcription,
+            refinementUseCase: refinement,
+            clipboardService: clipboard,
+            streamingCoordinator: nil,
+            autoRefinementGate: AutoRefinementGate(enabled: true),
+            timingStore: timingStore,
+            providerLabelsProvider: { (asr: "豆包 Seed-ASR", llm: "Azure Foundry") }
+        )
+
+        var cancellables = Set<AnyCancellable>()
+        timingStore.$recentRecords
+            .dropFirst()
+            .sink { records in
+                if !records.isEmpty {
+                    eventOrder.append("timing.recorded")
+                }
+            }
+            .store(in: &cancellables)
+        viewModel.$recorderStatus
+            .dropFirst()
+            .sink { status in
+                if status == .done {
+                    eventOrder.append("status.done")
+                }
+            }
+            .store(in: &cancellables)
+
+        recording.onStop = {
+            Task { @MainActor in
+                transcription.emitFinalAndSnapshot("原始文本")
+            }
+        }
+
+        let completed = expectation(description: "quick paste priority completed")
+        viewModel.onComplete = { _ in
+            eventOrder.append("onComplete")
+            completed.fulfill()
+        }
+
+        await viewModel.startRecording()
+        recording.recognizeApple("原始文本")
+        await viewModel.stopRecording()
+        await fulfillment(of: [completed], timeout: 3)
+
+        let order = eventOrder.values
+        let copyIndex = try XCTUnwrap(order.firstIndex(of: "clipboard.copy"))
+        let pasteIndex = try XCTUnwrap(order.firstIndex(of: "clipboard.paste"))
+        let doneIndex = try XCTUnwrap(order.firstIndex(of: "status.done"))
+        let timingIndex = try XCTUnwrap(order.firstIndex(of: "timing.recorded"))
+        let completeIndex = try XCTUnwrap(order.firstIndex(of: "onComplete"))
+
+        XCTAssertLessThan(copyIndex, pasteIndex)
+        XCTAssertLessThan(pasteIndex, doneIndex)
+        XCTAssertLessThan(pasteIndex, timingIndex)
+        XCTAssertLessThan(timingIndex, completeIndex)
+
+        XCTAssertEqual(timingStore.recentRecords.count, 1)
+        let record = try XCTUnwrap(timingStore.latest)
+        XCTAssertEqual(record.entryPoint, .quickRecording)
+        XCTAssertNotNil(record.asrDurationMs)
+        XCTAssertNotNil(record.refinementDurationMs)
+        XCTAssertEqual(record.asrProviderLabel, "豆包 Seed-ASR")
+        XCTAssertEqual(record.llmProviderLabel, "Azure Foundry")
+        XCTAssertEqual(viewModel.recorderStatus, .done)
+        XCTAssertEqual(viewModel.refinedText, "优先粘贴再更新界面。")
+    }
+}
+
+private final class QuickTimingOrderRecordingClipboardService: ClipboardService, @unchecked Sendable {
+    private let eventOrder: TestEventRecorder
+    private let changeCounter = Mutex(0)
+    private let copiedStorage = Mutex<String?>(nil)
+
+    init(eventOrder: TestEventRecorder) {
+        self.eventOrder = eventOrder
+    }
+
+    var hasText: Bool { copiedStorage.withLock { $0 != nil } }
+    var pasteboardChangeCount: Int? { changeCounter.withLock { $0 } }
+
+    @discardableResult
+    func copy(_ text: String) -> Bool {
+        copiedStorage.withLock { $0 = text }
+        changeCounter.withLock { $0 += 1 }
+        eventOrder.append("clipboard.copy")
+        return true
+    }
+
+    func paste() -> String? { copiedStorage.withLock { $0 } }
+    func clear() { copiedStorage.withLock { $0 = nil } }
+
+    func simulatePaste() async throws {
+        eventOrder.append("clipboard.paste")
+    }
+
+    func simulatePaste(beforePost: (@MainActor @Sendable () async -> Bool)?) async throws -> Bool {
+        guard await (beforePost?() ?? true), !Task.isCancelled else { return false }
+        eventOrder.append("clipboard.paste")
+        return true
+    }
 }
 
 private final class QuickTimingFakeRecordingUseCase: QuickRecordingUseCase, @unchecked Sendable {

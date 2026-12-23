@@ -876,9 +876,6 @@ public final class QuickRecordingViewModel: ObservableObject {
             "call_count": completeCallCount,
             "text_length": text.count
         ])
-        refinedText = text
-        recorderStatus = .done
-        recordPipelineTimingOnce()
 
         let sessionID = muteSessionID
         if releaseCompletionTask == nil {
@@ -896,14 +893,36 @@ public final class QuickRecordingViewModel: ObservableObject {
             }
             return
         }
+        // 热路径：复制并粘贴（Cmd+V）绝对优先于会触发 MenuBarExtra / Swift Charts / 浮窗重绘的 @Published 更新，
+        // 消除 LLM 结束 → Cmd+V 之间 80–160ms 的主线程渲染尾延迟。
         let copyReceipt = clipboardService.copyWithChangeCount(text)
         pasteAllowed = copyReceipt.succeeded
         let expectedChangeCount = copyReceipt.changeCount
         // 超时降级先交付保存；AX 或合成粘贴挂起时只保留资源占用。
-        if releaseDeadlineExpired { deliverPendingOutput() }
+        if releaseDeadlineExpired {
+            publishCompletedState(text)
+            deliverPendingOutput()
+        }
         if pasteAllowed { await pasteOutput(text, expectedChangeCount: expectedChangeCount) }
         pasteAllowed = false
+        guard !isDiscardingRelease, !isGenerationRevoked(sessionGeneration), !Task.isCancelled,
+              generation == sessionGeneration else {
+            deliverPendingOutput()
+            return
+        }
+        publishCompletedState(text)
         deliverPendingOutput()
+    }
+
+    /// 粘贴落位后再发布终态 UI 状态与管道耗时，避免阻塞 Cmd+V 热路径。
+    private func publishCompletedState(_ text: String) {
+        if refinedText != text {
+            refinedText = text
+        }
+        if recorderStatus != .done {
+            recorderStatus = .done
+        }
+        recordPipelineTimingOnce()
     }
 
     private func deliverPendingOutput() {
@@ -1020,6 +1039,9 @@ public final class QuickRecordingViewModel: ObservableObject {
         releaseDeadlineExpired = true
         if hasCompletedOutput {
             pasteAllowed = false
+            if let text = pendingOutput {
+                publishCompletedState(text)
+            }
             deliverPendingOutput()
             return
         }

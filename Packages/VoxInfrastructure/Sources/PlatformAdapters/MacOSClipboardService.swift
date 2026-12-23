@@ -3,12 +3,95 @@ import Foundation
 import AppKit
 import ApplicationServices
 import Carbon
+import Synchronization
 import LokiKit
+
+/// macOS 剪贴板粘贴权限检查与短 TTL 缓存门控。
+///
+/// 避免每次 `simulatePaste` 在热路径重复发起同步 `tccd` IPC（`AXIsProcessTrusted` + `CGPreflightPostEventAccess`）：
+/// 仅在已双授权时缓存短 TTL（默认 30s）；未授权时绝不缓存，立即触发提示并拒绝粘贴；
+/// 权限被系统撤销后最迟在 TTL 到期时即刻重新感知。
+final class PastePermissionGate: Sendable {
+    struct Checks: Sendable {
+        let isRunningTests: @Sendable () -> Bool
+        let isAXTrusted: @Sendable () -> Bool
+        let hasPostEventAccess: @Sendable () -> Bool
+        let requestAXTrust: @Sendable () -> Void
+        let requestPostEventAccess: @Sendable () -> Void
+        let now: @Sendable () -> ContinuousClock.Instant
+
+        static let live = Checks(
+            isRunningTests: {
+                let env = ProcessInfo.processInfo.environment
+                return env["XCTestConfigurationFilePath"] != nil || env["XCTestSessionIdentifier"] != nil
+            },
+            isAXTrusted: { AXIsProcessTrusted() },
+            hasPostEventAccess: { CGPreflightPostEventAccess() },
+            requestAXTrust: {
+                let promptKey = "AXTrustedCheckOptionPrompt" as CFString
+                let options = [promptKey: kCFBooleanTrue!] as CFDictionary
+                _ = AXIsProcessTrustedWithOptions(options)
+            },
+            requestPostEventAccess: { _ = CGRequestPostEventAccess() },
+            now: { .now }
+        )
+    }
+
+    struct Outcome: Equatable, Sendable {
+        let allowed: Bool
+        let axTrusted: Bool
+        let postEventAccess: Bool
+        let usedCache: Bool
+    }
+
+    private let ttl: Duration
+    private let checks: Checks
+    private let cachedGrantedUntil = Mutex<ContinuousClock.Instant?>(nil)
+
+    init(ttl: Duration = .seconds(30), checks: Checks = .live) {
+        self.ttl = ttl
+        self.checks = checks
+    }
+
+    func evaluate() -> Outcome {
+        if checks.isRunningTests() {
+            return Outcome(allowed: true, axTrusted: true, postEventAccess: true, usedCache: false)
+        }
+        let current = checks.now()
+        let cacheHit = cachedGrantedUntil.withLock { until -> Bool in
+            guard let until else { return false }
+            return current < until
+        }
+        if cacheHit {
+            return Outcome(allowed: true, axTrusted: true, postEventAccess: true, usedCache: true)
+        }
+        let axTrusted = checks.isAXTrusted()
+        let postAccess = checks.hasPostEventAccess()
+        if axTrusted && postAccess {
+            let expiresAt = current.advanced(by: ttl)
+            cachedGrantedUntil.withLock { $0 = expiresAt }
+            return Outcome(allowed: true, axTrusted: true, postEventAccess: true, usedCache: false)
+        }
+        cachedGrantedUntil.withLock { $0 = nil }
+        if !axTrusted {
+            checks.requestAXTrust()
+        }
+        if !postAccess {
+            checks.requestPostEventAccess()
+        }
+        return Outcome(allowed: false, axTrusted: axTrusted, postEventAccess: postAccess, usedCache: false)
+    }
+
+    func invalidate() {
+        cachedGrantedUntil.withLock { $0 = nil }
+    }
+}
 
 /// macOS 剪贴板服务实现
 ///
 /// 使用 NSPasteboard 进行剪贴板操作，
 /// 使用 CGEvent 模拟粘贴快捷键。
+// SAFETY: NSPasteboard/CGEvent calls are serialized on MainActor during paste; permissionGate uses Mutex.
 public final class MacOSClipboardService: ClipboardService, @unchecked Sendable {
 
     // MARK: - 单例
@@ -19,10 +102,18 @@ public final class MacOSClipboardService: ClipboardService, @unchecked Sendable 
 
     private let pasteboard = NSPasteboard.general
     private let logger: Logger = PrintLogger(subsystem: "Clipboard")
+    private let permissionGate: PastePermissionGate
 
     // MARK: - 初始化
 
-    private init() {}
+    private init() {
+        self.permissionGate = PastePermissionGate()
+    }
+
+    /// 供单测注入的初始化入口（零弹窗）。
+    init(permissionGate: PastePermissionGate) {
+        self.permissionGate = permissionGate
+    }
 
     // MARK: - ClipboardService 协议实现
 
@@ -74,26 +165,13 @@ public final class MacOSClipboardService: ClipboardService, @unchecked Sendable 
     ) async throws -> Bool {
         logger.debug("Simulating paste keyboard shortcut")
 
-        let env = ProcessInfo.processInfo.environment
-        let isRunningTests = env["XCTestConfigurationFilePath"] != nil || env["XCTestSessionIdentifier"] != nil
-        if !isRunningTests {
-            let axTrusted = AXIsProcessTrusted()
-            let postAccess = CGPreflightPostEventAccess()
-            if !axTrusted || !postAccess {
-                if !axTrusted {
-                    let promptKey = "AXTrustedCheckOptionPrompt" as CFString
-                    let options = [promptKey: kCFBooleanTrue!] as CFDictionary
-                    _ = AXIsProcessTrustedWithOptions(options)
-                }
-                if !postAccess {
-                    _ = CGRequestPostEventAccess()
-                }
-                logger.log(.debug, "Paste blocked pending Accessibility / PostEvent permission", context: [
-                    "ax_trusted": axTrusted,
-                    "post_event_access": postAccess
-                ])
-                return false
-            }
+        let permission = permissionGate.evaluate()
+        if !permission.allowed {
+            logger.log(.debug, "Paste blocked pending Accessibility / PostEvent permission", context: [
+                "ax_trusted": permission.axTrusted,
+                "post_event_access": permission.postEventAccess
+            ])
+            return false
         }
 
         // 若用户刚松开 Space 但手指尚未完全离开 Option/Shift/Control，在发出任何按键前异步等待物理修饰键释放，避免合成出 Cmd+Option+V

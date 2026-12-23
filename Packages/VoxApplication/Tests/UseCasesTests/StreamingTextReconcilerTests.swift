@@ -97,4 +97,56 @@ final class StreamingTextReconcilerTests: XCTestCase {
         XCTAssertFalse(windows.diverged)
         XCTAssertEqual(windows.result(for: raw), refined)
     }
+
+    func testMultiSentenceSnapshotWithinMaximumDeltaUsesSingleWindow() {
+        var windows = StreamingRefinementWindows()
+        let snapshot = "第一句。第二句"
+        windows.begin(snapshot, at: .now)
+
+        let firstWindow = windows.next(in: snapshot)
+        XCTAssertEqual(firstWindow?.raw, snapshot)
+        XCTAssertEqual(firstWindow?.freezes, false)
+        if let firstWindow {
+            windows.complete(firstWindow, refined: "第一句。第二句。")
+        }
+        XCTAssertEqual(windows.result(for: snapshot), "第一句。第二句。")
+    }
+
+    func testMultiSentenceSnapshotEndingWithTerminatorFreezesInSingleWindow() {
+        var windows = StreamingRefinementWindows()
+        let snapshot = "第一句。第二句！"
+        windows.begin(snapshot, at: .now)
+
+        let firstWindow = windows.next(in: snapshot)
+        XCTAssertEqual(firstWindow?.raw, snapshot)
+        XCTAssertEqual(firstWindow?.freezes, true)
+        if let firstWindow {
+            windows.complete(firstWindow, refined: "第一句。第二句！")
+        }
+        XCTAssertNil(windows.next(in: snapshot))
+        XCTAssertEqual(windows.result(for: snapshot), "第一句。第二句！")
+    }
+
+    func testOversizedSnapshotSplitsAcrossFrozenWindows() {
+        var windows = StreamingRefinementWindows()
+        let firstSentence = String(repeating: "甲", count: 400) + "。"
+        let trailing = String(repeating: "乙", count: 260)
+        let snapshot = firstSentence + trailing
+        windows.begin(snapshot, at: .now)
+
+        let firstWindow = windows.next(in: snapshot)
+        XCTAssertEqual(firstWindow?.raw, firstSentence)
+        XCTAssertEqual(firstWindow?.freezes, true)
+        if let firstWindow {
+            windows.complete(firstWindow, refined: firstSentence)
+        }
+
+        let secondWindow = windows.next(in: snapshot)
+        XCTAssertEqual(secondWindow?.raw, trailing)
+        XCTAssertEqual(secondWindow?.freezes, false)
+        if let secondWindow {
+            windows.complete(secondWindow, refined: trailing + "。")
+        }
+        XCTAssertEqual(windows.result(for: snapshot), firstSentence + trailing + "。")
+    }
 }

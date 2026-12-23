@@ -254,12 +254,24 @@ struct StreamingRefinementWindows: Sendable {
         guard !diverged else { return nil }
         let offset = frozen.reduce(0) { $0 + $1.raw.count }
         let remaining = snapshot.dropFirst(offset)
+        guard !remaining.isEmpty else { return nil }
+        let context = StreamingTextReconciler.trailingSentenceContext(String(snapshot.prefix(offset)))
+
+        // 未冻结文本整体不超过单窗上限时，作为单个窗口一次提交给 LLM 精炼：
+        // 避免包含句中标点且末尾无标点的多句终稿（如 "第一句。第二句"）被拆成 2 次串行 HTTP 请求。
+        // 若末尾已落句末标点则冻结整段；否则标记为 provisional（超过 800ms 后若后续继续增长会自动冻结）。
+        if remaining.count <= StreamingTextReconciler.maximumDelta {
+            let raw = String(remaining)
+            let endsAtBoundary = raw.last.map(StreamingTextReconciler.terminators.contains) ?? false
+            let freezes = endsAtBoundary || raw.count == StreamingTextReconciler.maximumDelta
+            return Window(raw: raw, context: context, freezes: freezes)
+        }
+
+        // 超长文本（> maximumDelta）按单窗上限内的最后句末标点切分并冻结前段，保留分窗保护。
         let bounded = remaining.prefix(StreamingTextReconciler.maximumDelta)
-        guard !bounded.isEmpty else { return nil }
         let boundary = bounded.lastIndex(where: StreamingTextReconciler.terminators.contains)
         let raw = boundary.map { String(bounded[...$0]) } ?? String(bounded)
-        let context = StreamingTextReconciler.trailingSentenceContext(String(snapshot.prefix(offset)))
-        return Window(raw: raw, context: context, freezes: boundary != nil || bounded.count == StreamingTextReconciler.maximumDelta)
+        return Window(raw: raw, context: context, freezes: true)
     }
 
     mutating func complete(_ window: Window, refined: String) {

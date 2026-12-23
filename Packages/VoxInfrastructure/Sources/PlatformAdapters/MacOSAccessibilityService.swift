@@ -2,6 +2,7 @@
 import Foundation
 import AppKit
 import ApplicationServices
+import Carbon
 import LokiKit
 
 /// macOS 辅助功能服务实现
@@ -15,10 +16,18 @@ public final class MacOSAccessibilityService: AccessibilityService, @unchecked S
     public static let shared = MacOSAccessibilityService()
     private let logger: Logger = PrintLogger(subsystem: "Accessibility")
     private let axReadQueue = DispatchQueue(label: "com.voxpocket.accessibility.read", qos: .userInitiated)
+    private let secureEventInputChecker: @Sendable () -> Bool
 
     // MARK: - 初始化
 
-    private init() {}
+    private init() {
+        self.secureEventInputChecker = { IsSecureEventInputEnabled() }
+    }
+
+    /// 供单测注入的初始化入口（不触发真实系统调用）。
+    init(secureEventInputChecker: @escaping @Sendable () -> Bool) {
+        self.secureEventInputChecker = secureEventInputChecker
+    }
 
     // MARK: - AccessibilityService 协议实现
 
@@ -172,18 +181,9 @@ public final class MacOSAccessibilityService: AccessibilityService, @unchecked S
     }
 
     public func isFocusedElementSecureInput() async -> Bool {
-        guard AXIsProcessTrusted() else { return false }
-        guard let application = await MainActor.run(body: { self.focusedApplicationIdentity() }),
-              let pid = application.processID else { return false }
-        return await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
-            axReadQueue.async {
-                guard let element = self.focusedUIElement(expectedPID: pid) else {
-                    continuation.resume(returning: false)
-                    return
-                }
-                continuation.resume(returning: self.classify(element) == .secure)
-            }
-        }
+        // 使用 Carbon HIToolbox 的 IsSecureEventInputEnabled() 检测密码框：
+        // 零 XPC、在 App Sandbox 下 100% 可用，避免跨沙盒查询 com.apple.axserver 触发 launchd 拒绝与尾延迟。
+        secureEventInputChecker()
     }
 
     public func focusedContextSnapshot(matching target: FocusedContextSnapshot) async -> FocusedContextSnapshot? {
