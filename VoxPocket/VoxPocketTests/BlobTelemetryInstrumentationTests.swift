@@ -247,8 +247,8 @@ struct BlobTelemetryInstrumentationTests {
         }
 
         await startupFlushGate.waitUntilEntered()
-        for _ in 0..<100 where !startupReturned.withLock({ $0 }) {
-            await Task.yield()
+        for _ in 0..<200 where !startupReturned.withLock({ $0 }) {
+            try? await Task.sleep(for: .milliseconds(5))
         }
         #expect(startupReturned.withLock { $0 })
         #expect(startupFixture.recorder.operations == [
@@ -279,8 +279,8 @@ struct BlobTelemetryInstrumentationTests {
         }
 
         await sessionFlushGate.waitUntilEntered()
-        for _ in 0..<100 where !sessionReturned.withLock({ $0 }) {
-            await Task.yield()
+        for _ in 0..<200 where !sessionReturned.withLock({ $0 }) {
+            try? await Task.sleep(for: .milliseconds(5))
         }
         #expect(sessionReturned.withLock { $0 })
         #expect(sessionFixture.recorder.operations == [

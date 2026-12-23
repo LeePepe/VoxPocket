@@ -25,28 +25,31 @@ concurrency:
 
 env:
   VERIFY_MODE: ci
-  VOXKIT_IOS_DESTINATION: platform=iOS Simulator,name=iPhone 17,OS=26.2
 
 jobs:
   quality:
     # shared-ci v0.8.0; same full SHA as the AGENTS.md protocol pointer.
     uses: LeePepe/shared-ci/.github/workflows/quality.yml@b97433c8185ac6c7a00c981eaaff5fed2d243e9d
     with:
-      runs-on: macos-26
-      setup-command: scripts/ci/fetch-external-deps.sh && brew install gitleaks
-      verify-command: scripts/verify --all
+      runs-on: self-hosted
+      setup-command: export PATH="/opt/homebrew/bin:/usr/local/bin:$PATH" && scripts/ci/fetch-external-deps.sh && (command -v gitleaks >/dev/null 2>&1 || brew install gitleaks)
+      verify-command: export PATH="/opt/homebrew/bin:/usr/local/bin:$PATH" && scripts/verify --all
       contract-audit: true
       workflow-lint: true
 
   # ---- SPM packages, one check per package (new SDK gate awaits ruleset apply) ----
   spm:
     name: SPM ${{ matrix.package }}
-    runs-on: macos-26
+    if: ${{ github.event.pull_request == null || github.event.pull_request.head.repo.full_name == github.repository }}
+    runs-on: [self-hosted, macOS, ARM64]
     strategy:
       fail-fast: false
       matrix:
         package: [VoxDomain, VoxInfrastructure, VoxApplication, VoxPresentation, VoxUITesting]
     steps:
+      - name: Configure Homebrew PATH
+        run: |
+          printf '%s\n' '/opt/homebrew/bin' '/usr/local/bin' >> "$GITHUB_PATH"
       - name: Checkout VoxPocket
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
@@ -54,19 +57,27 @@ jobs:
       - name: External packages at pinned SHAs (AppleUITesting)
         working-directory: repo
         run: scripts/ci/fetch-external-deps.sh
-      - name: Select latest Xcode
+      - name: Log Xcode and Swift toolchain
         run: |
-          latest="$(ls -d /Applications/Xcode_*.app 2>/dev/null | sort -V | tail -1)"
-          if [ -n "$latest" ]; then sudo xcode-select -s "$latest"; fi
+          xcode-select -p
           swift --version
       - name: Layer gates (swift build + swift test)
         working-directory: repo
         run: scripts/verify --layer ${{ matrix.package }}
+      - name: Clean temporary build artifacts
+        if: always()
+        run: |
+          rm -rf "$RUNNER_TEMP/DerivedData"
+
   # ---- REQUIRED: app target — xcodegen + xcodebuild (no signing) ----
   app:
     name: App target
-    runs-on: macos-26
+    if: ${{ github.event.pull_request == null || github.event.pull_request.head.repo.full_name == github.repository }}
+    runs-on: [self-hosted, macOS, ARM64]
     steps:
+      - name: Configure Homebrew PATH
+        run: |
+          printf '%s\n' '/opt/homebrew/bin' '/usr/local/bin' >> "$GITHUB_PATH"
       - name: Checkout VoxPocket
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
@@ -74,15 +85,14 @@ jobs:
       - name: External packages at pinned SHAs
         working-directory: repo
         run: scripts/ci/fetch-external-deps.sh
-      - name: Select latest Xcode
+      - name: Log Xcode toolchain
         run: |
-          latest="$(ls -d /Applications/Xcode_*.app 2>/dev/null | sort -V | tail -1)"
-          if [ -n "$latest" ]; then sudo xcode-select -s "$latest"; fi
+          xcode-select -p
           xcodebuild -version
       - name: Ensure fastlane + xcodegen
         run: |
-          brew list fastlane >/dev/null 2>&1 || brew install fastlane
-          brew list xcodegen >/dev/null 2>&1 || brew install xcodegen
+          command -v fastlane >/dev/null 2>&1 || brew install fastlane
+          command -v xcodegen >/dev/null 2>&1 || brew install xcodegen
       - name: Verify unsigned telemetry Release configuration
         working-directory: repo
         run: scripts/ci/verify_telemetry_release.sh
@@ -101,17 +111,19 @@ jobs:
           set -o pipefail
           xcodebuild -project VoxPocket/VoxPocket.xcodeproj -scheme VoxPocket \
             -destination 'platform=macOS' \
+            -derivedDataPath "$RUNNER_TEMP/DerivedData" \
             -only-testing:VoxPocketTests \
             CODE_SIGN_IDENTITY="" CODE_SIGNING_REQUIRED=NO CODE_SIGNING_ALLOWED=NO \
-            test 2>&1 | tee /tmp/xcodebuild-macos-tests.log
+            test 2>&1 | tee "$RUNNER_TEMP/xcodebuild-macos-tests.log"
       - name: Build app — macOS (no signing)
         working-directory: repo
         run: |
           set -o pipefail
           xcodebuild -project VoxPocket/VoxPocket.xcodeproj -scheme VoxPocket \
             -destination 'platform=macOS' \
+            -derivedDataPath "$RUNNER_TEMP/DerivedData" \
             CODE_SIGN_IDENTITY="" CODE_SIGNING_REQUIRED=NO CODE_SIGNING_ALLOWED=NO \
-            build 2>&1 | tee /tmp/xcodebuild-macos.log
+            build 2>&1 | tee "$RUNNER_TEMP/xcodebuild-macos.log"
       - name: App shell regressions (startup, menu bar, quick record, realtime, logging)
         working-directory: repo
         timeout-minutes: 15
@@ -123,15 +135,28 @@ jobs:
           set -o pipefail
           xcodebuild -project VoxPocket/VoxPocket.xcodeproj -scheme VoxPocket \
             -destination 'generic/platform=iOS' \
+            -derivedDataPath "$RUNNER_TEMP/DerivedData" \
             CODE_SIGN_IDENTITY="" CODE_SIGNING_REQUIRED=NO CODE_SIGNING_ALLOWED=NO \
-            build 2>&1 | tee /tmp/xcodebuild-ios.log
+            build 2>&1 | tee "$RUNNER_TEMP/xcodebuild-ios.log"
+      - name: Clean temporary build artifacts
+        if: always()
+        run: |
+          rm -rf "$RUNNER_TEMP/DerivedData" \
+            "$RUNNER_TEMP/xcodebuild-macos-tests.log" \
+            "$RUNNER_TEMP/xcodebuild-macos.log" \
+            "$RUNNER_TEMP/xcodebuild-ios.log"
 
   # ---- NOT REQUIRED: iOS simulator build + package tests (plan Q13) ----
   ios:
     name: iOS simulator
-    runs-on: macos-26
+    if: ${{ github.event.pull_request == null || github.event.pull_request.head.repo.full_name == github.repository }}
+    runs-on: [self-hosted, macOS, ARM64]
+    timeout-minutes: 30
     continue-on-error: true
     steps:
+      - name: Configure Homebrew PATH
+        run: |
+          printf '%s\n' '/opt/homebrew/bin' '/usr/local/bin' >> "$GITHUB_PATH"
       - name: Checkout VoxPocket
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
@@ -139,66 +164,111 @@ jobs:
       - name: External packages at pinned SHAs
         working-directory: repo
         run: scripts/ci/fetch-external-deps.sh
-      - name: Select latest Xcode
+      - name: Log Xcode toolchain and iOS runtimes
         run: |
-          latest="$(ls -d /Applications/Xcode_*.app 2>/dev/null | sort -V | tail -1)"
-          if [ -n "$latest" ]; then sudo xcode-select -s "$latest"; fi
+          xcode-select -p
           xcodebuild -version
           xcrun simctl list runtimes | grep -i ios
       - name: iOS simulator build and test
         working-directory: repo
+        env:
+          IOS_LOG_DIR: ${{ runner.temp }}/ios-simulator
         run: scripts/ci/ios-simulator.sh
+      - name: Clean temporary build artifacts
+        if: always()
+        run: |
+          rm -rf "$RUNNER_TEMP/DerivedData" "$RUNNER_TEMP/ios-simulator"
 
   app-unit-tests:
     name: App unit tests
-    runs-on: macos-26
+    if: ${{ github.event.pull_request == null || github.event.pull_request.head.repo.full_name == github.repository }}
+    runs-on: [self-hosted, macOS, ARM64]
     timeout-minutes: 30
     steps:
+      - name: Configure Homebrew PATH
+        run: |
+          printf '%s\n' '/opt/homebrew/bin' '/usr/local/bin' >> "$GITHUB_PATH"
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           path: repo
-      - name: Select pinned Xcode
-        run: sudo xcode-select -s /Applications/Xcode_26.2.app
-      - name: Inspect fixed simulator runtime
+      - name: Log Xcode toolchain
+        run: |
+          xcode-select -p
+          xcodebuild -version
+      - name: Inspect simulator runtime
         run: |
           xcrun simctl list runtimes
           xcrun simctl list devices
       - name: Ensure xcodegen
-        run: brew list xcodegen >/dev/null 2>&1 || brew install xcodegen
+        run: command -v xcodegen >/dev/null 2>&1 || brew install xcodegen
       - name: Verify App unit tests
         working-directory: repo
         run: scripts/verify --app-unit-tests
+      - name: Clean temporary build artifacts
+        if: always()
+        run: |
+          rm -rf "$RUNNER_TEMP/DerivedData"
 
   app-unit-tests-ios:
     name: App unit tests (iOS)
-    runs-on: macos-26
+    if: ${{ github.event.pull_request == null || github.event.pull_request.head.repo.full_name == github.repository }}
+    runs-on: [self-hosted, macOS, ARM64]
     timeout-minutes: 30
     steps:
+      - name: Configure Homebrew PATH
+        run: |
+          printf '%s\n' '/opt/homebrew/bin' '/usr/local/bin' >> "$GITHUB_PATH"
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           path: repo
-      - name: Select pinned Xcode
-        run: sudo xcode-select -s /Applications/Xcode_26.2.app
-      - name: Inspect fixed simulator runtime
+      - name: Log Xcode toolchain
+        run: |
+          xcode-select -p
+          xcodebuild -version
+      - name: Inspect simulator runtime
         run: |
           xcrun simctl list runtimes
           xcrun simctl list devices
       - name: Ensure xcodegen
-        run: brew list xcodegen >/dev/null 2>&1 || brew install xcodegen
+        run: command -v xcodegen >/dev/null 2>&1 || brew install xcodegen
       - name: Verify App unit tests (iOS)
         working-directory: repo
         run: scripts/verify --app-unit-tests-ios
+      - name: Clean temporary build artifacts
+        if: always()
+        run: |
+          rm -rf "$RUNNER_TEMP/DerivedData"
 
   # ---- REQUIRED: lint + policy (same entry as the local hook) ----
   policy:
     name: Lint & policy
-    runs-on: macos-26
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           fetch-depth: 0
+      - name: Ensure Python >= 3.11 and zsh
+        run: |
+          python3 -c 'import sys; sys.exit(0 if sys.version_info >= (3, 11) else 1)'
+          python3 --version
+          command -v zsh >/dev/null 2>&1 || (sudo apt-get update && sudo apt-get install -y --no-install-recommends zsh)
+          zsh --version
       - name: Install gitleaks
-        run: brew install gitleaks
+        run: |
+          set -euo pipefail
+          if ! command -v gitleaks >/dev/null 2>&1; then
+            GITLEAKS_VERSION="8.30.1"
+            GITLEAKS_SHA256="551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb"
+            ARCHIVE="gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+            TMP_DIR="$(mktemp -d)"
+            trap 'rm -rf "$TMP_DIR"' EXIT
+            curl -fsSL "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/${ARCHIVE}" -o "$TMP_DIR/$ARCHIVE"
+            echo "${GITLEAKS_SHA256}  ${TMP_DIR}/${ARCHIVE}" | sha256sum -c -
+            tar -xzf "$TMP_DIR/$ARCHIVE" -C "$TMP_DIR" gitleaks
+            install -m 0755 "$TMP_DIR/gitleaks" "$RUNNER_TEMP/gitleaks"
+            echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+          fi
+          "$RUNNER_TEMP/gitleaks" version 2>/dev/null || gitleaks version
       - name: Repository policy (contract audit, workflow-lint, frontmatter, test weakening, privacy, secrets)
         env:
           # Undeclared removed/weakened tests fail against the PR base; the guard reads the

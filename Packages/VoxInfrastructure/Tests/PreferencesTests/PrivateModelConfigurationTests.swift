@@ -338,21 +338,28 @@ final class PrivateModelConfigurationTests: XCTestCase {
             }
         }
 
-        let clearTask = Task {
-            try await store.clearAsync()
+        var clearTask: Task<Void, any Error>?
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            clearTask = Task {
+                continuation.resume()
+                try await store.clearAsync()
+            }
         }
+        // 等待 clearTask 把 delete 入队到串行队列后再提交 refreshTask，避免并发 Task 启动竞态导致
+        // refreshTask 先于 clearTask 入队；save 仍被 allowAddFinish 阻塞，三者顺序确定为 save -> clear -> load。
+        try await Task.sleep(for: .milliseconds(50))
         let refreshTask = Task {
             await store.loadAsync()
         }
 
-        // 在 save 尚未释放前，clear 与 load 不得抢跑执行
+        // 在 save 尚未释放前，clear 与 load 均不得抢跑执行
         try await Task.sleep(for: .milliseconds(30))
         XCTAssertEqual(backend.deleteCount, 0)
         XCTAssertEqual(backend.copyMatchingCount, 0)
 
         allowAddFinish.signal()
         try await saveTask?.value
-        try await clearTask.value
+        try await clearTask?.value
         let refreshed = await refreshTask.value
 
         XCTAssertNil(refreshed)

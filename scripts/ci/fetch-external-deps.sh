@@ -72,20 +72,40 @@ verify_voxkit_tag() {
 }
 
 fetch() {
-    local repo="$1" sha="$2" dir="$dest/$3"
-    if [ -e "$dir" ]; then
-        local have
+    local repo="$1" sha="$2" name="$3" dir="$dest/$3" have status
+    case "$name" in
+        ''|.|..|*/*) echo "[deps] error: invalid dependency directory name" >&2; exit 1 ;;
+    esac
+    if [ -z "$dest" ] || [ "$dir" != "$dest/$name" ]; then
+        echo "[deps] error: invalid dependency destination" >&2
+        exit 1
+    fi
+    if [ -z "${CI:-}" ] && [ -e "$dir" ]; then
         have="$(git -C "$dir" rev-parse HEAD 2>/dev/null || true)"
-        if [ "$have" = "$sha" ]; then echo "[deps] $3 at $sha"; return 0; fi
-        if [ -n "${CI:-}" ]; then echo "[deps] $dir exists at ${have:-unknown}, expected $sha" >&2; exit 1; fi
-        echo "[deps] keeping existing local $3 (${have:-not a git checkout}); CI uses $sha"
+        if [ "$have" = "$sha" ]; then echo "[deps] $name at $sha"; return 0; fi
+        echo "[deps] keeping existing local $name (${have:-not a git checkout}); CI uses $sha"
         return 0
     fi
-    git init -q "$dir"
+    if [ -n "${CI:-}" ] && { [ -e "$dir" ] || [ -L "$dir" ]; }; then
+        local parent
+        parent="$(CDPATH='' cd -P -- "$dest" && pwd)"
+        case "$root/" in
+            "${parent%/}/$name/"*) echo "[deps] error: refusing to replace the caller's checkout" >&2; exit 1 ;;
+        esac
+        if [ ! -L "$dir" ] && [ -d "$dir/.git" ] && [ ! -L "$dir/.git" ] &&
+            have="$(git -C "$dir" rev-parse HEAD 2>/dev/null)" && [ "$have" = "$sha" ] &&
+            status="$(git -C "$dir" status --porcelain --untracked-files=normal --ignored=matching)" && [ -z "$status" ]; then
+            echo "[deps] $name at $sha"
+            return 0
+        fi
+        echo "[deps] replacing existing CI checkout of $name with $sha"
+        rm -rf -- "$dir"
+    fi
+    git init -q -- "$dir"
     git -C "$dir" fetch -q --depth=1 "https://github.com/$repo.git" "$sha"
     git -C "$dir" checkout -q --detach FETCH_HEAD
-    [ "$(git -C "$dir" rev-parse HEAD)" = "$sha" ] || { echo "[deps] $3 is not $sha" >&2; exit 1; }
-    echo "[deps] $3 <- $repo@$sha"
+    [ "$(git -C "$dir" rev-parse HEAD)" = "$sha" ] || { echo "[deps] $name is not $sha" >&2; exit 1; }
+    echo "[deps] $name <- $repo@$sha"
 }
 
 verify_lokikit_tag
