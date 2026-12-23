@@ -151,9 +151,11 @@ typealias QuickRecordingViewModel = FakeQuickRecordingViewModel
 // 保留真实 VM 的启动待停止和非流式润色独立任务契约。
 @MainActor
 final class FakeQuickRecordingViewModel {
+    var autoRefinementEnabled = true
     var onComplete: ((String) -> Void)?
     var onNoResult: (() -> Void)?
     var onRecognitionEnded: (() -> Void)?
+    var onReadyToDismissPanel: (() -> Void)?
     private var frozen: Bool?
     var rawTranscription = ""
     var recorderStatus = FakeRecorderStatus.idle
@@ -173,11 +175,11 @@ final class FakeQuickRecordingViewModel {
     func setPressTimeApplication(_ application: FocusedApplicationIdentity?, context: FocusedContextSnapshot?) {}
 
     func startRecording() async {
-        callbacksReadyAtStart = onComplete != nil && onNoResult != nil && onRecognitionEnded != nil
+        callbacksReadyAtStart = onComplete != nil && onNoResult != nil && onReadyToDismissPanel != nil
         isStartingRecording = true
         await withCheckedContinuation { startContinuation = $0 }
         isStartingRecording = false
-        if startFails { recorderStatus = .error; onRecognitionEnded?(); return }
+        if startFails { recorderStatus = .error; onRecognitionEnded?(); onReadyToDismissPanel?(); return }
         recorderStatus = .listening
         if shouldStopAfterStart { await stopRecording() }
     }
@@ -196,22 +198,28 @@ final class FakeQuickRecordingViewModel {
         stopCount += 1
         recorderStatus = .transcribing
         if let stopGate { await stopGate.wait() }
-        if stopFails { recorderStatus = .error; onRecognitionEnded?(); return }
+        if stopFails { recorderStatus = .error; onRecognitionEnded?(); onReadyToDismissPanel?(); return }
         guard frozen == true else {
             recorderStatus = .idle
             noResultCount += 1
+            onReadyToDismissPanel?()
             onNoResult?()
             return
         }
         rawTranscription = "synthetic raw"
         onRecognitionEnded?()
-        recorderStatus = .refining
+        if autoRefinementEnabled {
+            recorderStatus = .refining
+        } else {
+            onReadyToDismissPanel?()
+        }
         Task { await self.finishRefinement() }
     }
     func finishRefinement() async {
         if let refinementGate { await refinementGate.wait() }
         if let pasteGate { await pasteGate.wait() }
         pasteCount += 1
+        onReadyToDismissPanel?()
         recorderStatus = .done
         onComplete?("synthetic refined")
     }
@@ -308,7 +316,7 @@ struct QuickRecordReleaseProbe {
         delegate.serviceContainer.sessionUseCase.gate = save
         delegate.serviceContainer.sessionUseCase.shouldFail = saveFails
         let oldCompletion = model.onComplete, oldNoResult = model.onNoResult
-        let oldRecognition = model.onRecognitionEnded
+        let oldDismiss = model.onReadyToDismissPanel
         let release = Task { await delegate.release() }
         try await waitUntil { stop.entered }
         try require(delegate.windowManager.isVisible, "Eligible panel remains visible while recognition is suspended")
@@ -319,10 +327,11 @@ struct QuickRecordReleaseProbe {
         stop.open()
         await release.value
         try await waitUntil { refine.entered }
-        try assertHiddenAndBusy(delegate)
+        try require(delegate.windowManager.isVisible, "Refining panel must stay visible while LLM refines")
+        try require(model.recorderStatus == .refining, "Refining panel must display refining status")
         refine.open()
         try await waitUntil { paste.entered }
-        try assertHiddenAndBusy(delegate)
+        try require(delegate.windowManager.isVisible, "Panel stays visible until paste completes")
         paste.open()
         try await waitUntil { save.entered }
         try assertHiddenAndBusy(delegate)
@@ -338,7 +347,7 @@ struct QuickRecordReleaseProbe {
         try require(delegate.windowManager.closeCount == 1 && delegate.serviceContainer.endCount == 1,
                     "Terminal cleanup exactly once, including save failure")
         _ = try await start(delegate)
-        oldCompletion?("stale completion"); oldNoResult?(); oldRecognition?()
+        oldCompletion?("stale completion"); oldNoResult?(); oldDismiss?()
         try require(delegate.windowManager.isVisible, "Old callbacks must not close next session")
         await delegate.release()
         try assertClean(delegate)
@@ -436,7 +445,7 @@ struct QuickRecordReleaseProbe {
         print("PASS: ordinary empty recording still dismisses")
         try assertEvents(delegate, count: 3)
         try await exerciseBackgroundCompletion(saveFails: false)
-        print("PASS: eligible waits for recognition; refinement, paste and save stay hidden; outputs and ownership preserved")
+        print("PASS: eligible waits for recognition and refinement; panel stays visible until paste completes; outputs and ownership preserved")
         try await exerciseBackgroundCompletion(saveFails: true)
         print("PASS: save failure cleans once; stale callbacks cannot close next recording")
         try await exerciseWatchdog(duringStart: true)

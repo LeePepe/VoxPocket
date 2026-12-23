@@ -18,7 +18,7 @@ struct QuickRecordingImmediateDismissTests {
         await fixture.hotkeys.press()
         let model = try #require(fixture.model)
         let oldComplete = model.onComplete, oldNoResult = model.onNoResult
-        let oldRecognitionEnded = model.onRecognitionEnded
+        let oldDismiss = model.onReadyToDismissPanel
         let release = Task { await fixture.hotkeys.release() }
         try await waitForDismissBoundary { fixture.recording.stopCallCount == 1 }
         fixture.expectVisibleAndBusy()
@@ -30,14 +30,17 @@ struct QuickRecordingImmediateDismissTests {
         await stop.release()
         await release.value
         try await waitForDismissBoundary { fixture.refinement.isWaiting }
-        fixture.expectHiddenAndBusy()
-        assertQuickRecordTimingEvents(fixture)
+        // 自动精炼开启时，精炼期间浮窗保持可见并展示暖紫金 `.refining` 态，消除松手后浮窗消失干等空窗。
+        fixture.expectVisibleAndBusy()
+        #expect(model.recorderStatus == .refining)
+        #expect(fixture.events.map(\.0) == ["quick_record.fn_released"])
         fixture.refinement.finish()
         try await waitForDismissBoundary { fixture.clipboard.pasteCount == 1 }
-        fixture.expectHiddenAndBusy()
+        fixture.expectVisibleAndBusy()
         await fixture.clipboard.gate.release()
         try await waitForDismissBoundary { fixture.saved.count == 1 }
         fixture.expectHiddenAndBusy()
+        assertQuickRecordTimingEvents(fixture)
         oldComplete?("duplicate"); oldNoResult?()
         await fixture.saveGate.release()
         try await waitForDismissBoundary { fixture.source == nil }
@@ -49,17 +52,42 @@ struct QuickRecordingImmediateDismissTests {
         #expect(fixture.saved.first?.1 == "synthetic refined。")
         await assertStaleCallbacksPreserveNextSession(fixture, model: model,
                                                     complete: oldComplete, noResult: oldNoResult,
-                                                    recognitionEnded: oldRecognitionEnded)
+                                                    dismissPanel: oldDismiss)
+    }
+
+    @Test func autoRefinementDisabledDismissesImmediatelyAtRecognitionBoundary() async throws {
+        let stop = QuickRecordStartGate()
+        let fixture = ImmediateDismissFixture(stopGate: stop, autoRefinementEnabled: false)
+        defer { fixture.remove() }
+        await fixture.launch()
+        await fixture.hotkeys.press()
+        let release = Task { await fixture.hotkeys.release() }
+        try await waitForDismissBoundary { fixture.recording.stopCallCount == 1 }
+        fixture.expectVisibleAndBusy()
+        await stop.release()
+        try await waitForDismissBoundary { fixture.clipboard.pasteCount == 1 }
+        // 关闭自动精炼时不进入精炼态，识别结束瞬间即隐藏浮窗，不作多余停留。
+        fixture.expectHiddenAndBusy()
+        assertQuickRecordTimingEvents(fixture)
+        await fixture.clipboard.gate.release()
+        await release.value
+        try await waitForDismissBoundary { fixture.saved.count == 1 }
+        await fixture.saveGate.release()
+        try await waitForDismissBoundary { fixture.source == nil }
+        fixture.expectClean()
+        #expect(fixture.clipboard.copied == ["synthetic raw。"])
+        #expect(fixture.clipboard.pasteCount == 1)
+        #expect(fixture.saved.count == 1)
     }
 
     private func assertStaleCallbacksPreserveNextSession(
         _ fixture: ImmediateDismissFixture, model: QuickRecordingViewModel,
-        complete: ((String) -> Void)?, noResult: (() -> Void)?, recognitionEnded: (() -> Void)?
+        complete: ((String) -> Void)?, noResult: (() -> Void)?, dismissPanel: (() -> Void)?
     ) async {
         fixture.model = model
         model.recorderStatus = .idle
         await fixture.hotkeys.press()
-        complete?("stale"); noResult?(); recognitionEnded?()
+        complete?("stale"); noResult?(); dismissPanel?()
         #expect(fixture.visible)
         #expect(fixture.source == .quickRecording)
         #expect(fixture.closes == 1)

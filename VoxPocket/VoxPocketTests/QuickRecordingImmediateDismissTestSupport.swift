@@ -82,7 +82,7 @@ final class ImmediateDismissFixture {
 
     init(startGate: QuickRecordStartGate? = nil, stopGate: QuickRecordStartGate? = nil,
          startFails: Bool = false, stopFails: Bool = false, hasResult: Bool = true,
-         stopError: Error? = nil) {
+         stopError: Error? = nil, autoRefinementEnabled: Bool = true) {
         let transcription = QuickRecordTranscriptionUseCase()
         self.transcription = transcription
         recording = QuickRecordRecordingUseCase(
@@ -92,8 +92,13 @@ final class ImmediateDismissFixture {
             onStop: { if hasResult { transcription.sendFinalText("synthetic raw") } },
             appleTextOnStart: (hasResult || stopFails) ? "synthetic Apple partial" : nil
         )
-        model = QuickRecordingViewModel(recordingUseCase: recording, transcriptionUseCase: transcription,
-                                       refinementUseCase: refinement, clipboardService: clipboard)
+        model = QuickRecordingViewModel(
+            recordingUseCase: recording,
+            transcriptionUseCase: transcription,
+            refinementUseCase: refinement,
+            clipboardService: clipboard,
+            autoRefinementGate: AutoRefinementGate(enabled: autoRefinementEnabled)
+        )
     }
 
     func launch(recognitionTimeout: Duration? = nil) async {

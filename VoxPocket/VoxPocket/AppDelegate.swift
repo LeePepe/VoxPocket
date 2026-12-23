@@ -540,7 +540,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
                 try? await self.saveQuickRecording(rawText: rawText, finalText: finalText)
             }
         }
-        session.viewModel.onRecognitionEnded = { [weak self] in self?.hideQuickRecordingPanel(sessionID) }
+        session.viewModel.onReadyToDismissPanel = { [weak self] in self?.hideQuickRecordingPanel(sessionID) }
         session.viewModel.onNoResult = { [weak self] in
             guard let self, let current = self.quickRecordingSession,
                   current.id == sessionID, !current.completing, !current.finishing else { return }
@@ -572,6 +572,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         guard let session = quickRecordingSession, session.id == sessionID else { return }
         quickRecordingSession = nil
         session.viewModel.onRecognitionEnded = nil
+        session.viewModel.onReadyToDismissPanel = nil
         session.viewModel.onComplete = nil
         session.viewModel.onNoResult = nil
         closeQuickRecordingWindow()
