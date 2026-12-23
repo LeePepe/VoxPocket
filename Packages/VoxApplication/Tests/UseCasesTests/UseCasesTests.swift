@@ -389,6 +389,43 @@ final class UseCasesTests: XCTestCase {
         try zwjEditing.replaceVoiceZone(with: "OK")
         XCTAssertEqual(zwjEditing.currentText, "Hi👍🏽OK")
     }
+
+    @MainActor
+    func testMultiSentenceFinalSnapshotWithMidSentencePunctuationTriggersSingleRefineRequest() async throws {
+        let transcription = GatedSnapshotTranscriptionUseCase()
+        let editing = DefaultEditingUseCase()
+        let receivedRequests = Mutex<[String]>([])
+        let refinement = ControlledStreamingRefinement { raw in
+            receivedRequests.withLock { $0.append(raw) }
+        }
+        let coordinator = DefaultStreamingInputCoordinator(
+            editing: editing,
+            transcription: transcription,
+            refinement: refinement
+        )
+
+        var publishedOutputs: [String] = []
+        let subscription = coordinator.refinedVoiceTextPublisher.sink { publishedOutputs.append($0) }
+        defer { subscription.cancel() }
+
+        let snapshot = "第一句。第二句"
+        await coordinator.startStreaming()
+        transcription.emitSnapshot(snapshot)
+
+        // 等待单次精炼请求入队
+        for _ in 0..<100 where receivedRequests.withLock({ $0.isEmpty }) {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        XCTAssertEqual(receivedRequests.withLock { $0 }, [snapshot])
+
+        refinement.complete(snapshot, with: "第一句。第二句。")
+        await coordinator.stopStreaming()
+        await coordinator.waitForCleanup()
+
+        XCTAssertEqual(receivedRequests.withLock { $0 }, [snapshot])
+        XCTAssertEqual(editing.currentText, "第一句。第二句。")
+        XCTAssertEqual(publishedOutputs.last, "第一句。第二句。")
+    }
 }
 
 private final class PassthroughStreamingRefinementUseCase: RefinementUseCase, @unchecked Sendable {
