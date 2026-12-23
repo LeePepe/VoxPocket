@@ -20,5 +20,3 @@ jobs:
   kimi-review:
     # shared-ci; same full SHA as the AGENTS.md protocol pointer.
     uses: LeePepe/shared-ci/.github/workflows/kimi-review.yml@25177317fce216e4471980d0f375a67de05b4148
-    with:
-      runs-on: '["self-hosted", "ci-light"]'

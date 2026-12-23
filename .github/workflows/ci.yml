@@ -96,7 +96,12 @@ jobs:
           command -v xcodegen >/dev/null 2>&1 || brew install xcodegen
       - name: Verify unsigned telemetry Release configuration
         working-directory: repo
-        run: scripts/ci/verify_telemetry_release.sh
+        run: |
+          if command -v ci-heavy-lock >/dev/null 2>&1; then
+            ci-heavy-lock --pool xcode --slots 2 -- scripts/ci/verify_telemetry_release.sh
+          else
+            scripts/ci/verify_telemetry_release.sh
+          fi
       - name: Test release packaging (fastlane Ruby)
         working-directory: repo
         run: |
