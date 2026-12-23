@@ -224,8 +224,20 @@ class SimulatorVerificationTests(RunnerFixture):
         for build in builds:
             self.assert_option(build, "-destination", "platform=iOS Simulator,id=preferred")
             self.assert_option(build, "-derivedDataPath", self.runner_temp / "DerivedData")
+            self.assert_option(build, "-clonedSourcePackagesDirPath",
+                               self.runner_temp / "DerivedData" / "SourcePackages")
         self.assert_option(builds[4], "-scheme", "VoxApplication")
         self.assertTrue((self.runner_temp / "ios-simulator" / "app-build.log").is_file())
+
+    def test_simulator_lane_enforces_per_step_timeout(self):
+        self.mock_devices([{"name": "iPhone 17", "udid": "preferred"}])
+        for package in ("VoxDomain", "VoxInfrastructure", "VoxApplication", "VoxPresentation", "VoxUITesting"):
+            (self.repo / "Packages" / package).mkdir(parents=True)
+        self.tool("xcodebuild", "#!/bin/bash\nsleep 5\n")
+        self.env["IOS_STEP_TIMEOUT_SECONDS"] = "0.2"
+        result = self.run_script("scripts/ci/ios-simulator.sh", success=False)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("TIMEOUT", result.stdout + result.stderr)
 
 
 if __name__ == "__main__":
