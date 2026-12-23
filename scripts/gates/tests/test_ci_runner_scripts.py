@@ -233,10 +233,11 @@ class SimulatorVerificationTests(RunnerFixture):
                   'sep = sys.argv.index("--")\n'
                   'raise SystemExit(subprocess.call(sys.argv[sep + 1:]))\n')
         self.run_script("scripts/verify", "--app-unit-tests-ios")
-        query, lock, build = self.read_calls()
-        self.assertEqual(query, ["xcrun"])
+        lock, query, build = self.read_calls()
         self.assertEqual(lock[:6], ["ci-heavy-lock", "--pool", "sim", "--slots", "1", "--"])
-        self.assertEqual(lock[6], "xcodebuild")
+        self.assertEqual(lock[-1], "--app-unit-tests-ios")
+        self.assertEqual(query, ["xcrun"])
+        self.assertEqual(build[0], "xcodebuild")
         self.assert_option(build, "-destination", "platform=iOS Simulator,id=preferred")
 
     def test_simulator_lane_uses_isolated_derived_data_and_logs(self):

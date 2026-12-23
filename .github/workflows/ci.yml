@@ -68,7 +68,7 @@ jobs:
       - name: Clean temporary build artifacts
         if: always()
         run: |
-          rm -rf "$RUNNER_TEMP/DerivedData"
+          rm -rf "$RUNNER_TEMP/DerivedData" || { sleep 1; rm -rf "$RUNNER_TEMP/DerivedData" || true; }
 
   # ---- REQUIRED: app target — xcodegen + xcodebuild (no signing) ----
   app:
@@ -167,7 +167,13 @@ jobs:
           rm -rf "$RUNNER_TEMP/DerivedData" \
             "$RUNNER_TEMP/xcodebuild-macos-tests.log" \
             "$RUNNER_TEMP/xcodebuild-macos.log" \
-            "$RUNNER_TEMP/xcodebuild-ios.log"
+            "$RUNNER_TEMP/xcodebuild-ios.log" || {
+              sleep 1
+              rm -rf "$RUNNER_TEMP/DerivedData" \
+                "$RUNNER_TEMP/xcodebuild-macos-tests.log" \
+                "$RUNNER_TEMP/xcodebuild-macos.log" \
+                "$RUNNER_TEMP/xcodebuild-ios.log" || true
+            }
 
   # ---- NOT REQUIRED: iOS simulator build + package tests (plan Q13) ----
   ios:
@@ -205,7 +211,10 @@ jobs:
       - name: Clean temporary build artifacts
         if: always()
         run: |
-          rm -rf "$RUNNER_TEMP/DerivedData" "$RUNNER_TEMP/ios-simulator"
+          rm -rf "$RUNNER_TEMP/DerivedData" "$RUNNER_TEMP/ios-simulator" || {
+            sleep 1
+            rm -rf "$RUNNER_TEMP/DerivedData" "$RUNNER_TEMP/ios-simulator" || true
+          }
 
   app-unit-tests:
     name: App unit tests
@@ -235,7 +244,7 @@ jobs:
       - name: Clean temporary build artifacts
         if: always()
         run: |
-          rm -rf "$RUNNER_TEMP/DerivedData"
+          rm -rf "$RUNNER_TEMP/DerivedData" || { sleep 1; rm -rf "$RUNNER_TEMP/DerivedData" || true; }
 
   app-unit-tests-ios:
     name: App unit tests (iOS)
@@ -265,7 +274,7 @@ jobs:
       - name: Clean temporary build artifacts
         if: always()
         run: |
-          rm -rf "$RUNNER_TEMP/DerivedData"
+          rm -rf "$RUNNER_TEMP/DerivedData" || { sleep 1; rm -rf "$RUNNER_TEMP/DerivedData" || true; }
 
   # ---- REQUIRED: lint + policy (same entry as the local hook) ----
   policy:

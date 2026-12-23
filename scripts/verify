@@ -59,7 +59,7 @@ isolated_xcodebuild() {
     if [ -n "${RUNNER_TEMP:-}" ] || [ "${CI:-}" = "true" ]; then
         set -- -derivedDataPath "${DERIVED_DATA_PATH:-${RUNNER_TEMP:-/tmp}/DerivedData}" "$@"
     fi
-    if command -v ci-heavy-lock >/dev/null 2>&1; then
+    if command -v ci-heavy-lock >/dev/null 2>&1 && [ -z "${VOXPOCKET_HEAVY_LOCK_HELD:-}" ]; then
         ci-heavy-lock --pool "$lock_pool" --slots "$lock_slots" -- xcodebuild "$@"
     else
         xcodebuild "$@"
@@ -82,6 +82,9 @@ esac
 
 case "$mode" in
     app-unit-tests|app-unit-tests-ios)
+        if [ "$mode" = "app-unit-tests-ios" ] && [ -z "${VOXPOCKET_HEAVY_LOCK_HELD:-}" ] && command -v ci-heavy-lock >/dev/null 2>&1; then
+            VOXPOCKET_HEAVY_LOCK_HELD=1 exec ci-heavy-lock --pool sim --slots 1 -- "$0" --app-unit-tests-ios
+        fi
         destination='platform=macOS'
         lock_pool='xcode'
         lock_slots='2'
