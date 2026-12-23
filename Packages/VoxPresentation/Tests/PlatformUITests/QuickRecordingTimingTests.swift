@@ -217,6 +217,9 @@ final class QuickRecordingTimingTests: XCTestCase {
         }
 
         let completed = expectation(description: "quick paste priority completed")
+        viewModel.onReadyToDismissPanel = {
+            eventOrder.append("panel.dismiss")
+        }
         viewModel.onComplete = { _ in
             eventOrder.append("onComplete")
             completed.fulfill()
@@ -230,12 +233,14 @@ final class QuickRecordingTimingTests: XCTestCase {
         let order = eventOrder.values
         let copyIndex = try XCTUnwrap(order.firstIndex(of: "clipboard.copy"))
         let pasteIndex = try XCTUnwrap(order.firstIndex(of: "clipboard.paste"))
+        let dismissIndex = try XCTUnwrap(order.firstIndex(of: "panel.dismiss"))
         let doneIndex = try XCTUnwrap(order.firstIndex(of: "status.done"))
         let timingIndex = try XCTUnwrap(order.firstIndex(of: "timing.recorded"))
         let completeIndex = try XCTUnwrap(order.firstIndex(of: "onComplete"))
 
         XCTAssertLessThan(copyIndex, pasteIndex)
-        XCTAssertLessThan(pasteIndex, doneIndex)
+        XCTAssertLessThan(pasteIndex, dismissIndex)
+        XCTAssertLessThan(dismissIndex, doneIndex)
         XCTAssertLessThan(pasteIndex, timingIndex)
         XCTAssertLessThan(timingIndex, completeIndex)
 

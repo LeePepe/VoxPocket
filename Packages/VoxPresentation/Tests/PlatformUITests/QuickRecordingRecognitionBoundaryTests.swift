@@ -1,6 +1,8 @@
 #if os(macOS)
 import Combine
 import Foundation
+import UIShared
+import UseCases
 import XCTest
 @testable import PlatformUI
 
@@ -183,6 +185,82 @@ final class QuickRecordingRecognitionBoundaryTests: XCTestCase {
             return true
         })
         XCTAssertEqual(dismissals, 2)
+    }
+
+    func testAutoRefinementEnabledKeepsPanelVisibleDuringRefiningUntilPasteCompletes() async throws {
+        let recording = FakeRecordingUseCase()
+        let transcription = FakeTranscriptionUseCase()
+        let streaming = FakeQuickStreamingCoordinator()
+        let clipboard = FakeClipboardService()
+        let stopEntered = expectation(description: "streaming stop entered")
+        let stopGate = AsyncStream<Void>.makeStream()
+        streaming.onStop = { stopEntered.fulfill(); for await _ in stopGate.stream { break } }
+        let model = QuickRecordingViewModel(
+            recordingUseCase: recording,
+            transcriptionUseCase: transcription,
+            refinementUseCase: FakeRefinementUseCase(),
+            clipboardService: clipboard,
+            streamingCoordinator: streaming,
+            autoRefinementGate: AutoRefinementGate(enabled: true)
+        )
+        var recognitionBoundaries = 0
+        var dismissBoundaries = 0
+        model.onRecognitionEnded = { recognitionBoundaries += 1 }
+        model.onReadyToDismissPanel = { dismissBoundaries += 1 }
+
+        await model.startRecording()
+        recording.recognizeApple("Apple qualifies")
+        XCTAssertTrue(model.prepareQuickRecordingRelease())
+        let release = Task { await model.stopRecording() }
+        await recording.waitForStopCall()
+        transcription.sendFinalText("原始转写")
+        await fulfillment(of: [stopEntered], timeout: 1)
+
+        // 识别已结束并切入 .refining，但精炼尚未完成，面板不得提前隐藏。
+        XCTAssertEqual(recognitionBoundaries, 1)
+        XCTAssertEqual(model.recorderStatus, .refining)
+        XCTAssertEqual(dismissBoundaries, 0)
+
+        stopGate.continuation.finish()
+        await release.value
+
+        XCTAssertEqual(clipboard.copiedText, "原始转写。")
+        XCTAssertEqual(dismissBoundaries, 1)
+    }
+
+    func testAutoRefinementDisabledDismissesImmediatelyAtRecognitionBoundary() async throws {
+        let recording = FakeRecordingUseCase()
+        let transcription = FakeTranscriptionUseCase()
+        let streaming = FakeQuickStreamingCoordinator()
+        let clipboard = FakeClipboardService()
+        let stopEntered = expectation(description: "streaming stop entered")
+        let stopGate = AsyncStream<Void>.makeStream()
+        streaming.onStop = { stopEntered.fulfill(); for await _ in stopGate.stream { break } }
+        let model = QuickRecordingViewModel(
+            recordingUseCase: recording,
+            transcriptionUseCase: transcription,
+            refinementUseCase: FakeRefinementUseCase(),
+            clipboardService: clipboard,
+            streamingCoordinator: streaming,
+            autoRefinementGate: AutoRefinementGate(enabled: false)
+        )
+        var dismissBoundaries = 0
+        model.onReadyToDismissPanel = { dismissBoundaries += 1 }
+
+        await model.startRecording()
+        recording.recognizeApple("Apple qualifies")
+        XCTAssertTrue(model.prepareQuickRecordingRelease())
+        let release = Task { await model.stopRecording() }
+        await recording.waitForStopCall()
+        transcription.sendFinalText("跳过精炼原文")
+        await fulfillment(of: [stopEntered], timeout: 1)
+
+        // 关闭自动精炼时，识别结束即立刻通知隐藏面板，不等待后续收尾。
+        XCTAssertEqual(dismissBoundaries, 1)
+
+        stopGate.continuation.finish()
+        await release.value
+        XCTAssertEqual(dismissBoundaries, 1)
     }
 
     func testNormalHideCancelsWatchdogAndDoesNotDelayForBudget() async {

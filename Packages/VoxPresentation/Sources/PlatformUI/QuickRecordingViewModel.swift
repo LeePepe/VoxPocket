@@ -102,6 +102,11 @@ public final class QuickRecordingViewModel: ObservableObject {
 
     /// 当前 session 的识别阶段已结束；不携带用户文本。
     public var onRecognitionEnded: (() -> Void)?
+    /// 浮窗可以安全隐藏的视觉边界：
+    /// - 自动精炼开启且进入 `.refining` 时：在粘贴完成（`copyWithChangeCount` + `pasteOutput` 返回）瞬间触发，
+    ///   让暖紫金流光精炼态与实时润色文本持续可见直至文本落地，消除“panel 消失后干等”空窗；
+    /// - 自动精炼关闭、空识别、取消或出错时：在识别结束或中止边界立即触发。
+    public var onReadyToDismissPanel: (() -> Void)?
 
     // MARK: - 内部状态
 
@@ -114,6 +119,7 @@ public final class QuickRecordingViewModel: ObservableObject {
     private var finalResultCapture: QuickRecordingFinalResultWaiter?
     private var releasePreparationError: Error?
     private var recognitionEnded = false
+    private var panelDismissed = false
     private var releaseDeadlineJob: (any QuickRecordingDeadlineJob)?
     private final class RevokedGenerationSet: Sendable {
         private let lock = Mutex<Set<UInt64>>([])
@@ -363,6 +369,7 @@ public final class QuickRecordingViewModel: ObservableObject {
         releaseSnapshot = nil
         releasePreparationError = nil
         recognitionEnded = false
+        panelDismissed = false
         cancelFinalResultCapture()
         isDiscardingRelease = false
 
@@ -382,6 +389,7 @@ public final class QuickRecordingViewModel: ObservableObject {
             }
         } catch {
             notifyRecognitionEnded()
+            notifyReadyToDismissPanel()
             await cleanupFailedStart(sessionID: sessionID)
             isStartingRecordingInternal = false
             shouldStopAfterStart = false
@@ -519,6 +527,7 @@ public final class QuickRecordingViewModel: ObservableObject {
                     pendingOutput = nil
                 }
                 notifyRecognitionEnded()
+                notifyReadyToDismissPanel()
                 cancelPendingProcessing()
                 await restoreMuteOnce(sessionID: sessionID)
                 if cancelled {
@@ -539,6 +548,7 @@ public final class QuickRecordingViewModel: ObservableObject {
         await restoreMuteOnce(sessionID: sessionID)
         recorderStatus = .idle
         isProcessing = false
+        notifyReadyToDismissPanel()
         logger.debug("Quick recording discarded without Apple speech")
         onNoResult?()
     }
@@ -579,6 +589,9 @@ public final class QuickRecordingViewModel: ObservableObject {
             }
             if autoRefinementGate.isEnabled {
                 recorderStatus = .refining
+            } else {
+                // 未开启自动精炼时不进入暖色精炼态，识别结束即收起浮窗。
+                notifyReadyToDismissPanel()
             }
             if let coordinator = streamingCoordinator {
                 let stopStreamStart = ContinuousClock.now
@@ -657,6 +670,12 @@ public final class QuickRecordingViewModel: ObservableObject {
         onRecognitionEnded?()
     }
 
+    private func notifyReadyToDismissPanel() {
+        guard !panelDismissed else { return }
+        panelDismissed = true
+        onReadyToDismissPanel?()
+    }
+
     private func cancelPendingProcessing() {
         cancelReleaseDeadline()
         cancelReleaseCompletionTask()
@@ -677,6 +696,7 @@ public final class QuickRecordingViewModel: ObservableObject {
         pasteAllowed = false
         cancelPendingProcessing()
         notifyRecognitionEnded()
+        notifyReadyToDismissPanel()
         let sessionID = muteSessionID
 
         if needsDiscard, let control = recordingUseCase as? any QuickRecordingUseCase {
@@ -905,6 +925,8 @@ public final class QuickRecordingViewModel: ObservableObject {
         }
         if pasteAllowed { await pasteOutput(text, expectedChangeCount: expectedChangeCount) }
         pasteAllowed = false
+        // 粘贴发完 Cmd+V 瞬间立即收起刘海浮窗（不占粘贴前热路径，且让文字落地与浮窗收起同步）。
+        notifyReadyToDismissPanel()
         guard !isDiscardingRelease, !isGenerationRevoked(sessionGeneration), !Task.isCancelled,
               generation == sessionGeneration else {
             deliverPendingOutput()
@@ -1068,6 +1090,7 @@ public final class QuickRecordingViewModel: ObservableObject {
             notifyRecognitionEnded()
             recordTranscriptionCompletion()
         }
+        notifyReadyToDismissPanel()
         currentSessionRefinementDurationMs = nil
         // Watchdog 复用正常的 focus guard、copy/paste、保存和完成回调路径。
         await completeWithText(ensureSentenceTerminator(raw), generation: generation)
@@ -1114,6 +1137,7 @@ public final class QuickRecordingViewModel: ObservableObject {
         cancelPendingProcessing()
         let sessionID = muteSessionID
         notifyRecognitionEnded()
+        notifyReadyToDismissPanel()
         await restoreMuteOnce(sessionID: sessionID)
         recorderStatus = .idle
         isProcessing = false

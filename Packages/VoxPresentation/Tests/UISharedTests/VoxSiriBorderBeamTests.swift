@@ -4,6 +4,15 @@ import CoreGraphics
 
 @MainActor
 final class VoxSiriBorderBeamTests: XCTestCase {
+    func testWaveformTimelinePausesInRestModeAndReduceMotion() {
+        XCTAssertTrue(VoxWaveform.isTimelinePaused(mode: .rest, reduceMotion: false))
+        XCTAssertTrue(VoxWaveform.isTimelinePaused(mode: .rest, reduceMotion: true))
+        XCTAssertFalse(VoxWaveform.isTimelinePaused(mode: .shimmer, reduceMotion: false))
+        XCTAssertTrue(VoxWaveform.isTimelinePaused(mode: .shimmer, reduceMotion: true))
+        XCTAssertFalse(VoxWaveform.isTimelinePaused(mode: .live(level: 0.4), reduceMotion: false))
+        XCTAssertTrue(VoxWaveform.isTimelinePaused(mode: .live(level: 0.4), reduceMotion: true))
+    }
+
     func testActiveStatusFollowsRecorderLifecycle() {
         XCTAssertFalse(VoxSiriBorderBeamModifier.isActive(for: .idle))
         XCTAssertFalse(VoxSiriBorderBeamModifier.isActive(for: .done))
