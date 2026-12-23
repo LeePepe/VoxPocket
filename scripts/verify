@@ -28,14 +28,32 @@ python3 -c 'import sys; sys.exit(0 if sys.version_info >= (3, 11) else 1)' || {
     exit 1
 }
 
-# External local package (../AppleUITesting) at its pinned SHA. The script
-# only fills missing directories, so a fresh clone or worktree needs no manual step.
+# External local package (../AppleUITesting), refreshed to its pinned SHA in CI.
 fetch_deps() {
     [ -x scripts/ci/fetch-external-deps.sh ] || return 0
     scripts/ci/fetch-external-deps.sh >/dev/null || { echo "[verify] cannot fetch external packages" >&2; exit 1; }
 }
 
-export VOXKIT_IOS_DESTINATION="${VOXKIT_IOS_DESTINATION:-platform=iOS Simulator,name=iPhone 17,OS=26.2}"
+resolve_ios_destination() {
+    if [ -n "${VOXKIT_IOS_DESTINATION:-}" ]; then
+        printf '%s\n' "$VOXKIT_IOS_DESTINATION"
+        return 0
+    fi
+    source scripts/ci/ios-simulator.sh
+    local udid
+    if ! udid="$(select_iphone_udid)" || [ -z "$udid" ]; then
+        echo "[verify] no available iPhone simulator on the newest iOS runtime; install one or set VOXKIT_IOS_DESTINATION" >&2
+        return 1
+    fi
+    printf 'platform=iOS Simulator,id=%s\n' "$udid"
+}
+
+isolated_xcodebuild() {
+    if [ -n "${RUNNER_TEMP:-}" ] || [ "${CI:-}" = "true" ]; then
+        set -- -derivedDataPath "${DERIVED_DATA_PATH:-${RUNNER_TEMP:-/tmp}/DerivedData}" "$@"
+    fi
+    xcodebuild "$@"
+}
 
 mode="changed"
 layer=""
@@ -53,11 +71,13 @@ esac
 
 case "$mode" in
     app-unit-tests|app-unit-tests-ios)
+        destination='platform=macOS'
+        if [ "$mode" = "app-unit-tests-ios" ]; then
+            destination="$(resolve_ios_destination)"
+        fi
         fetch_deps
         (cd VoxPocket && xcodegen generate --spec project.yml)
-        destination='platform=macOS'
-        [ "$mode" != "app-unit-tests-ios" ] || destination="$VOXKIT_IOS_DESTINATION"
-        xcodebuild test -project VoxPocket/VoxPocket.xcodeproj -scheme VoxPocket \
+        isolated_xcodebuild test -project VoxPocket/VoxPocket.xcodeproj -scheme VoxPocket \
             -only-testing:VoxPocketTests -destination "$destination" \
             CODE_SIGN_IDENTITY="" CODE_SIGNING_REQUIRED=NO CODE_SIGNING_ALLOWED=NO
         exit 0 ;;
@@ -134,7 +154,7 @@ run_layers() {
 heavy_app_build() {
     [ "${RUN_HEAVY:-0}" = "1" ] || return 0
     echo "[verify] RUN_HEAVY=1 — local macOS app build (normally CI only)"
-    xcodebuild -project VoxPocket/VoxPocket.xcodeproj -scheme VoxPocket -destination 'platform=macOS' \
+    isolated_xcodebuild -project VoxPocket/VoxPocket.xcodeproj -scheme VoxPocket -destination 'platform=macOS' \
         CODE_SIGN_IDENTITY="" CODE_SIGNING_REQUIRED=NO CODE_SIGNING_ALLOWED=NO build >/tmp/verify-heavy.log 2>&1 \
         || { echo "[verify] heavy build failed"; tail -40 /tmp/verify-heavy.log; exit 1; }
 }
