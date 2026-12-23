@@ -34,8 +34,8 @@ a root cause elsewhere is a new task.
 
 ## Protocol
 
-Follow `LeePepe/shared-ci@b97433c8185ac6c7a00c981eaaff5fed2d243e9d/ai/agent-protocol.md`
-(https://github.com/LeePepe/shared-ci/blob/b97433c8185ac6c7a00c981eaaff5fed2d243e9d/ai/agent-protocol.md).
+Follow `LeePepe/shared-ci@25177317fce216e4471980d0f375a67de05b4148/ai/agent-protocol.md`
+(https://github.com/LeePepe/shared-ci/blob/25177317fce216e4471980d0f375a67de05b4148/ai/agent-protocol.md).
 It must be the same SHA as the `uses:` pins in `.github/workflows/`.
 
 Plan-Review Loop (mandatory for any implementation plan, spec or plan change; a test-only
@@ -121,7 +121,7 @@ repository-contract deviation; it creates no broader exception.
 
 ## Dependencies
 
-- `shared-ci` `b97433c8185ac6c7a00c981eaaff5fed2d243e9d` — https://github.com/LeePepe/shared-ci/blob/b97433c8185ac6c7a00c981eaaff5fed2d243e9d/ai/
+- `shared-ci` `25177317fce216e4471980d0f375a67de05b4148` — https://github.com/LeePepe/shared-ci/blob/25177317fce216e4471980d0f375a67de05b4148/ai/
 - `shared-telemetry` `0.2.0` (`LokiKit`, tag `v0.2.0` `8d85333eb3c039378f116f082d0f59b0b08207a5` → `903f4b9bc01cfcfeba3ce96e13519d841781b40a`, guarded in `scripts/ci/fetch-external-deps.sh`) — https://github.com/LeePepe/shared-telemetry/tree/0.2.0/ai/ (https://github.com/LeePepe/shared-telemetry/blob/v0.2.0/ai/)
 - `VoxKit` `0.2.3` (tag `0.2.3` `a28150c48c20998dd65027bab3e2586508281c1f` → `316ae3c8007e5623c7844c2f779cf5ebf4785a1e`, guarded in `scripts/ci/fetch-external-deps.sh`) — https://github.com/LeePepe/VoxKit/blob/0.2.3/ai/
 - AppleUITesting at `e6be2fcdf83341a9f3000a4cc489237655461a07` (`scripts/ci/fetch-external-deps.sh`).
