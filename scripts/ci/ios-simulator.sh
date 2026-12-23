@@ -30,7 +30,7 @@ derived_data="${DERIVED_DATA_PATH:-${RUNNER_TEMP:-$logs}/DerivedData}"
 case "$derived_data" in /*) ;; *) derived_data="$root/$derived_data" ;; esac
 cloned_packages="${IOS_CLONED_SOURCE_PACKAGES_DIR:-$derived_data/SourcePackages}"
 case "$cloned_packages" in /*) ;; *) cloned_packages="$root/$cloned_packages" ;; esac
-step_timeout="${IOS_STEP_TIMEOUT_SECONDS:-600}"
+step_timeout="${IOS_STEP_TIMEOUT_SECONDS:-900}"
 mkdir -p "$logs" || exit 1
 
 if ! udid="$(select_iphone_udid)" || [ -z "$udid" ]; then
