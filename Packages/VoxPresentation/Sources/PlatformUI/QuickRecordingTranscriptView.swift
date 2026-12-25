@@ -7,6 +7,7 @@ struct QuickRecordingTranscriptView: View {
     let text: String
     @State private var followsLatest = true
     @State private var hasEarlierText = false
+    @State private var pendingScrollTask: Task<Void, Never>?
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
@@ -28,7 +29,19 @@ struct QuickRecordingTranscriptView: View {
             }
             .onAppear { proxy.scrollTo("transcript-end", anchor: .bottom) }
             .onChange(of: text) { _, _ in
-                if followsLatest { proxy.scrollTo("transcript-end", anchor: .bottom) }
+                guard followsLatest else { return }
+                // 合并同一帧内高频流式 chunk 触发的滚动请求，避免 SwiftUI 报
+                // `onChange(of: String) action tried to update multiple times per frame`。
+                pendingScrollTask?.cancel()
+                pendingScrollTask = Task { @MainActor in
+                    await Task.yield()
+                    guard !Task.isCancelled, followsLatest else { return }
+                    proxy.scrollTo("transcript-end", anchor: .bottom)
+                }
+            }
+            .onDisappear {
+                pendingScrollTask?.cancel()
+                pendingScrollTask = nil
             }
             .mask {
                 // 只渐隐滚出视口的文字，不能用实色盖住岛体的阶段渐变背景。

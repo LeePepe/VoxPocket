@@ -72,7 +72,12 @@ final class RefinementPromptPolicyTests: XCTestCase {
         XCTAssertTrue(prompt.contains("口语自我纠正"))
         XCTAssertTrue(prompt.contains("今晚哦不明晚"))
         XCTAssertTrue(prompt.contains("明晚。"))
+        XCTAssertTrue(prompt.contains("保留技术术语"))
+        XCTAssertTrue(prompt.contains("不将指令句改为敬语或请求句"))
+        XCTAssertTrue(prompt.contains("仅输出修正后的文本"))
         XCTAssertTrue(prompt.contains("若文本末尾缺少句末标点，必须补充一个句末标点"))
+        // 压缩后指令保持精简（< 240 字符，原版 507 字符 / ~512 tokens），减少每次请求的 prefill 体积。
+        XCTAssertLessThan(prompt.count, 240)
         XCTAssertEqual(RefinementPromptContextPolicy.effectivePrompt(customPrompt: nil), prompt)
         XCTAssertEqual(RefinementPromptContextPolicy.effectivePrompt(customPrompt: "   \n"), prompt)
         XCTAssertEqual(RefinementPromptContextPolicy.effectivePrompt(customPrompt: "自定义指令"), "自定义指令")

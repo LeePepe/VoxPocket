@@ -34,9 +34,17 @@ public struct VoxWaveform: View {
         self.tint = tint
     }
 
+    /// `.rest` 静止态与系统减少动态效果时均暂停时间轴，避免面板隐藏或静止时 30fps 空转。
+    public static func isTimelinePaused(mode: Mode, reduceMotion: Bool) -> Bool {
+        reduceMotion || mode == .rest
+    }
+
     public var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: reduceMotion)) { context in
-            let t = reduceMotion ? 0 : context.date.timeIntervalSince(start)
+        TimelineView(.animation(minimumInterval: 1.0 / 30.0,
+                                paused: Self.isTimelinePaused(mode: mode, reduceMotion: reduceMotion))) { context in
+            let t = Self.isTimelinePaused(mode: mode, reduceMotion: reduceMotion)
+                ? 0
+                : context.date.timeIntervalSince(start)
             GeometryReader { proxy in
                 HStack(spacing: Self.spacing) {
                     ForEach(0 ..< Self.barCount, id: \.self) { index in

@@ -1,6 +1,7 @@
 import Combine
 import Foundation
 import Network
+import Persistence
 import Synchronization
 import VoxCore
 import VoxKitBridge
@@ -117,6 +118,84 @@ final class OpenAICompatibleStreamingRefinementRegressionTests: XCTestCase {
 
         XCTAssertEqual(editing.currentText, "今天天气真好")
     }
+
+    @MainActor
+    func testStopStreamingReusesLastPublishedLocalDictionaryOutputWithoutDuplicatePublish() async throws {
+        let server = try LoopbackSSEServer(deltas: ["测试", "文本", "。"])
+        defer { server.stop() }
+
+        let port = try await server.waitForPort()
+        let config = OpenAICompatibleLLMConfig(
+            baseURL: URL(string: "http://127.0.0.1:\(port)/v1")!,
+            model: "synthetic-test-model",
+            apiKey: nil,
+            timeoutInterval: 10
+        )
+        let preset = StagePresetMapping.preset(
+            settings: .init(speech: .appleSpeech, convergence: .localOnly, refinement: .openAICompatible),
+            batchConfigured: false,
+            realtimeConfigured: false,
+            azureTextConfigured: false
+        )
+        let runner = RefineWorkflowRunner(
+            preset: preset,
+            configuration: WorkflowExecutionConfiguration(openAICompatibleLLMConfig: config),
+            azureTextConfigured: false,
+            openAICompatibleConfigured: true
+        )
+        let editing = DefaultEditingUseCase()
+        let transcription = SyntheticSnapshotTranscriptionUseCase()
+        let refinement = DefaultRefinementUseCase(runner: runner, editing: editing)
+        let dictionary = CountingLocalDictionaryUseCase(replacement: ("测试文本", "示例文本"))
+        let coordinator = DefaultStreamingInputCoordinator(
+            editing: editing,
+            transcription: transcription,
+            refinement: refinement,
+            stopTimeout: .seconds(5),
+            dictionaryUseCase: dictionary
+        )
+
+        var emittedOutputs: [String] = []
+        let subscription = coordinator.refinedVoiceTextPublisher.sink { emittedOutputs.append($0) }
+        defer { subscription.cancel() }
+
+        await coordinator.startStreaming()
+        transcription.emitSnapshot("测试文本")
+        await coordinator.stopStreaming()
+        await coordinator.waitForCleanup()
+
+        // 3 个增量 chunk：每个 chunk 调一次 applyLocally + publish；stopStreaming 识别已发布相同终稿后不再重复调用。
+        XCTAssertEqual(editing.currentText, "示例文本。")
+        XCTAssertEqual(emittedOutputs, ["测试", "示例文本", "示例文本。"])
+        XCTAssertEqual(dictionary.applyCallCount, 3)
+    }
+}
+
+private final class CountingLocalDictionaryUseCase: VoiceDictionaryUseCase, @unchecked Sendable {
+    private let replacement: (String, String)
+    private let count = Mutex(0)
+
+    init(replacement: (String, String)) {
+        self.replacement = replacement
+    }
+
+    var applyCallCount: Int { count.withLock { $0 } }
+
+    func isLearningEnabled() async -> Bool { false }
+    func setLearningEnabled(_ enabled: Bool) async {}
+    func recordCorrection(source: String, replacement: String) async -> VoiceDictionaryEntry? { nil }
+    func undo(_ entry: VoiceDictionaryEntry) async {}
+    func suppress(source: String) async {}
+    func topMatches(in text: String) async -> [VoiceDictionaryEntry] { [] }
+    func applyLocally(to text: String) async -> String {
+        count.withLock { $0 += 1 }
+        return text.replacingOccurrences(of: replacement.0, with: replacement.1)
+    }
+    func updateEntry(_ entry: VoiceDictionaryEntry) async -> VoiceDictionaryEntry? { entry }
+    func deleteEntry(id: UUID) async {}
+    func clearAll() async {}
+    func syncStatus() async -> VoiceDictionarySyncStatus { .idle }
+    func syncNow() async -> VoiceDictionarySyncStatus { .idle }
 }
 
 /// 轻量本机 loopback (`127.0.0.1`) HTTP SSE 测试服务，零外网依赖、零弹窗。

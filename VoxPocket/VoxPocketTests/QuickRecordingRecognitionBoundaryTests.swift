@@ -25,7 +25,7 @@ struct QuickRecordingRecognitionBoundaryTests {
         await startGate.release()
         await start.value
 
-        try await finishHiddenOutput(fixture, expectedRaw: "synthetic early final")
+        try await finishRefiningOutput(fixture, expectedRaw: "synthetic early final", alreadyHiddenByWatchdog: false)
         #expect(fixture.recording.stopCallCount == 1)
         #expect(fixture.recording.discardCallCount == 0)
         assertQuickRecordTimingEvents(fixture)
@@ -55,7 +55,7 @@ struct QuickRecordingRecognitionBoundaryTests {
 
         await stopGate.release()
         await release.value
-        try await finishHiddenOutput(fixture, expectedRaw: "synthetic raw")
+        try await finishRefiningOutput(fixture, expectedRaw: "synthetic raw", alreadyHiddenByWatchdog: true)
         #expect(fixture.events.count == 2)
     }
 
@@ -85,7 +85,7 @@ struct QuickRecordingRecognitionBoundaryTests {
 
         await startGate.release()
         await start.value
-        try await finishHiddenOutput(fixture, expectedRaw: "synthetic raw")
+        try await finishRefiningOutput(fixture, expectedRaw: "synthetic raw", alreadyHiddenByWatchdog: true)
         #expect(fixture.events.count == 2)
     }
 
@@ -156,14 +156,14 @@ struct QuickRecordingRecognitionBoundaryTests {
         await fixture.launch(recognitionTimeout: .milliseconds(100))
         await fixture.hotkeys.press()
         let model = try #require(fixture.model)
-        let oldRecognitionEnded = model.onRecognitionEnded
+        let oldDismiss = model.onReadyToDismissPanel
         await fixture.hotkeys.release()
         fixture.expectClean()
         assertQuickRecordTimingEvents(fixture)
 
         fixture.model = model
         await fixture.hotkeys.press()
-        oldRecognitionEnded?()
+        oldDismiss?()
         // 等待注入的旧 watchdog 预算过期，确认已取消的定时任务不能影响新会话。
         try await Task.sleep(for: .milliseconds(150))
         #expect(fixture.visible)
@@ -180,12 +180,25 @@ struct QuickRecordingRecognitionBoundaryTests {
         #expect(fixture.events.count == 2)
     }
 
-    private func finishHiddenOutput(_ fixture: ImmediateDismissFixture, expectedRaw: String) async throws {
+    private func finishRefiningOutput(
+        _ fixture: ImmediateDismissFixture,
+        expectedRaw: String,
+        alreadyHiddenByWatchdog: Bool
+    ) async throws {
         try await waitForDismissBoundary { fixture.refinement.isWaiting }
-        fixture.expectHiddenAndBusy()
+        if alreadyHiddenByWatchdog {
+            fixture.expectHiddenAndBusy()
+        } else {
+            fixture.expectVisibleAndBusy()
+            #expect(fixture.model?.recorderStatus == .refining)
+        }
         fixture.refinement.finish()
         try await waitForDismissBoundary { fixture.clipboard.pasteCount == 1 }
-        fixture.expectHiddenAndBusy()
+        if alreadyHiddenByWatchdog {
+            fixture.expectHiddenAndBusy()
+        } else {
+            fixture.expectVisibleAndBusy()
+        }
         await fixture.clipboard.gate.release()
         try await waitForDismissBoundary { fixture.saved.count == 1 }
         fixture.expectHiddenAndBusy()

@@ -38,6 +38,10 @@ public final class DefaultStreamingInputCoordinator: StreamingInputCoordinator, 
         var work: Work?
         var snapshot = ""
         var result: String?
+        /// 最近一次经 `publish` 完成本地词典修正并已推送到 `refinedVoiceTextSubject` 的源文本与产出文本；
+        /// 若 `stopStreaming()` 结算的最终 candidate 与此一致且 voiceZone 已同步，则直接复用，跳过重复 `applyLocally` 与主线程重绘。
+        var lastPublishedSource: String?
+        var lastPublishedOutput: String?
         var windows = StreamingRefinementWindows()
         /// 当前会话已完成的窗口精炼耗时累计（毫秒）；跳过或失败时不计入。
         var sessionRefinementDurationMs: Int?
@@ -133,19 +137,33 @@ public final class DefaultStreamingInputCoordinator: StreamingInputCoordinator, 
 
         var finished = true
         if let work { finished = await waitForRefinement(work.completion) }
-        guard let candidate = state.withLock({ s -> String? in
+        guard let (candidate, reusedOutput) = state.withLock({ s -> (String, String?)? in
             guard s.phase == .stopping(id) else { return nil }
             s.generation += 1
             s.work = nil
             s.lastRefinementDurationMs = finished ? s.sessionRefinementDurationMs : nil
-            return finished ? (s.result ?? s.snapshot) : s.snapshot
+            let candidate = finished ? (s.result ?? s.snapshot) : s.snapshot
+            let reused = (s.lastPublishedSource == candidate) ? s.lastPublishedOutput : nil
+            return (candidate, reused)
         }) else { return }
         if !finished {
             work?.cancel()
             refinementUseCase.cancel()
         }
         guard !candidate.isEmpty, !Task.isCancelled else { return }
-        let output = await dictionaryUseCase?.applyLocally(to: candidate) ?? candidate
+        if let reusedOutput {
+            let alreadySynced = editorTransitionLock.withLock { _ -> Bool in
+                guard state.withLock({ $0.phase == .stopping(id) }), !Task.isCancelled else { return true }
+                return voiceZoneReflects(reusedOutput)
+            }
+            if alreadySynced { return }
+        }
+        let output: String
+        if let reusedOutput {
+            output = reusedOutput
+        } else {
+            output = await dictionaryUseCase?.applyLocally(to: candidate) ?? candidate
+        }
         await MainActor.run {
             let applied = self.editorTransitionLock.withLock { _ -> Bool in
                 guard self.state.withLock({ $0.phase == .stopping(id) }), !Task.isCancelled else { return false }
@@ -208,6 +226,8 @@ public final class DefaultStreamingInputCoordinator: StreamingInputCoordinator, 
             s.snapshot = snapshot
             s.windows.begin(snapshot, at: .now)
             s.result = nil
+            s.lastPublishedSource = nil
+            s.lastPublishedOutput = nil
             s.generation += 1
             let generation = s.generation
             let task = Task { [weak self] in
@@ -300,7 +320,16 @@ public final class DefaultStreamingInputCoordinator: StreamingInputCoordinator, 
         let applied = editorTransitionLock.withLock { _ -> Bool in
             guard isCurrent(generation) else { return false }
             try? editingUseCase.replaceVoiceZone(with: output)
-            return isCurrent(generation)
+            let stillCurrent = isCurrent(generation)
+            if stillCurrent {
+                state.withLock { s in
+                    if s.generation == generation {
+                        s.lastPublishedSource = text
+                        s.lastPublishedOutput = output
+                    }
+                }
+            }
+            return stillCurrent
         }
         guard applied else { return }
         refinedVoiceTextSubject.send(output)
