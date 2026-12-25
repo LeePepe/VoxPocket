@@ -60,6 +60,7 @@ struct QuickRecordingTranscriptView: View {
         VStack(alignment: .leading, spacing: 0) {
             Text(text)
                 .foregroundStyle(QuickRecordingColors.neutrals(for: colorScheme).text1)
+                .shadow(color: QuickRecordingColors.textLegibilityShadow(for: colorScheme), radius: 1.5, x: 0, y: 0.5)
                 .font(.system(size: 20, weight: .regular))
                 .lineSpacing(8)
                 .fixedSize(horizontal: false, vertical: true)

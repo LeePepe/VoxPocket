@@ -129,5 +129,48 @@ final class QuickRecordingLayoutTests: XCTestCase {
         }
         XCTAssertTrue(sizes.allSatisfy { $0 == sizes.first })
     }
+
+    func testSingleLoopNotchedOutlineExcludesCameraCutoutUnderNonZeroWinding() {
+        let rect = CGRect(x: 0, y: 0, width: 480, height: 148)
+        let camera = CGSize(width: 192, height: 36)
+        let outline = QuickRecordingIslandOutline(cameraSize: camera)
+        let path = outline.path(in: rect)
+
+        XCTAssertEqual(path.boundingRect.origin.x, rect.minX, accuracy: 0.5)
+        XCTAssertEqual(path.boundingRect.origin.y, rect.minY, accuracy: 0.5)
+        XCTAssertEqual(path.boundingRect.width, rect.width, accuracy: 0.5)
+        XCTAssertEqual(path.boundingRect.height, rect.height, accuracy: 0.5)
+
+        // 中央摄像头区域必须严格在单环路径外部（默认 non-zero 规则，供 `.glassEffect(_:in:)` 正确挖空）。
+        XCTAssertFalse(path.contains(CGPoint(x: rect.midX, y: 10)))
+        XCTAssertFalse(path.contains(CGPoint(x: rect.midX, y: camera.height * 0.5)))
+        XCTAssertFalse(path.contains(CGPoint(x: rect.midX - camera.width * 0.5 + 10, y: camera.height - 6)))
+        XCTAssertFalse(path.contains(CGPoint(x: rect.midX + camera.width * 0.5 - 10, y: camera.height - 6)))
+
+        // 左右翼、贴顶直角与下方正文区必须在路径内部。
+        XCTAssertTrue(path.contains(CGPoint(x: 60, y: 18)))
+        XCTAssertTrue(path.contains(CGPoint(x: rect.maxX - 60, y: 18)))
+        XCTAssertTrue(path.contains(CGPoint(x: 2, y: 2)))
+        XCTAssertTrue(path.contains(CGPoint(x: rect.maxX - 2, y: 2)))
+        XCTAssertTrue(path.contains(CGPoint(x: rect.midX, y: camera.height + 12)))
+        XCTAssertTrue(path.contains(CGPoint(x: rect.midX, y: rect.maxY - 24)))
+
+        // 底部两角保留 24pt 圆角。
+        XCTAssertFalse(path.contains(CGPoint(x: 2, y: rect.maxY - 2)))
+        XCTAssertFalse(path.contains(CGPoint(x: rect.maxX - 2, y: rect.maxY - 2)))
+    }
+
+    func testFloatingOutlineUsesAllFourRoundedCornersWithSolidTopCenter() {
+        let rect = CGRect(x: 0, y: 0, width: 480, height: 148)
+        let path = QuickRecordingIslandOutline(cameraSize: .zero).path(in: rect)
+
+        // 外接无刘海屏：顶部中央位于路径内部，四角均为 24pt 圆角。
+        XCTAssertTrue(path.contains(CGPoint(x: rect.midX, y: 10)))
+        XCTAssertTrue(path.contains(CGPoint(x: rect.midX, y: rect.midY)))
+        XCTAssertFalse(path.contains(CGPoint(x: 2, y: 2)))
+        XCTAssertFalse(path.contains(CGPoint(x: rect.maxX - 2, y: 2)))
+        XCTAssertFalse(path.contains(CGPoint(x: 2, y: rect.maxY - 2)))
+        XCTAssertFalse(path.contains(CGPoint(x: rect.maxX - 2, y: rect.maxY - 2)))
+    }
 }
 #endif

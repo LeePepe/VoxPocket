@@ -28,9 +28,9 @@ final class PhaseColorReferenceTests: XCTestCase {
                     }.foregroundStyle(Theme.light.palette.textPrimary).padding(32)
                 }
                 .frame(width: 620, height: 420).environment(\.colorScheme, .light)
-            try await export(main, size: NSSize(width: 620, height: 420),
+            try await export(main, size: NSSize(width: 620, height: 420), expectedOpaque: true,
                              to: URL(fileURLWithPath: directory).appendingPathComponent("main-\(status).png"))
-            let surface = QuickRecordingPhaseSurface(status: status, audioLevel: 0.6)
+            let surface = QuickRecordingPhaseSurface(status: status, audioLevel: 0.6, shape: RoundedRectangle(cornerRadius: 24))
                 .overlay(alignment: .topLeading) {
                     VStack(alignment: .leading, spacing: 24) {
                         Circle().fill(QuickRecordingColors.status(status)).frame(width: 8, height: 8)
@@ -41,12 +41,12 @@ final class PhaseColorReferenceTests: XCTestCase {
                 .clipShape(RoundedRectangle(cornerRadius: 24))
                 .overlay(RoundedRectangle(cornerRadius: 24).stroke(
                     LinearGradient(colors: QuickRecordingColors.rim(status), startPoint: .topLeading, endPoint: .bottomTrailing)))
-            try await export(surface, size: NSSize(width: 480, height: 148),
+            try await export(surface, size: NSSize(width: 480, height: 148), expectedOpaque: false,
                              to: URL(fileURLWithPath: directory).appendingPathComponent("surface-\(status).png"))
         }
     }
 
-    private func export<V: View>(_ view: V, size: NSSize, to url: URL) async throws {
+    private func export<V: View>(_ view: V, size: NSSize, expectedOpaque: Bool, to url: URL) async throws {
         let host = NSHostingView(rootView: view.frame(width: size.width, height: size.height))
         let panel = NSPanel(contentRect: NSRect(origin: NSPoint(x: -10000, y: -10000), size: size),
                             styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
@@ -59,7 +59,15 @@ final class PhaseColorReferenceTests: XCTestCase {
         host.layoutSubtreeIfNeeded()
         let bitmap = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
         host.cacheDisplay(in: host.bounds, to: bitmap)
-        XCTAssertGreaterThan(try XCTUnwrap(bitmap.colorAt(x: bitmap.pixelsWide / 2, y: bitmap.pixelsHigh / 2)).alphaComponent, 0.9)
+        let centerAlpha = try XCTUnwrap(bitmap.colorAt(x: bitmap.pixelsWide / 2, y: bitmap.pixelsHigh / 2)).alphaComponent
+        let opaqueFallback = NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency
+            || NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
+        if expectedOpaque || opaqueFallback {
+            XCTAssertGreaterThan(centerAlpha, 0.9)
+        } else {
+            XCTAssertGreaterThan(centerAlpha, 0.35)
+            XCTAssertLessThan(centerAlpha, 0.90)
+        }
         let png = try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))
         try await Task.detached { try png.write(to: url) }.value
     }

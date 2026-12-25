@@ -29,6 +29,21 @@ enum AtmosphereGlass {
         return scheme == .dark ? 0.18 + bounded * 0.04 : 0.12 + bounded * 0.08
     }
 
+    /// 快捷浮窗原生 Liquid Glass 的半透明可读性托底与阶段色洗参数（主窗口仍用 `baseColor` 实底）。
+    static func panelScrimOpacity(for scheme: ColorScheme) -> Double {
+        scheme == .dark ? 0.44 : 0.38
+    }
+
+    static func panelWashOpacity(for scheme: ColorScheme, energy: Double) -> Double {
+        let bounded = energy.isFinite ? min(1, max(0, energy)) : 0
+        return scheme == .dark ? 0.20 + bounded * 0.06 : 0.16 + bounded * 0.08
+    }
+
+    static func panelTintOpacity(for scheme: ColorScheme, status: RecorderStatus) -> Double {
+        guard status != .idle else { return scheme == .dark ? 0.08 : 0.06 }
+        return scheme == .dark ? 0.16 : 0.12
+    }
+
     static func allowsAtmosphere(reduceTransparency: Bool, increasedContrast: Bool) -> Bool {
         !reduceTransparency && !increasedContrast
     }
