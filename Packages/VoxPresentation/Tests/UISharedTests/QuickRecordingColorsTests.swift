@@ -96,6 +96,24 @@ final class QuickRecordingColorsTests: XCTestCase {
         }
     }
 
+    func testLiquidGlassPanelTokensStayTranslucentAndBounded() {
+        for scheme in [ColorScheme.light, .dark] {
+            let scrimAlpha = NSColor(QuickRecordingColors.panelScrim(for: scheme)).usingColorSpace(.sRGB)!.alphaComponent
+            XCTAssertGreaterThan(scrimAlpha, 0.25, "可读性托底不得完全消失")
+            XCTAssertLessThan(scrimAlpha, 0.55, "浮窗托底必须保持通透玻璃感，不得变成不透明实底")
+            XCTAssertEqual(QuickRecordingColors.panelWashOpacity(for: scheme, energy: .nan),
+                           AtmosphereGlass.panelWashOpacity(for: scheme, energy: 0), accuracy: 0.001)
+            XCTAssertGreaterThan(QuickRecordingColors.panelWashOpacity(for: scheme, energy: 1),
+                                 QuickRecordingColors.panelWashOpacity(for: scheme, energy: 0))
+            for status in RecorderStatus.allCases {
+                let tintAlpha = NSColor(QuickRecordingColors.panelGlassTint(for: status, colorScheme: scheme))
+                    .usingColorSpace(.sRGB)!.alphaComponent
+                XCTAssertGreaterThan(tintAlpha, 0)
+                XCTAssertLessThan(tintAlpha, 0.30)
+            }
+        }
+    }
+
     private func components(_ color: Color) -> [Double] {
         let resolved = NSColor(color).usingColorSpace(.sRGB)!
         return [Double(resolved.redComponent), Double(resolved.greenComponent), Double(resolved.blueComponent)]

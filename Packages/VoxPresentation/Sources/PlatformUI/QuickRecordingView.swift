@@ -35,12 +35,15 @@ struct QuickRecordingIslandView: View {
     var placement: QuickRecordingPlacement = .floating
     /// 原生预览可主动减少动画；不能覆盖系统的减少动态效果设置。
     var forceReducedMotion = false
+    /// 测试或预览可模拟 Reduce Transparency / Increased Contrast 的不透明降级；不能绕过系统无障碍设置。
+    var forceOpaqueFallback = false
     /// 外部可覆写是否允许悬停关闭（录音中流式润色视觉显示 `.refining`，但仍允许取消录音）。
     var allowsDismiss: Bool? = nil
     var onStop: () -> Void = {}
     var onCancel: () -> Void = {}
     var onCopy: () -> Void = {}
     @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.colorScheme) private var colorScheme
     @State private var isHovering = false
@@ -61,6 +64,13 @@ struct QuickRecordingIslandView: View {
     private var canDismiss: Bool { allowsDismiss ?? (status == .listening || status == .error) }
     private var wingWidth: CGFloat { max(0, (size.width - placement.cameraSize.width - 48) / 2) }
 
+    private var allowsLiquidGlass: Bool {
+        !forceOpaqueFallback && QuickRecordingColors.allowsAtmosphere(
+            reduceTransparency: reduceTransparency,
+            increasedContrast: contrast == .increased
+        )
+    }
+
     var body: some View {
         VStack(spacing: 0) {
             header
@@ -75,8 +85,8 @@ struct QuickRecordingIslandView: View {
             }
         }
         .frame(width: size.width, height: size.height, alignment: .top)
-        .background(QuickRecordingPhaseSurface(status: status, audioLevel: audioLevel))
-        .clipShape(outline, style: FillStyle(eoFill: true))
+        .background(QuickRecordingPhaseSurface(status: status, audioLevel: audioLevel, shape: outline, forceOpaqueFallback: forceOpaqueFallback))
+        .clipShape(outline)
         .overlay(phaseRim)
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.24), value: showsTranscript)
         .clipShape(QuickRecordingEntranceMask(progress: reduceMotion ? 1 : entranceProgress,
@@ -137,7 +147,7 @@ struct QuickRecordingIslandView: View {
     }
 
     @ViewBuilder private var phaseRim: some View {
-        if contrast == .increased {
+        if !allowsLiquidGlass {
             outline.stroke(tint, lineWidth: 1.5)
         } else {
             ZStack {
@@ -154,7 +164,7 @@ struct QuickRecordingIslandView: View {
                         lineWidth: 2.0,
                         glowRadius: 12
                     )
-                    .clipShape(outline, style: FillStyle(eoFill: true))
+                    .clipShape(outline)
             }
             .animation(reduceMotion ? nil : .easeInOut(duration: QuickRecordingColors.transitionDuration), value: status)
         }
@@ -259,20 +269,84 @@ struct QuickRecordingEntranceMask: Shape {
     }
 }
 
-/// 真实刘海区透明挖空，不绘制硬件占位。
-struct QuickRecordingIslandOutline: Shape {
+/// 单环闭合轮廓：贴刘海时沿摄像头左右壁与圆角底边向内凹进，
+/// 确保 `.glassEffect(_:in:)`（默认 non-zero 规则）与 `.clipShape` 均严格保持刘海区域透明挖空。
+struct QuickRecordingIslandOutline: Shape, Sendable {
     var cameraSize: CGSize
 
-    func path(in rect: CGRect) -> Path {
-        let attached = cameraSize.height > 0
-        var path = UnevenRoundedRectangle(topLeadingRadius: attached ? 0 : 24,
-                                         bottomLeadingRadius: 24, bottomTrailingRadius: 24,
-                                         topTrailingRadius: attached ? 0 : 24).path(in: rect)
-        if attached {
-            let camera = CGRect(x: rect.midX - cameraSize.width / 2, y: rect.minY,
-                                width: cameraSize.width, height: cameraSize.height)
-            path.addPath(UnevenRoundedRectangle(bottomLeadingRadius: 12, bottomTrailingRadius: 12).path(in: camera))
+    nonisolated func path(in rect: CGRect) -> Path {
+        let width = max(0, rect.width)
+        let height = max(0, rect.height)
+        guard width > 0, height > 0 else { return Path() }
+
+        let bottomRadius = min(24, min(width, height) * 0.5)
+        let cameraWidth = min(max(0, cameraSize.width), width)
+        let cameraHeight = min(max(0, cameraSize.height), height)
+        let attached = cameraHeight > 0 && cameraWidth > 0
+
+        guard attached else {
+            return UnevenRoundedRectangle(
+                topLeadingRadius: bottomRadius,
+                bottomLeadingRadius: bottomRadius,
+                bottomTrailingRadius: bottomRadius,
+                topTrailingRadius: bottomRadius
+            ).path(in: rect)
         }
+
+        let notchLeft = rect.midX - cameraWidth * 0.5
+        let notchRight = rect.midX + cameraWidth * 0.5
+        let notchBottom = rect.minY + cameraHeight
+        let notchRadius = min(12, min(cameraWidth * 0.5, cameraHeight))
+
+        var path = Path()
+        // 顶左直角 → 左翼上沿 → 摄像头左壁下探 → 左下凹圆角 → 摄像头底边 → 右下凹圆角 → 右壁上回 → 右翼上沿
+        path.move(to: CGPoint(x: rect.minX, y: rect.minY))
+        path.addLine(to: CGPoint(x: notchLeft, y: rect.minY))
+        path.addLine(to: CGPoint(x: notchLeft, y: notchBottom - notchRadius))
+        if notchRadius > 0 {
+            path.addArc(
+                center: CGPoint(x: notchLeft + notchRadius, y: notchBottom - notchRadius),
+                radius: notchRadius,
+                startAngle: .radians(.pi),
+                endAngle: .radians(.pi * 0.5),
+                clockwise: true
+            )
+        }
+        path.addLine(to: CGPoint(x: notchRight - notchRadius, y: notchBottom))
+        if notchRadius > 0 {
+            path.addArc(
+                center: CGPoint(x: notchRight - notchRadius, y: notchBottom - notchRadius),
+                radius: notchRadius,
+                startAngle: .radians(.pi * 0.5),
+                endAngle: .radians(0),
+                clockwise: true
+            )
+        }
+        path.addLine(to: CGPoint(x: notchRight, y: rect.minY))
+        path.addLine(to: CGPoint(x: rect.maxX, y: rect.minY))
+
+        // 右侧边 → 右下外圆角 → 底边 → 左下外圆角 → 左侧边闭合
+        path.addLine(to: CGPoint(x: rect.maxX, y: rect.maxY - bottomRadius))
+        if bottomRadius > 0 {
+            path.addArc(
+                center: CGPoint(x: rect.maxX - bottomRadius, y: rect.maxY - bottomRadius),
+                radius: bottomRadius,
+                startAngle: .radians(0),
+                endAngle: .radians(.pi * 0.5),
+                clockwise: false
+            )
+        }
+        path.addLine(to: CGPoint(x: rect.minX + bottomRadius, y: rect.maxY))
+        if bottomRadius > 0 {
+            path.addArc(
+                center: CGPoint(x: rect.minX + bottomRadius, y: rect.maxY - bottomRadius),
+                radius: bottomRadius,
+                startAngle: .radians(.pi * 0.5),
+                endAngle: .radians(.pi),
+                clockwise: false
+            )
+        }
+        path.closeSubpath()
         return path
     }
 }

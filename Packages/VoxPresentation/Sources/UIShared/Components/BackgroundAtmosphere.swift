@@ -158,7 +158,7 @@ struct AtmosphereRGBVector: VectorArithmetic, Equatable, Sendable {
 }
 
 /// 一组平滑渐变光团，永久常驻不销毁，通过 `Animatable` 连续插值 5 个光团的 sRGB 颜色分量。
-private struct AnimatableAtmosphereGlassPlate: View, Animatable {
+struct AnimatableAtmosphereGlassPlate: View, Animatable {
     var rgbVector: AtmosphereRGBVector
     var breath: Double
     var opacity: Double

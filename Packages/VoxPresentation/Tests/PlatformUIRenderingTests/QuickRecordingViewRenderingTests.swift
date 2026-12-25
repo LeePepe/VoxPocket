@@ -178,7 +178,9 @@ final class QuickRecordingViewRenderingTests: XCTestCase {
     func testColorWashIsVisibleAndStageDependent() async throws {
         let recording = try await render(status: .listening, transcript: "Sample")
         let refining = try await render(status: .refining, transcript: "Sample")
-        // 共享背景是二维光团，不再只有底部中点一条色带；比较无文字区域的多点。
+        let opaqueFallback = NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency
+            || NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
+        // 共享阶段配色仍以二维光团呈现；浮窗采用原生 Liquid Glass 半透明背板（无障碍降级时回退实底）。
         var distance: CGFloat = 0
         for fraction in [0.25, 0.5, 0.75] {
             let x = Int(Double(recording.pixelsWide) * fraction), y = recording.pixelsHigh - 16
@@ -186,13 +188,38 @@ final class QuickRecordingViewRenderingTests: XCTestCase {
             let second = try XCTUnwrap(refining.colorAt(x: x, y: y)?.usingColorSpace(.sRGB))
             distance = max(distance, abs(first.redComponent - second.redComponent) + abs(first.greenComponent - second.greenComponent)
                            + abs(first.blueComponent - second.blueComponent))
-            XCTAssertGreaterThan(first.alphaComponent, 0.95)
+            if opaqueFallback {
+                XCTAssertGreaterThan(first.alphaComponent, 0.95)
+            } else {
+                // Liquid Glass 浮窗移除 alpha = 1.0 实底遮挡，同时保留轻度可读性托底与阶段色洗。
+                XCTAssertGreaterThan(first.alphaComponent, 0.35)
+                XCTAssertLessThan(first.alphaComponent, 0.90)
+            }
         }
-        if NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency
-            || NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast {
+        if opaqueFallback {
             XCTAssertLessThan(distance, 0.01, "辅助显示模式应关闭装饰柔光，使用相同实色底")
         } else {
             XCTAssertGreaterThan(distance, 0.04)
+        }
+    }
+
+    func testOpaqueFallbackRestoresSolidBaseAndDisablesTranslucentGlass() async throws {
+        for scheme in [ColorScheme.light, .dark] {
+            let fallback = try await render(
+                status: .listening,
+                transcript: "Readable fallback.",
+                reduceMotion: true,
+                colorScheme: scheme,
+                forceOpaqueFallback: true
+            )
+            let sample = try XCTUnwrap(fallback.colorAt(x: fallback.pixelsWide / 2, y: fallback.pixelsHigh - 16)?.usingColorSpace(.sRGB))
+            XCTAssertGreaterThan(sample.alphaComponent, 0.95, "\(scheme) 无障碍不透明降级必须恢复实色底")
+            let expected = try XCTUnwrap(NSColor(QuickRecordingColors.background(for: scheme)).usingColorSpace(.sRGB))
+            XCTAssertEqual(sample.redComponent, expected.redComponent, accuracy: 0.03)
+            XCTAssertEqual(sample.greenComponent, expected.greenComponent, accuracy: 0.03)
+            XCTAssertEqual(sample.blueComponent, expected.blueComponent, accuracy: 0.03)
+            let words = try recognizedLines(fallback).joined(separator: " ")
+            XCTAssertTrue(words.contains("Readable fallback"))
         }
     }
 
@@ -384,8 +411,16 @@ final class QuickRecordingViewRenderingTests: XCTestCase {
     func testCameraCutoutIsTransparentOnlyOnNotchedScreen() async throws {
         let notched = try await render(status: .listening, transcript: "Sample", placement: Self.notchedPlacement)
         let floating = try await render(status: .listening, transcript: "Sample")
+        let opaqueFallback = NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency
+            || NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
         XCTAssertLessThan(try XCTUnwrap(notched.colorAt(x: notched.pixelsWide / 2, y: 10)).alphaComponent, 0.05)
-        XCTAssertGreaterThan(try XCTUnwrap(floating.colorAt(x: floating.pixelsWide / 2, y: 10)).alphaComponent, 0.95)
+        let floatingTopCenterAlpha = try XCTUnwrap(floating.colorAt(x: floating.pixelsWide / 2, y: 10)).alphaComponent
+        if opaqueFallback {
+            XCTAssertGreaterThan(floatingTopCenterAlpha, 0.95)
+        } else {
+            XCTAssertGreaterThan(floatingTopCenterAlpha, 0.35)
+            XCTAssertLessThan(floatingTopCenterAlpha, 0.90)
+        }
     }
 
     /// 仅显式指定路径时导出人工构造的测试文案，不触碰用户录音。
@@ -422,12 +457,13 @@ final class QuickRecordingViewRenderingTests: XCTestCase {
         placement: QuickRecordingPlacement = .floating, scrollToTopBeforeUpdate: Bool = false,
         initialStatus: RecorderStatus? = nil, updateWait: Duration = .milliseconds(450),
         initialWait: Duration = .milliseconds(800), reduceMotion: Bool = false,
-        colorScheme: ColorScheme = .light
+        colorScheme: ColorScheme = .light, forceOpaqueFallback: Bool = false
     ) async throws -> NSBitmapImageRep {
         let size = NSSize(width: QuickRecordingLayout.panelWidth, height: QuickRecordingLayout.panelHeight)
         let state = FakeIslandRenderState(status: initialStatus ?? status, transcript: initialTranscript ?? transcript)
         let host = NSHostingView(rootView: IslandRenderHost(state: state, placement: placement,
-                                                          reduceMotion: reduceMotion, colorScheme: colorScheme))
+                                                          reduceMotion: reduceMotion, colorScheme: colorScheme,
+                                                          forceOpaqueFallback: forceOpaqueFallback))
         let panel = NSPanel(contentRect: NSRect(origin: NSPoint(x: -10000, y: -10000), size: size),
                             styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         panel.isOpaque = false
@@ -513,8 +549,9 @@ final class QuickRecordingViewRenderingTests: XCTestCase {
     private func opaqueBounds(_ bitmap: NSBitmapImageRep) throws -> CGRect {
         var bounds = CGRect.null
         let scale = CGFloat(bitmap.pixelsWide) / bitmap.size.width
+        // Liquid Glass 浮窗为半透明表面，以可见非透明阈值 (> 0.3) 测算轮廓边界，仍排除微弱抗锯齿边缘。
         for y in 0..<bitmap.pixelsHigh {
-            for x in 0..<bitmap.pixelsWide where (bitmap.colorAt(x: x, y: y)?.alphaComponent ?? 0) > 0.5 {
+            for x in 0..<bitmap.pixelsWide where (bitmap.colorAt(x: x, y: y)?.alphaComponent ?? 0) > 0.3 {
                 bounds = bounds.union(CGRect(x: CGFloat(x) / scale, y: CGFloat(y) / scale,
                                              width: 1 / scale, height: 1 / scale))
             }
@@ -560,10 +597,12 @@ private struct IslandRenderHost: View {
     let placement: QuickRecordingPlacement
     let reduceMotion: Bool
     let colorScheme: ColorScheme
+    let forceOpaqueFallback: Bool
 
     var body: some View {
         QuickRecordingIslandView(status: state.status, transcript: state.transcript, audioLevel: 0.6,
-                                 placement: placement, forceReducedMotion: reduceMotion)
+                                 placement: placement, forceReducedMotion: reduceMotion,
+                                 forceOpaqueFallback: forceOpaqueFallback)
             .environment(\.colorScheme, colorScheme)
             .onAppear { state.isMounted = true }
     }

@@ -47,7 +47,16 @@ final class QuickRecordingPanelTests: XCTestCase {
         host.cacheDisplay(in: host.bounds, to: bitmap)
         let scale = CGFloat(bitmap.pixelsWide) / host.bounds.width
         let wingX = Int(((host.bounds.width - camera.width) / 2 - 20) * scale)
-        XCTAssertGreaterThan(try XCTUnwrap(bitmap.colorAt(x: wingX, y: Int(10 * scale))).alphaComponent, 0.95)
+        let wingAlpha = try XCTUnwrap(bitmap.colorAt(x: wingX, y: Int(10 * scale))).alphaComponent
+        let opaqueFallback = NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency
+            || NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
+        if opaqueFallback {
+            XCTAssertGreaterThan(wingAlpha, 0.95)
+        } else {
+            // 原生 Liquid Glass 浮窗翼部为半透明玻璃，不再由 alpha = 1.0 实底遮挡。
+            XCTAssertGreaterThan(wingAlpha, 0.35)
+            XCTAssertLessThan(wingAlpha, 0.90)
+        }
         XCTAssertLessThan(try XCTUnwrap(bitmap.colorAt(x: bitmap.pixelsWide / 2, y: Int(10 * scale))).alphaComponent, 0.05)
         if let directory = ProcessInfo.processInfo.environment["VOX_ISLAND_RENDER_DIR"] {
             let data = try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))
